@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Unit tests for the slice-2a AST and parser. Expected dump strings were
 //! generated with `pynescript.ast.helper.dump` (the parity oracle) and are
 //! byte-exact; do not "fix" them by hand — regenerate from PYNE if they break.

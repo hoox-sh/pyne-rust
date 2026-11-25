@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 5b: bytecode IR — lowering, verifier, VM, and interpreter parity.
 
 use pyne::eval::{eval_script, Env, Value};

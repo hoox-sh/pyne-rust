@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! `pyne::eval` — scalar evaluator (slice 4a).
 //!
 //! Scope: constants, names, arithmetic/bitwise/comparison/bool operators,

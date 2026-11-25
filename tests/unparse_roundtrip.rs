@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Round-trip: `dump(parse(unparse(parse(src)))) == dump(parse(src))`.
 //!
 //! Text equality is intentionally NOT required — the AST is the contract.

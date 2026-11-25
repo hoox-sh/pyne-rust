@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 5h-b: interpreter vs IR perf comparison. NO PERFORMANCE ASSERTIONS —
 //! this prints a table; parity is asserted, speed is not gated.
 //!

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Raw (protocol-free) scanner: the mechanical "next longest match" pass.
 //!
 //! Mirrors what the ANTLR-generated `PinescriptLexer` does before the

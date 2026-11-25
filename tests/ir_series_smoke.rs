@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 5g smoke: bar loop + series through the IR, checked against the
 //! interpreter on the same fixture. (The full parity suite lands with 5g's
 //! next increment; this file is the gate-0 smoke.)

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! `pyne::unparse` — AST → Pine source text.
 //!
 //! Slice 3b: full structural coverage — `if`/`else if`/`else`, `for … to|in …`,

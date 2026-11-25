@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Stack VM: scalar + control flow + functions (slice 5d).
 //!
 //! Frame model: the script is frame 0; each `CallDyn` pushes a frame.

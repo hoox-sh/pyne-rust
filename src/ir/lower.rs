@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! AST → IR lowering (scalar + control flow, slice 5c).
 //!
 //! Deliberate exclusions (all reported as span-carrying `IrError`s naming the

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 4g: the bar loop — OHLCV series, history, var/varip persistence.
 
 use pyne::eval::{eval_bars, Bar, Value};

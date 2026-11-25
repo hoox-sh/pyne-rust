@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 4j: plot-family recording stubs, `request.security` stub, and
 //! `library`/`export` registration. Nothing is rendered anywhere; calls are
 //! validated, recorded into the run's [`BarSession`], and return handles so a

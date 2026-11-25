@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Expression parsing (precedence climbing, mirroring `PinescriptParser.g4`
 //! bottom-up precedence: ternary < or < and < bitwise | ^ & < equality <
 //! inequality < shift < additive < multiplicative < unary < postfix).

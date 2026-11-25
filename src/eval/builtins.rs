@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Pure scalar builtins (slice 4d): `math.*`, `str.*`, `na`, `nz`, `input.*`.
 //!
 //! Semantics follow PYNE's `NodeLiteralEvaluator` (probed via `literal_eval`):

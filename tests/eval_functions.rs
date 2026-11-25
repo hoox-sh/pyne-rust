@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 4c: functions (call/bind/defaults/scope) and tuple values + destructuring.
 
 use pyne::eval::{eval_script, Value};

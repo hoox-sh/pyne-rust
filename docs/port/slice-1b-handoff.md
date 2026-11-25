@@ -58,6 +58,13 @@ category L*), `ND_RANGES` (Nd). Binary search, ~160 lines total. To regenerate,
 run the snippet recorded in git history for this file or re-derive with
 `unicodedata.category(c) == 'L*' | 'Nd'` over `range(0x110000)`.
 
+Generated files are covered by the repository-level license (`LICENSE` /
+`LICENSING.md`). `src/lexer/unicode.rs` is exempt from the per-file
+`SPDX-License-Identifier` header because regeneration would drop it. If the
+generator is ever checked into the repo, it must emit
+`// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial`
+as the first line of the generated file.
+
 ## Known deviations from the 1a contract
 
 None in behavior. Deliberate, documented deviations in API shape only:

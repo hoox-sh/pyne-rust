@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 5b: bytecode IR + stack VM for the *scalar* subset of Pine.
 //!
 //! Source of truth for semantics is the interpreter (`crate::eval`) — the VM

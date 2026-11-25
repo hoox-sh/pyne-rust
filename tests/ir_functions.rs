@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 5d: IR functions — definitions, calls (positional/named/defaults),
 //! call frames, tuple returns, and destructuring, plus interpreter parity.
 //!

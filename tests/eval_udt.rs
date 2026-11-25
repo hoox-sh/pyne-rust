@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 4e: UDT values, construction, field access/assignment, methods, reference semantics.
 
 use pyne::eval::{eval_script, Value};

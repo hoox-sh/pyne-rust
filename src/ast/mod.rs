@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! AST for the PYNE Pine Script v6 dialect, mirroring `pynescript.ast.node`
 //! (ASDL) node-for-node for the implemented subset.
 //!

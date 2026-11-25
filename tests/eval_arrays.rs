@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 4f: arrays, subscripts, for-in, collection annotations, copy semantics.
 
 use pyne::eval::{eval_script, Value};

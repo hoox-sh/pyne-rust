@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 4h: ta.* core with per-call-site state.
 //!
 //! Reference values are either (a) computed independently from these fixtures,

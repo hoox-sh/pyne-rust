@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! `pyne::parser` — recursive-descent parser for the supported Pine v6 subset.
 //!
 //! Mirrors `PinescriptParser.g4` statement structure; expressions use

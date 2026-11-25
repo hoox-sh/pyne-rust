@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Parity test: the Rust lexer must reproduce PYNE's goldens byte-for-byte.
 //!
 //! For every `tests/fixtures/lexer/*.pine` there is a `tests/golden/lexer_tsv/<stem>.tsv`

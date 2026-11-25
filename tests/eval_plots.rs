@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 4j: plot-family recording stubs, request.security stub, library/export.
 
 use pyne::eval::{eval_bars, eval_bars_full, Bar, ExportKind, PlotKind, Value};

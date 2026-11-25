@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Token types for the pyne lexer.
 //!
 //! `TokenKind` variant names are exactly the grammar rule names in

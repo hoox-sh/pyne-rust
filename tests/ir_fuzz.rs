@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 5h-a: bounded differential fuzz — generated scripts run through both
 //! backends; any value/plot/error/span divergence fails the test.
 //!

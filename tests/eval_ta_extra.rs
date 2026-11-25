@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 4k: ta.highestbars / ta.lowestbars / ta.wma / ta.bb / ta.bbw / ta.macd.
 //!
 //! Fixture: bars (o=h=c+1.5, l=c-1.5, v=1000), close = [10, 20, 30, 40, 35, 15, 25, 30].

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 5g: IR bar loop + series + ta.* + plot/request — interpreter parity.
 //!
 //! Every battery case runs the same script through `eval_bars_full` (the

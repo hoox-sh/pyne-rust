@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! `pyne::lexer` — a port of PYNE's Pine Script v6 lexer.
 //!
 //! Source of truth: `pynescript/src/pynescript/ast/grammar/antlr4/resource/

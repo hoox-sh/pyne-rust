@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! `ta.*` — technical analysis builtins with per-call-site state.
 //!
 //! State lives in the bar session (`BarSession::ta`), keyed by the call

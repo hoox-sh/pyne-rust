@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! The adversarial corpus (`tests/fixtures/adversarial/*.pine`) is NOT part of
 //! parity. It exists to prove the lexer never panics and always produces
 //! diagnostics for malformed input. None of these files are valid Pine v6.

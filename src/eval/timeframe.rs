@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! `timeframe.*` namespace — port of PYNE's `builtins/timeframe.py` and the
 //! `timeframe.*` builtins in `builtins/utility.py` (slice 6b).
 //!

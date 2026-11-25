@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 4i: derived series are first-class across bars.
 //!
 //! Rules exercised here (see docs/port/slice-4i-handoff.md):

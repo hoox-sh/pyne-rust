@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Unparser unit tests: precedence levels, parens, literals, templates,
 //! out-of-scope errors.
 
