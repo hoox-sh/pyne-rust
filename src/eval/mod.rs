@@ -1238,14 +1238,23 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
             match base {
                 Value::Namespace("barstate") => {
                     let meta = env.bar_meta.unwrap_or_default();
+                    // PYNE host (host.py, historical replay): isnew/ishistory/
+                    // isconfirmed are true, isrealtime is false, and
+                    // islastconfirmedhistory == islast.
+                    let is_last = meta.index + 1 >= meta.total;
                     let v = match a.attr.as_str() {
                         "isfirst" => Value::Bool(meta.index == 0),
-                        "islast" => Value::Bool(meta.index + 1 >= meta.total),
+                        "islast" => Value::Bool(is_last),
+                        "isnew" => Value::Bool(true),
+                        "ishistory" => Value::Bool(true),
+                        "isconfirmed" => Value::Bool(true),
+                        "isrealtime" => Value::Bool(false),
+                        "islastconfirmedhistory" => Value::Bool(is_last),
                         _ => {
                             return Err(EvalError::at(
                                 a.span,
                                 format!(
-                                    "unknown member `barstate.{}` (only `isfirst` and `islast` are supported)",
+                                    "unknown member `barstate.{}` (supported: `isfirst`, `islast`, `isnew`, `ishistory`, `isconfirmed`, `isrealtime`, `islastconfirmedhistory`)",
                                     a.attr
                                 ),
                             ))

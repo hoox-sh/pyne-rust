@@ -96,13 +96,39 @@ fn barstate_isfirst_islast() {
 }
 
 #[test]
-fn barstate_single_bar_is_both() {
-    let script = parse("[barstate.isfirst, barstate.islast]\n").unwrap();
+fn barstate_all_flags_three_bars() {
+    let expect = |v: &[bool]| v.iter().map(|b| Value::Bool(*b)).collect::<Vec<_>>();
+    // Historical replay (PYNE host): isnew/ishistory/isconfirmed true on
+    // every bar, isrealtime false, islastconfirmedhistory == islast.
+    assert_eq!(run("barstate.isnew\n"), expect(&[true, true, true]));
+    assert_eq!(run("barstate.ishistory\n"), expect(&[true, true, true]));
+    assert_eq!(run("barstate.isconfirmed\n"), expect(&[true, true, true]));
+    assert_eq!(run("barstate.isrealtime\n"), expect(&[false, false, false]));
+    assert_eq!(
+        run("barstate.islastconfirmedhistory\n"),
+        expect(&[false, false, true])
+    );
+}
+
+#[test]
+fn barstate_single_bar_all_flags() {
+    let script = parse(
+        "[barstate.isfirst, barstate.islast, barstate.isnew, barstate.ishistory, barstate.isconfirmed, barstate.isrealtime, barstate.islastconfirmedhistory]\n",
+    )
+    .unwrap();
     let out = eval_bars(&script, &[Bar::new(1.0, 1.0, 1.0, 1.0, 1.0, 1)]).unwrap();
     assert_eq!(
         out,
         vec![Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
-            vec![Value::Bool(true), Value::Bool(true)]
+            vec![
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::Bool(false),
+                Value::Bool(true),
+            ]
         )))]
     );
 }
@@ -430,8 +456,8 @@ fn subscript_with_expression_index() {
 
 #[test]
 fn barstate_unknown_member_errors() {
-    let err = run_err("barstate.isconfirmed\n");
-    assert!(err.message.contains("barstate.isconfirmed"), "{err}");
+    let err = run_err("barstate.isbogus\n");
+    assert!(err.message.contains("barstate.isbogus"), "{err}");
     assert!(err.span.is_some());
 }
 

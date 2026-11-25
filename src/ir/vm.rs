@@ -967,17 +967,37 @@ fn run_impl(
                 match &recv {
                     Value::Namespace(ns) => {
                         if *ns == "barstate" {
+                            // PYNE host (host.py, historical replay): isnew/ishistory/
+                            // isconfirmed are true, isrealtime is false, and
+                            // islastconfirmedhistory == islast.
+                            let is_last =
+                                cx.bar_index + 1 >= cx.bar_total.max(1) || cx.bar_total == 0;
                             match attr {
                                 "isfirst" => {
                                     stack.push(Value::Bool(cx.bar_index == 0));
                                 }
                                 "islast" => {
-                                    stack.push(Value::Bool(cx.bar_index + 1 >= cx.bar_total.max(1) || cx.bar_total == 0));
+                                    stack.push(Value::Bool(is_last));
+                                }
+                                "isnew" => {
+                                    stack.push(Value::Bool(true));
+                                }
+                                "ishistory" => {
+                                    stack.push(Value::Bool(true));
+                                }
+                                "isconfirmed" => {
+                                    stack.push(Value::Bool(true));
+                                }
+                                "isrealtime" => {
+                                    stack.push(Value::Bool(false));
+                                }
+                                "islastconfirmedhistory" => {
+                                    stack.push(Value::Bool(is_last));
                                 }
                                 _ => {
                                     return Err(EvalError {
                                         message: format!(
-                                            "unknown member `barstate.{attr}` (only `isfirst` and `islast` are supported)"
+                                            "unknown member `barstate.{attr}` (supported: `isfirst`, `islast`, `isnew`, `ishistory`, `isconfirmed`, `isrealtime`, `islastconfirmedhistory`)"
                                         ),
                                         span: Some(span),
                                     })

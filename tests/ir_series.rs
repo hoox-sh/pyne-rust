@@ -109,14 +109,26 @@ fn ohlcv_values_match() {
         ("bar_index\n", &t),
         ("barstate.isfirst\n", &t),
         ("barstate.islast\n", &t),
+        ("barstate.isnew\n", &t),
+        ("barstate.ishistory\n", &t),
+        ("barstate.isconfirmed\n", &t),
+        ("barstate.isrealtime\n", &t),
+        ("barstate.islastconfirmedhistory\n", &t),
         ("barstate.isfirst + barstate.islast\n", &t),
+        (
+            "barstate.isnew + barstate.isconfirmed + barstate.islastconfirmedhistory\n",
+            &t,
+        ),
     ]);
 }
 
 #[test]
 fn bar_state_single_bar() {
     let one = [Bar::new(1.0, 1.0, 1.0, 1.0, 1.0, 1)];
-    assert_parity("[barstate.isfirst, barstate.islast]\n", &one);
+    assert_parity(
+        "[barstate.isfirst, barstate.islast, barstate.isnew, barstate.ishistory, barstate.isconfirmed, barstate.isrealtime, barstate.islastconfirmedhistory]\n",
+        &one,
+    );
 }
 
 #[test]

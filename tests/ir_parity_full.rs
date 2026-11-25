@@ -93,6 +93,16 @@ const CASES_EVAL_BARS: &[&str] = &[
 "#,
     r#"barstate.islast
 "#,
+    r#"barstate.isnew
+"#,
+    r#"barstate.ishistory
+"#,
+    r#"barstate.isrealtime
+"#,
+    r#"barstate.islastconfirmedhistory
+"#,
+    r#"barstate.isnew + barstate.isconfirmed + barstate.islastconfirmedhistory
+"#,
     r#"close[0]
 "#,
     r#"close + 1

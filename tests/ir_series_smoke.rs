@@ -77,6 +77,11 @@ fn bar_index_and_time_seed() {
 fn barstate_flags() {
     assert_same_values("barstate.isfirst\n");
     assert_same_values("barstate.islast\n");
+    assert_same_values("barstate.isnew\n");
+    assert_same_values("barstate.ishistory\n");
+    assert_same_values("barstate.isconfirmed\n");
+    assert_same_values("barstate.isrealtime\n");
+    assert_same_values("barstate.islastconfirmedhistory\n");
 }
 
 #[test]
