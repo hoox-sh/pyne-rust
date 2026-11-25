@@ -39,7 +39,7 @@ fn arity(name: &str, args: &[Value], min: usize, max: usize, span: Span) -> Resu
 fn num_arg(v: &Value, what: &str, span: Span) -> Result<Option<f64>, EvalError> {
     match v {
         Value::Na => Ok(None),
-        Value::Series(sr) => Ok(Some(sr.current)),
+        Value::Series(sr) => Ok(Some(sr.current())),
         Value::Int(i) => Ok(Some(*i as f64)),
         Value::Float(f) => Ok(Some(*f)),
         Value::Bool(b) => Ok(Some(*b as i64 as f64)),
@@ -78,7 +78,7 @@ fn str_arg(v: &Value, what: &str, span: Span) -> Result<Option<String>, EvalErro
         Value::Int(i) => Ok(Some(i.to_string())),
         Value::Float(f) => Ok(Some(crate::ast::py_repr_float(*f))),
         Value::Bool(b) => Ok(Some(if *b { "true" } else { "false" }.to_string())),
-        Value::Series(sr) => Ok(Some(crate::ast::py_repr_float(sr.current))),
+        Value::Series(sr) => Ok(Some(crate::ast::py_repr_float(sr.current()))),
         other => Err(EvalError::at(
             span,
             format!("{what}: expected a string, got {}", super::type_name(other)),
@@ -89,7 +89,7 @@ fn str_arg(v: &Value, what: &str, span: Span) -> Result<Option<String>, EvalErro
 fn int_arg(v: &Value, what: &str, span: Span) -> Result<Option<i64>, EvalError> {
     match v {
         Value::Na => Ok(None),
-        Value::Series(sr) => Ok(Some(sr.current.trunc() as i64)),
+        Value::Series(sr) => Ok(Some(sr.current().trunc() as i64)),
         Value::Int(i) => Ok(Some(*i)),
         Value::Bool(b) => Ok(Some(*b as i64)),
         Value::Float(f) if f.is_nan() => Ok(None), // na propagates (PYNE: int(na) raises → na)
@@ -134,7 +134,7 @@ fn str_of_value(v: &Value) -> String {
             let inner: Vec<String> = items.borrow().iter().map(str_of_value).collect();
             format!("[{}]", inner.join(", "))
         }
-        Value::Series(sr) => crate::ast::py_repr_float(sr.current),
+        Value::Series(sr) => crate::ast::py_repr_float(sr.current()),
         Value::Namespace(ns) => format!("<namespace {ns}>"),
         Value::Builtin(tag) => format!("<builtin {tag}>"),
         Value::BoundBuiltin(_, tag) => format!("<builtin {tag}>"),
@@ -336,6 +336,15 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             )));
         }
         "ta" => {}
+        "request" => {
+            if member == "security" {
+                return Ok(Value::Builtin("request.security"));
+            }
+            return Err(EvalError::at(
+                span,
+                format!("unknown member `request.{member}` (only `request.security` is supported; it is a stub that returns an `na` series)"),
+            ));
+        }
         _ => {}
     }
     Err(EvalError::at(
@@ -415,12 +424,12 @@ pub fn call_builtin(tag: &str, args: Vec<Value>, span: Span) -> Result<Value, Ev
     match tag {
         "na" => {
             arity("na", &args, 1, 1, span)?;
-            Ok(Value::Bool(args[0].is_na()))
+            Ok(Value::Bool(is_na_value(&args[0])))
         }
         "nz" => {
             arity("nz", &args, 1, 2, span)?;
             let x = args[0].clone();
-            if !x.is_na() {
+            if !is_na_value(&x) {
                 return Ok(x);
             }
             Ok(args.get(1).cloned().unwrap_or(Value::Int(0)))
@@ -1075,4 +1084,14 @@ fn coerce_num(v: &Value) -> Option<f64> {
 /// Index coercion for array builtins.
 fn index_arg(v: &Value, what: &str, span: Span) -> Result<Option<i64>, EvalError> {
     super::index_value(v, what, span)
+}
+
+/// Structural `na` check including `na`-valued series/floats.
+pub(crate) fn is_na_value(v: &Value) -> bool {
+    match v {
+        Value::Na => true,
+        Value::Float(f) => f.is_nan(),
+        Value::Series(s) => s.current().is_nan(),
+        _ => false,
+    }
 }

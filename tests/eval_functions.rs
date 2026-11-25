@@ -336,13 +336,21 @@ fn aug_assign_tuple_target_rejected_at_parse() {
     assert!(parse("[a, b] += [1, 2]\n").is_err());
 }
 
-// ---------------------------------------------------------------- export/methods gated
+// ---------------------------------------------------------------- export registration
 
 #[test]
-fn export_function_errors() {
-    let err = run_err("export f(x) => x\n");
-    assert!(err.message.contains("export"), "{err}");
-    assert!(err.span.is_some());
+fn export_function_registers_export() {
+    // Slice 4j: `export` records the name instead of erroring.
+    use pyne::eval::{eval_bars_full, Bar};
+    let script = parse(
+        "export f(x) => x
+f(21)\n",
+    )
+    .unwrap();
+    let out = eval_bars_full(&script, &[Bar::new(1.0, 1.0, 1.0, 1.0, 1.0, 1)]).unwrap();
+    assert_eq!(out.exports.len(), 1);
+    assert_eq!(out.exports[0].name, "f");
+    assert_eq!(out.exports[0].kind, pyne::eval::ExportKind::Function);
 }
 
 #[test]

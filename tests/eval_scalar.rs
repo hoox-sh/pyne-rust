@@ -488,9 +488,8 @@ fn out_of_scope_constructs_error_with_span() {
         ("x = 1\nx.y\n", "member access on int"),
         ("x = 5\nx[0]\n", "subscripting int"),
         ("break\n", "break outside of a loop"),
-        ("export x = 1\n", "export assignments are out of scope"),
         ("continue\n", "continue outside of a loop"),
-        ("import a/b/1\n", "imports"),
+        ("import a/b/1\n", "import"),
     ] {
         let script = parse(src).unwrap();
         let err = eval_script(&script).unwrap_err();

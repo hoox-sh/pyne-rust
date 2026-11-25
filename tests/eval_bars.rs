@@ -18,7 +18,7 @@ fn s(v: &Value) -> String {
         }
         Value::Bool(b) => format!("bool:{b}"),
         Value::Str(s) => format!("str:{s}"),
-        Value::Series(sr) => format!("series({})", sr.current),
+        Value::Series(sr) => format!("series({})", sr.current()),
         other => format!("{other:?}"),
     }
 }
@@ -320,7 +320,11 @@ fn arrays_built_per_bar() {
 #[test]
 fn na_series_propagates_through_arithmetic() {
     check("close[1] + 1\n", &["na", "float:12.0", "float:15.0"]);
-    check("nz(close[1], 0)\n", &["int:0", "float:11.0", "float:14.0"]);
+    // nz() of a series is a series (Pine): unboxed to floats at the boundary
+    check(
+        "nz(close[1], 0)\n",
+        &["float:0.0", "float:11.0", "float:14.0"],
+    );
 }
 
 #[test]

@@ -341,9 +341,14 @@ fn method_arity_includes_receiver() {
 }
 
 #[test]
-fn export_type_is_rejected() {
-    let err = run_err("export type T\n    float x\n");
-    assert!(err.message.contains("export"), "{err}");
+fn export_type_registers() {
+    // Slice 4j: `export type` records the export instead of erroring.
+    use pyne::eval::{eval_bars_full, Bar, ExportKind};
+    let script = parse("export type T\n    float x\n").unwrap();
+    let out = eval_bars_full(&script, &[Bar::new(1.0, 1.0, 1.0, 1.0, 1.0, 1)]).unwrap();
+    assert_eq!(out.exports.len(), 1);
+    assert_eq!(out.exports[0].name, "T");
+    assert_eq!(out.exports[0].kind, ExportKind::Type);
 }
 
 #[test]

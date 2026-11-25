@@ -80,10 +80,11 @@ are minted; `s` is an alias, not a copy.
    always returns false here.
 4. **`ta.crossover`/`crossunder` with `na` previous**: false (PYNE-style
    comparison semantics); matches Pine's `na` propagation through booleans.
-5. **Only OHLCV + named source arg flows into `ta.*`** — user-assigned plain
-   scalars from expressions (`x = close * 2`) are NOT series; `ta.sma(x, n)`
-   sees one value per bar (current), which is correct per-bar but carries no
-   history. See 4g: scalar expressions are not tracked across bars.
+5. ~~**Only OHLCV + named source arg flows into `ta.*`**~~ — **superseded by slice 4i**:
+   any expression with a series operand now evaluates to a series, so
+   `x = close * 2` feeds `ta.*` with full history, and `ta.*` results are
+   themselves series (`y = ta.sma(close, 2)`, `y[1]` works). See
+   `docs/port/slice-4i-handoff.md`.
 6. `input.source` is a headless alias; there is no UI to pick sources.
 
 ## Oracle notes (how values were pinned)

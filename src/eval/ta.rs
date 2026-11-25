@@ -64,6 +64,28 @@ pub(crate) enum TaState {
         seed_gain: Vec<f64>,
         seed_loss: Vec<f64>,
     },
+    /// Windowed argmax/argmin offset (0 = current bar, negative = past).
+    ExtremeIdx {
+        buf: VecDeque<f64>,
+    },
+    Wma {
+        buf: VecDeque<f64>,
+    },
+    Bb {
+        buf: VecDeque<f64>,
+    },
+    /// EMA state reused for fast/slow/signal lines of ta.macd.
+    Macd {
+        fast: EmaSeed,
+        slow: EmaSeed,
+        signal: EmaSeed,
+    },
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct EmaSeed {
+    prev: Option<f64>,
+    seed: Vec<f64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,6 +115,12 @@ pub(crate) const TA_MEMBERS: &[&str] = &[
     "atr",
     "tr",
     "rsi",
+    "highestbars",
+    "lowestbars",
+    "wma",
+    "bb",
+    "bbw",
+    "macd",
 ];
 
 /// Entry point. `tag` is the member name without the `ta.` prefix.
@@ -112,7 +140,7 @@ pub(crate) fn call(
     }
 
     let result = dispatch(tag, &args, span, env)?;
-    env.ta_memo_set(key, bar, result.clone());
+    env.ta_memo_set(key, bar, deep_clone_value(&result));
     Ok(result)
 }
 
@@ -375,6 +403,181 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
             }
             unreachable!()
         }
+        "highestbars" | "lowestbars" => {
+            let want_max = tag == "highestbars";
+            let name = if want_max {
+                "ta.highestbars"
+            } else {
+                "ta.lowestbars"
+            };
+            let (src, len) = bars_args(args, name, want_max, span, env)?;
+            let mut st = env.ta_state(key, || TaState::ExtremeIdx {
+                buf: VecDeque::with_capacity(len),
+            });
+            let out = {
+                let TaState::ExtremeIdx { buf, .. } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(buf, src, len);
+                if buf.len() < len {
+                    f64::NAN
+                } else {
+                    // rightmost occurrence wins on ties (matches PYNE/Pine)
+                    let mut best: Option<usize> = None;
+                    for (i, v) in buf.iter().enumerate() {
+                        if v.is_nan() {
+                            continue;
+                        }
+                        let better = match best {
+                            None => true,
+                            Some(b) => {
+                                if want_max {
+                                    *v >= buf[b]
+                                } else {
+                                    *v <= buf[b]
+                                }
+                            }
+                        };
+                        if better {
+                            best = Some(i);
+                        }
+                    }
+                    match best {
+                        None => f64::NAN,
+                        Some(i) => {
+                            let back = buf.len() - 1 - i;
+                            if back == 0 {
+                                0.0
+                            } else {
+                                -(back as f64)
+                            }
+                        }
+                    }
+                }
+            };
+            drop(st);
+            Ok(super::make_series(env, (span.start, span.end), out))
+        }
+        "wma" => {
+            let (src, len) = source_and_length(args, "ta.wma", span)?;
+            let mut st = env.ta_state(key, || TaState::Wma {
+                buf: VecDeque::with_capacity(len),
+            });
+            if let TaState::Wma { buf } = &mut *st {
+                push_window(buf, src, len);
+                if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
+                    return Ok(Value::Na);
+                }
+                let denom = (len * (len + 1) / 2) as f64;
+                let wsum: f64 = buf
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| v * (i + 1) as f64)
+                    .sum();
+                return Ok(Value::Float(wsum / denom));
+            }
+            unreachable!()
+        }
+        "bb" | "bbw" => {
+            let name = if tag == "bb" { "ta.bb" } else { "ta.bbw" };
+            if args.len() != 3 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "`{name}` takes exactly 3 arguments (source, length, mult), got {}",
+                        args.len()
+                    ),
+                ));
+            }
+            let src = src_val(&args[0]);
+            let len = int_arg(args, 1, name, span)?;
+            let mult = num_arg_at(args, 2, name, span)?;
+            let mut st = env.ta_state(key, || TaState::Bb {
+                buf: VecDeque::with_capacity(len),
+            });
+            if let TaState::Bb { buf } = &mut *st {
+                push_window(buf, src, len);
+                let bad = buf.len() < len || buf.iter().any(|v| v.is_nan());
+                let (mid, up, lo) = if bad {
+                    (f64::NAN, f64::NAN, f64::NAN)
+                } else {
+                    let n = len as f64;
+                    let mean = buf.iter().sum::<f64>() / n;
+                    let var = buf.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / n;
+                    let sd = var.sqrt();
+                    (mean, mean + mult * sd, mean - mult * sd)
+                };
+                if tag == "bb" {
+                    let mk = |v: f64| {
+                        if v.is_nan() {
+                            Value::Na
+                        } else {
+                            Value::Float(v)
+                        }
+                    };
+                    return Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+                        vec![mk(mid), mk(up), mk(lo)],
+                    ))));
+                }
+                if bad || mid == 0.0 {
+                    return Ok(Value::Na);
+                }
+                return Ok(to_value((up - lo) / mid));
+            }
+            unreachable!()
+        }
+        "macd" => {
+            let name = "ta.macd";
+            if args.len() != 4 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "`{name}` takes exactly 4 arguments (source, fast, slow, signal), got {}",
+                        args.len()
+                    ),
+                ));
+            }
+            let src = src_val(&args[0]);
+            let fast = int_arg(args, 1, name, span)?;
+            let slow = int_arg(args, 2, name, span)?;
+            let signal = int_arg(args, 3, name, span)?;
+            let mut st = env.ta_state(key, || TaState::Macd {
+                fast: EmaSeed::default(),
+                slow: EmaSeed::default(),
+                signal: EmaSeed::default(),
+            });
+            if let TaState::Macd {
+                fast: fe,
+                slow: se,
+                signal: ge,
+            } = &mut *st
+            {
+                let f = ema_seed_update(fe, src, fast, 2.0 / (fast as f64 + 1.0));
+                let s = ema_seed_update(se, src, slow, 2.0 / (slow as f64 + 1.0));
+                let macd = if f.is_nan() || s.is_nan() {
+                    f64::NAN
+                } else {
+                    f - s
+                };
+                let sig = ema_seed_update(ge, macd, signal, 2.0 / (signal as f64 + 1.0));
+                let hist = if macd.is_nan() || sig.is_nan() {
+                    f64::NAN
+                } else {
+                    macd - sig
+                };
+                let mk = |v: f64| {
+                    if v.is_nan() {
+                        Value::Na
+                    } else {
+                        Value::Float(v)
+                    }
+                };
+                return Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+                    vec![mk(macd), mk(sig), mk(hist)],
+                ))));
+            }
+            unreachable!()
+        }
         "tr" => {
             if !args.is_empty() {
                 return Err(EvalError::at(span, "ta.tr takes no arguments"));
@@ -486,7 +689,7 @@ fn stddev_of(buf: &VecDeque<f64>, len: usize, biased: bool) -> Value {
     Value::Float(var.sqrt())
 }
 
-/// SMA-seeded Wilder/EMA recursion shared by ema/rma/atr.
+/// SMA-seeded Wilder/EMA recursion shared by ema/rma/atr/macd.
 /// `alpha` is the smoothing factor; returns NaN until `len` samples are seeded.
 fn rma_seed(seed: &mut Vec<f64>, prev: &mut Option<f64>, x: f64, len: usize, alpha: f64) -> f64 {
     if x.is_nan() {
@@ -499,9 +702,7 @@ fn rma_seed(seed: &mut Vec<f64>, prev: &mut Option<f64>, x: f64, len: usize, alp
             next
         }
         None => {
-            if !x.is_nan() {
-                seed.push(x);
-            }
+            seed.push(x);
             if seed.len() < len {
                 return f64::NAN;
             }
@@ -510,6 +711,10 @@ fn rma_seed(seed: &mut Vec<f64>, prev: &mut Option<f64>, x: f64, len: usize, alp
             seed_mean
         }
     }
+}
+
+fn ema_seed_update(state: &mut EmaSeed, x: f64, len: usize, alpha: f64) -> f64 {
+    rma_seed(&mut state.seed, &mut state.prev, x, len, alpha)
 }
 
 /// `ema_like`: true → EMA (alpha = 2/(n+1)); false → RMA/Wilder (alpha = 1/n).
@@ -547,12 +752,26 @@ fn to_value(f: f64) -> Value {
     }
 }
 
+/// Deep clone for the per-bar memo: arrays would otherwise share the inner
+/// `Rc<RefCell<Vec<Value>>>` between the memo and callers.
+fn deep_clone_value(v: &Value) -> Value {
+    match v {
+        Value::Array(a) => {
+            let inner = a.borrow();
+            Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+                inner.iter().map(deep_clone_value).collect(),
+            )))
+        }
+        other => other.clone(),
+    }
+}
+
 /// TR from the current bar: max(h - l, |h - prev_c|, |l - prev_c|).
 /// First bar (no previous close) yields h - l.
 fn tr_of_bar(env: &Env) -> Value {
     let get = |name: &str| -> Option<f64> {
         match env.get(name) {
-            Some(Value::Series(s)) => Some(s.current),
+            Some(Value::Series(s)) => Some(s.current()),
             Some(Value::Int(i)) => Some(*i as f64),
             Some(Value::Float(f)) => Some(*f),
             Some(Value::Na) => Some(f64::NAN),
@@ -560,7 +779,14 @@ fn tr_of_bar(env: &Env) -> Value {
         }
     };
     let prev_close = match env.get("close") {
-        Some(Value::Series(s)) => s.history.last().copied(),
+        Some(Value::Series(s)) => {
+            let v = s.at(1);
+            if v.is_nan() {
+                None
+            } else {
+                Some(v)
+            }
+        }
         _ => None,
     };
     let (h, l) = match (get("high"), get("low")) {
@@ -601,12 +827,43 @@ fn one_source(args: &[Value], name: &str, span: Span) -> Result<(f64,), EvalErro
     Ok((src_val(&args[0]),))
 }
 
+/// Positive-integer argument at position `idx` (series lengths are rejected).
+fn int_arg(args: &[Value], idx: usize, name: &str, span: Span) -> Result<usize, EvalError> {
+    match args.get(idx) {
+        Some(Value::Int(i)) if *i >= 1 => Ok(*i as usize),
+        Some(Value::Float(f)) if f.fract() == 0.0 && *f >= 1.0 => Ok(*f as usize),
+        Some(_) => Err(EvalError::at(
+            span,
+            format!("`{name}` argument #{} must be a positive integer", idx + 1),
+        )),
+        None => Err(EvalError::at(
+            span,
+            format!("`{name}` is missing required argument #{}", idx + 1),
+        )),
+    }
+}
+
+/// Numeric argument (int/float/series/na) at position `idx` → f64.
+fn num_arg_at(args: &[Value], idx: usize, name: &str, span: Span) -> Result<f64, EvalError> {
+    match args.get(idx) {
+        Some(Value::Bool(_)) | Some(Value::Str(_)) => Err(EvalError::at(
+            span,
+            format!("`{name}` argument #{} must be a number", idx + 1),
+        )),
+        Some(v) => Ok(src_val(v)),
+        None => Err(EvalError::at(
+            span,
+            format!("`{name}` is missing required argument #{}", idx + 1),
+        )),
+    }
+}
+
 fn src_val(v: &Value) -> f64 {
     match v {
         Value::Int(i) => *i as f64,
         Value::Float(f) => *f,
         Value::Bool(b) => *b as i64 as f64,
-        Value::Series(s) => s.current,
+        Value::Series(s) => s.current(),
         _ => f64::NAN,
     }
 }
@@ -632,4 +889,48 @@ fn rsi_value(avg_gain: f64, avg_loss: f64) -> Value {
     }
     let rs = avg_gain / avg_loss;
     Value::Float(100.0 - 100.0 / (1.0 + rs))
+}
+
+/// Args for highestbars/lowestbars: either `(length)` (source defaults to
+/// high/low) or `(source, length)`.
+fn bars_args(
+    args: &[Value],
+    name: &str,
+    want_high: bool,
+    span: Span,
+    env: &Env,
+) -> Result<(f64, usize), EvalError> {
+    match args.len() {
+        0 => Err(EvalError::at(
+            span,
+            format!("`{name}` takes a length argument, or (source, length)"),
+        )),
+        1 => {
+            let len = int_arg(args, 0, name, span)?;
+            let src_name = if want_high { "high" } else { "low" };
+            let src = match env.get(src_name) {
+                Some(Value::Series(s)) => s.current(),
+                Some(Value::Int(i)) => *i as f64,
+                Some(Value::Float(f)) => *f,
+                _ => {
+                    return Err(EvalError::at(
+                        span,
+                        format!("`{name}` with a single argument requires the `{src_name}` series (only available under eval_bars)"),
+                    ))
+                }
+            };
+            Ok((src, len))
+        }
+        2 => {
+            let len = int_arg(args, 1, name, span)?;
+            Ok((src_val(&args[0]), len))
+        }
+        _ => Err(EvalError::at(
+            span,
+            format!(
+                "`{name}` takes (source, length) or (length), got {} arguments",
+                args.len()
+            ),
+        )),
+    }
 }

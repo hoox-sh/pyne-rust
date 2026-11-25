@@ -41,15 +41,55 @@ use crate::lexer::Span;
 use std::collections::HashMap;
 use std::fmt;
 mod builtins;
+mod plots;
 mod ta;
 
+pub use plots::{ExportKind, ExportRecord, LibraryInfo, PlotKind, PlotRecord};
+
 /// A scalar runtime value. `Na` is Pine's `na` (not a float NaN).
-/// A bar series: the current bar's value plus prior bars' values
-/// (oldest first). `history.len()` == bars before the current one.
-#[derive(Clone, Debug, PartialEq)]
+/// A bar series: every bar's value, indexed by absolute bar index
+/// (`NaN` = `na` / not computed that bar). Clones share the buffer, so
+/// `x = close * 2` followed by `x[1]` reads one bar back from the same
+/// underlying buffer; aliases, aliased `var` bindings, and returned values
+/// all observe the same history.
+#[derive(Clone)]
 pub struct Series {
-    pub current: f64,
-    pub history: Vec<f64>,
+    /// Shared buffer indexed by absolute bar index (`NaN` = `na`). Buffers are
+    /// padded with `NaN` up to the current bar at every bar boundary, so
+    /// `len - 1` is always the current bar, even for views stored earlier.
+    buf: std::rc::Rc<std::cell::RefCell<Vec<f64>>>,
+}
+
+impl Series {
+    pub(crate) fn from_buf(buf: std::rc::Rc<std::cell::RefCell<Vec<f64>>>) -> std::rc::Rc<Series> {
+        std::rc::Rc::new(Series { buf })
+    }
+    /// This bar's value (NaN if `na` or if the producing expression was
+    /// skipped this bar).
+    pub fn current(&self) -> f64 {
+        self.buf.borrow().last().copied().unwrap_or(f64::NAN)
+    }
+    /// The value `back` bars ago (NaN if before bar 0 or never computed).
+    pub fn at(&self, back: usize) -> f64 {
+        let b = self.buf.borrow();
+        match b.len().checked_sub(1 + back) {
+            Some(i) => b[i],
+            None => f64::NAN,
+        }
+    }
+}
+
+impl std::fmt::Debug for Series {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Series({:?})", self.buf.borrow())
+    }
+}
+
+impl PartialEq for Series {
+    fn eq(&self, other: &Series) -> bool {
+        // Identity is the shared buffer; cross-buffer comparison by current value.
+        std::rc::Rc::ptr_eq(&self.buf, &other.buf) || self.current() == other.current()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -100,9 +140,9 @@ impl PartialEq for Value {
             (Value::Na, _) | (_, Value::Na) => false,
             (Value::Function(a), Value::Function(b)) => std::rc::Rc::ptr_eq(a, b),
             (Value::Array(a), Value::Array(b)) => a.borrow().as_slice() == b.borrow().as_slice(),
-            (Value::Series(a), Value::Series(b)) => a.current == b.current,
+            (Value::Series(a), Value::Series(b)) => a.current() == b.current(),
             (Value::Series(a), other) | (other, Value::Series(a)) => {
-                compare_eq(&Value::Float(a.current), other)
+                compare_eq(&Value::Float(a.current()), other)
             }
             (Value::Namespace(a), Value::Namespace(b)) => a == b,
             (Value::Builtin(a), Value::Builtin(b)) => a == b,
@@ -166,7 +206,15 @@ impl fmt::Display for Value {
             Value::Str(s) | Value::Color(s) => write!(f, "{s}"),
             Value::Function(func) => write!(f, "<function {}>", func.name),
             Value::Namespace(ns) => write!(f, "<namespace {ns}>"),
-            Value::Series(sr) => write!(f, "series({})", crate::ast::py_repr_float(sr.current)),
+            Value::Series(sr) => write!(
+                f,
+                "series({})",
+                if sr.current().is_nan() {
+                    "na".to_string()
+                } else {
+                    crate::ast::py_repr_float(sr.current())
+                }
+            ),
             Value::Builtin(tag) => write!(f, "<builtin {tag}>"),
             Value::BoundBuiltin(_, tag) => write!(f, "<builtin {tag}>"),
             Value::Type(t) => write!(f, "<type {}>", t.name),
@@ -193,7 +241,10 @@ impl Value {
             Value::Int(i) => *i != 0,
             Value::Float(x) => *x != 0.0,
             Value::Str(s) | Value::Color(s) => !s.is_empty(),
-            Value::Series(s) => s.current != 0.0,
+            Value::Series(s) => {
+                let c = s.current();
+                c != 0.0 && !c.is_nan()
+            }
             Value::Function(_)
             | Value::Namespace(_)
             | Value::Builtin(_)
@@ -221,7 +272,7 @@ fn as_num(v: &Value) -> Option<Num> {
         Value::Int(i) => Some(Num::I(*i)),
         Value::Bool(b) => Some(Num::I(*b as i64)),
         Value::Float(x) => Some(Num::F(*x)),
-        Value::Series(sr) => Some(Num::F(sr.current)),
+        Value::Series(sr) => Some(Num::F(sr.current())),
         _ => None,
     }
 }
@@ -280,6 +331,14 @@ pub(crate) struct BarMeta {
     pub total: usize,
 }
 
+/// Shared buffer for one series-producing expression site (span-keyed).
+/// Slots are absolute bar indices; a site may write the same bar's slot
+/// more than once (loops) — last write wins, like an ordinary variable.
+#[derive(Debug)]
+pub(crate) struct SeriesSite {
+    pub buf: std::rc::Rc<std::cell::RefCell<Vec<f64>>>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct BarSession {
     /// var-declaration span start → persisted value (survives across bars).
@@ -288,6 +347,16 @@ pub(crate) struct BarSession {
     ta: std::collections::HashMap<u64, crate::eval::ta::TaState>,
     /// Per-bar memo: call-site → (bar index, result).
     ta_memo: std::collections::HashMap<u64, (u64, Value)>,
+    /// Span-keyed buffers for derived series (expressions whose value or a
+    /// direct operand is a series). Buffers are absolute-bar-indexed and
+    /// padded with NaN up to the current bar at every bar boundary.
+    series_sites: std::collections::HashMap<(usize, usize), SeriesSite>,
+    /// Recorded plot-family calls, in execution order (one per call).
+    pub(crate) plots: Vec<plots::PlotRecord>,
+    /// `library("name", ...)` declaration, at most one per run.
+    pub(crate) library: Option<plots::LibraryInfo>,
+    /// `export` declarations, in source order.
+    pub(crate) exports: Vec<plots::ExportRecord>,
 }
 
 /// Hard cap on nested function calls. PYNE has no limit (it hits Python's
@@ -327,6 +396,7 @@ impl Env {
         global.insert("array".to_string(), Value::Namespace("array"));
         global.insert("barstate".to_string(), Value::Namespace("barstate"));
         global.insert("ta".to_string(), Value::Namespace("ta"));
+        global.insert("request".to_string(), Value::Namespace("request"));
         global.insert("time".to_string(), Value::Int(0));
         global.insert("bar_index".to_string(), Value::Int(0));
         Env {
@@ -404,7 +474,9 @@ impl Env {
         frame.vars.insert(name.to_string(), value.clone());
         if let Some(&key) = frame.persist_keys.get(name) {
             if let Some(sess) = &self.session {
-                sess.borrow_mut().persist.insert(key, value);
+                sess.borrow_mut()
+                    .persist
+                    .insert(key, scalar_snapshot(&value));
             }
         }
     }
@@ -415,7 +487,9 @@ impl Env {
         frame.vars.insert(name.to_string(), value.clone());
         frame.persist_keys.insert(name.to_string(), key);
         if let Some(sess) = &self.session {
-            sess.borrow_mut().persist.insert(key, value);
+            sess.borrow_mut()
+                .persist
+                .insert(key, scalar_snapshot(&value));
         }
     }
 
@@ -501,7 +575,9 @@ impl Env {
                 frame.vars.insert(name.to_string(), value.clone());
                 if let Some(&key) = frame.persist_keys.get(name) {
                     if let Some(sess) = &self.session {
-                        sess.borrow_mut().persist.insert(key, value);
+                        sess.borrow_mut()
+                            .persist
+                            .insert(key, scalar_snapshot(&value));
                     }
                 }
                 return Ok(());
@@ -524,7 +600,7 @@ fn soft_str(v: &Value) -> String {
         Value::Na => "na".to_string(), // unreachable: na is handled before concat
         Value::Function(func) => format!("<function {}>", func.name),
         Value::Namespace(ns) => format!("<namespace {ns}>"),
-        Value::Series(sr) => crate::ast::py_repr_float(sr.current),
+        Value::Series(sr) => crate::ast::py_repr_float(sr.current()),
         Value::Builtin(tag) => format!("<builtin {tag}>"),
         Value::BoundBuiltin(_, tag) => format!("<builtin {tag}>"),
         Value::Type(t) => format!("<type {}>", t.name),
@@ -689,7 +765,7 @@ fn cmp_ord(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     // numerics (a series compares by its current value)
     let unbox = |v: &Value| -> Value {
         match v {
-            Value::Series(s) => Value::Float(s.current),
+            Value::Series(s) => Value::Float(s.current()),
             other => other.clone(),
         }
     };
@@ -790,9 +866,12 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
         }
         Expr::UnaryOp(u) => {
             let v = ev!(env, &u.operand);
+            let was_series = value_is_series(&v);
             let out = match u.op {
                 UnaryOp::Not => match v {
                     Value::Na => Value::Na, // `not na` is na (PYNE)
+                    // `not na` where the na arrives via a series -> series na
+                    Value::Series(ref sr) if sr.current().is_nan() => Value::Na,
                     _ => Value::Bool(!v.truthy()),
                 },
                 UnaryOp::USub => match v {
@@ -802,7 +881,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         .map(Value::Int)
                         .ok_or_else(|| EvalError::at(u.span, "integer overflow in unary `-`"))?,
                     Value::Float(f) => Value::Float(-f),
-                    Value::Series(sr) => Value::Float(-sr.current),
+                    Value::Series(sr) => Value::Float(-sr.current()),
                     Value::Bool(b) => Value::Int(-(b as i64)),
                     other => {
                         return Err(EvalError::at(
@@ -815,7 +894,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     Value::Na => Value::Na,
                     Value::Int(i) => Value::Int(i),
                     Value::Float(f) => Value::Float(f),
-                    Value::Series(sr) => Value::Float(sr.current),
+                    Value::Series(sr) => Value::Float(sr.current()),
                     Value::Bool(b) => Value::Int(b as i64),
                     other => {
                         return Err(EvalError::at(
@@ -836,49 +915,128 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     }
                 },
             };
-            Ok(Flow::Value(Some(out)))
+            Ok(Flow::Value(Some(maybe_wrap_series(
+                env,
+                (u.span.start, u.span.end),
+                was_series,
+                out,
+            ))))
         }
         Expr::BinOp(b) => {
             let l = ev!(env, &b.left);
             let r = ev!(env, &b.right);
+            let was_series = value_is_series(&l) || value_is_series(&r);
             let out = binop(b.op, &l, &r).map_err(|mut e| {
                 if e.span.is_none() {
                     e.span = Some(b.span);
                 }
                 e
             })?;
-            Ok(Flow::Value(Some(out)))
+            Ok(Flow::Value(Some(maybe_wrap_series(
+                env,
+                (b.span.start, b.span.end),
+                was_series,
+                out,
+            ))))
         }
-        Expr::BoolOp(b) => match b.op {
-            BoolOp::And => {
-                for v in &b.values {
-                    let val = ev!(env, v);
-                    if !val.truthy() {
-                        return Ok(Flow::Value(Some(Value::Bool(false))));
+        Expr::BoolOp(b) => {
+            // Scalar semantics stay PYNE's: na is falsy and short-circuits.
+            // A na-valued *series* is not decisive on its own (Kleene): `x and
+            // false` is false, `true and x` is na, `na-or-true` is true — for
+            // series operands the result is a series carrying 1.0 / 0.0 / na.
+            let mut saw_series = false;
+            let mut saw_na = false;
+            let mut decisive: Option<bool> = None;
+            for v in &b.values {
+                if decisive.is_some() {
+                    break; // short-circuit: skip the rest entirely
+                }
+                let val = ev!(env, v);
+                let nan = value_is_nan(&val);
+                let is_ser = value_is_series(&val);
+                saw_series |= is_ser;
+                match b.op {
+                    BoolOp::And => {
+                        if nan {
+                            if !is_ser {
+                                // scalar na is plain falsy (PYNE): absorbs
+                                decisive = Some(false);
+                            } else {
+                                saw_na = true;
+                            }
+                        } else if !val.truthy() {
+                            decisive = Some(false);
+                        }
+                    }
+                    BoolOp::Or => {
+                        if val.truthy() {
+                            decisive = Some(true);
+                        } else if nan {
+                            saw_na = true; // na is never truthy; not decisive
+                        }
                     }
                 }
-                Ok(Flow::Value(Some(Value::Bool(true))))
             }
-            BoolOp::Or => {
-                for v in &b.values {
-                    let val = ev!(env, v);
-                    if val.truthy() {
-                        return Ok(Flow::Value(Some(Value::Bool(true))));
+            // Kleene fold: -1 false, 0 na, +1 true.
+            let tri: i8 = match decisive {
+                Some(true) => 1,
+                Some(false) => -1,
+                None => {
+                    if saw_na {
+                        0
+                    } else if matches!(b.op, BoolOp::And) {
+                        1
+                    } else {
+                        -1
                     }
                 }
-                Ok(Flow::Value(Some(Value::Bool(false))))
+            };
+            if saw_series {
+                let f = match tri {
+                    -1 => 0.0,
+                    0 => f64::NAN,
+                    _ => 1.0,
+                };
+                Ok(Flow::Value(Some(make_series(
+                    env,
+                    (b.span.start, b.span.end),
+                    f,
+                ))))
+            } else {
+                // Scalar: PYNE result (na collapses to false).
+                Ok(Flow::Value(Some(Value::Bool(tri == 1))))
             }
-        },
+        }
         Expr::Compare(c) => {
-            let mut left = ev!(env, &c.left);
-            for (op, cmp) in c.ops.iter().zip(&c.comparators) {
-                let right = ev!(env, cmp);
-                if !compare(op, &left, &right) {
-                    return Ok(Flow::Value(Some(Value::Bool(false))));
-                }
-                left = right;
+            let mut operands = Vec::with_capacity(c.comparators.len() + 1);
+            operands.push(ev!(env, &c.left));
+            for cmp in &c.comparators {
+                operands.push(ev!(env, cmp));
             }
-            Ok(Flow::Value(Some(Value::Bool(true))))
+            let saw_series = operands.iter().any(value_is_series);
+            let saw_nan = operands.iter().any(value_is_nan);
+            let mut result = true;
+            for (i, op) in c.ops.iter().enumerate() {
+                if !compare(op, &operands[i], &operands[i + 1]) {
+                    result = false;
+                }
+            }
+            if saw_series {
+                let v = if saw_nan {
+                    f64::NAN
+                } else if result {
+                    1.0
+                } else {
+                    0.0
+                };
+                Ok(Flow::Value(Some(make_series(
+                    env,
+                    (c.span.start, c.span.end),
+                    v,
+                ))))
+            } else {
+                Ok(Flow::Value(Some(Value::Bool(result))))
+            }
         }
         Expr::Conditional(c) => {
             let test = ev!(env, &c.test);
@@ -926,18 +1084,20 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
             // user function, or (via scope) a builtin namespace; anything else
             // evaluates as an expression.
             let callee_value = match callee_expr {
-                Expr::Name(n) => match builtins::global_builtin(&n.id) {
-                    Some(tag) => Value::Builtin(tag),
-                    None => match env.get(&n.id) {
-                        Some(v) => v.clone(),
-                        None => {
-                            return Err(EvalError::at(
-                                call.span,
-                                format!("unknown function `{}`", n.id),
-                            ))
-                        }
-                    },
-                },
+                Expr::Name(n) => {
+                    match plots::plot_tag(&n.id).or_else(|| builtins::global_builtin(&n.id)) {
+                        Some(tag) => Value::Builtin(tag),
+                        None => match env.get(&n.id) {
+                            Some(v) => v.clone(),
+                            None => {
+                                return Err(EvalError::at(
+                                    call.span,
+                                    format!("unknown function `{}`", n.id),
+                                ))
+                            }
+                        },
+                    }
+                }
                 other => ev!(env, other),
             };
             if env.call_depth() >= MAX_CALL_DEPTH {
@@ -973,6 +1133,14 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     Ok(Flow::Value(Some(value)))
                 }
                 Value::Builtin(tag) => {
+                    if plots::tag_is_plot(tag) {
+                        let v = plots::call(tag, positional, named, call.span, env)?;
+                        return Ok(Flow::Value(Some(v)));
+                    }
+                    if tag == "request.security" {
+                        let v = plots::request_security(positional, named, call.span, env)?;
+                        return Ok(Flow::Value(Some(v)));
+                    }
                     // Builtins accept positional args; only input.* tolerates
                     // extra named args (UI parameters are inert headless).
                     if !tag.starts_with("input.") && !named.is_empty() {
@@ -981,10 +1149,13 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                             format!("builtin `{tag}` does not accept named arguments"),
                         ));
                     }
+                    let any_series = positional.iter().any(value_is_series);
+                    let span_key = (call.span.start, call.span.end);
                     if let Some(rest) = tag.strip_prefix("ta.") {
-                        return Ok(Flow::Value(Some(ta::call(
-                            rest, positional, call.span, env,
-                        )?)));
+                        let v = ta::call(rest, positional, call.span, env)?;
+                        return Ok(Flow::Value(Some(maybe_wrap_series(
+                            env, span_key, any_series, v,
+                        ))));
                     }
                     if tag == "input.source" {
                         // input.source(defval?) — headless: the "source" is the
@@ -995,9 +1166,10 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                             .unwrap_or_else(|| env.get("close").cloned().unwrap_or(Value::Na));
                         return Ok(Flow::Value(Some(v)));
                     }
-                    Ok(Flow::Value(Some(builtins::call_builtin(
-                        tag, positional, call.span,
-                    )?)))
+                    let v = builtins::call_builtin(tag, positional, call.span)?;
+                    Ok(Flow::Value(Some(maybe_wrap_series(
+                        env, span_key, any_series, v,
+                    ))))
                 }
                 Value::BoundBuiltin(recv, tag) => {
                     if !named.is_empty() {
@@ -1121,20 +1293,19 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     Ok(Flow::Value(Some(v)))
                 }
                 Value::Series(sr) => {
-                    // close[n]: 0 = current bar, n > 0 = n bars ago; else na
+                    // close[n]: 0 = current bar, n > 0 = n bars ago; else na.
+                    // The result is itself a series (Pine): one site buffer
+                    // per subscript site, holding the shifted values.
                     let v = if idx < 0 {
-                        Value::Na
-                    } else if idx == 0 {
-                        Value::Float(sr.current)
+                        f64::NAN
                     } else {
-                        let back = idx as usize;
-                        if back <= sr.history.len() {
-                            Value::Float(sr.history[sr.history.len() - back])
-                        } else {
-                            Value::Na
-                        }
+                        sr.at(idx as usize)
                     };
-                    Ok(Flow::Value(Some(v)))
+                    Ok(Flow::Value(Some(make_series(
+                        env,
+                        (sub.span.start, sub.span.end),
+                        v,
+                    ))))
                 }
                 other => Err(EvalError::at(
                     sub.span,
@@ -1898,6 +2069,108 @@ fn is_type_annotation(e: &Expr) -> bool {
     }
 }
 
+/// Convert output values for script consumers: series unbox to their current
+/// float (`NaN` -> `na`); tuples unbox element-wise.
+fn unbox_series(v: Value) -> Value {
+    match v {
+        Value::Series(s) => {
+            let c = s.current();
+            if c.is_nan() {
+                Value::Na
+            } else {
+                Value::Float(c)
+            }
+        }
+        Value::Array(items) => {
+            let u: Vec<Value> = items.borrow().iter().cloned().map(unbox_series).collect();
+            Value::Array(std::rc::Rc::new(std::cell::RefCell::new(u)))
+        }
+        other => other,
+    }
+}
+
+/// Record an `export` declaration for the run (no-op outside `eval_bars*`).
+fn record_export(env: &mut Env, name: String, kind: plots::ExportKind) {
+    if let Some(sess) = env.session.as_ref().map(std::rc::Rc::clone) {
+        let mut s = sess.borrow_mut();
+        // The declaration re-executes on every bar; record it once.
+        if !s.exports.iter().any(|e| e.name == name && e.kind == kind) {
+            s.exports.push(plots::ExportRecord { name, kind });
+        }
+    }
+}
+
+/// Snapshot for `var`/`varip` persistence: the current scalar of a series
+/// (`na` when the series is `na`), anything else unchanged.
+fn scalar_snapshot(v: &Value) -> Value {
+    match v {
+        Value::Series(s) => {
+            let c = s.current();
+            if c.is_nan() {
+                Value::Na
+            } else {
+                Value::Float(c)
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+/// True when a value participates in series arithmetic (drives site wrapping).
+fn value_is_series(v: &Value) -> bool {
+    matches!(v, Value::Series(_))
+}
+
+/// True when a value's numeric payload is `na` (Na or a NaN float).
+fn value_is_nan(v: &Value) -> bool {
+    match v {
+        Value::Na => true,
+        Value::Float(f) => f.is_nan(),
+        Value::Series(s) => s.current().is_nan(),
+        _ => false,
+    }
+}
+
+/// If `site` already produced a series this bar, reuse it; otherwise write
+/// `value` into the site buffer (padding with NaN bars first) and return a
+/// Series view onto it. Outside `eval_bars` (no session) returns a detached
+/// single-bar series.
+fn make_series(env: &mut Env, site: (usize, usize), value: f64) -> Value {
+    let bar = env.bar_index() as u64;
+    match env.session.as_ref().map(std::rc::Rc::clone) {
+        Some(sess) => {
+            let mut sess = sess.borrow_mut();
+            let bar = bar as usize;
+            let entry = sess.series_sites.entry(site).or_insert_with(|| SeriesSite {
+                buf: std::rc::Rc::new(std::cell::RefCell::new(vec![f64::NAN; bar + 1])),
+            });
+            let mut b = entry.buf.borrow_mut();
+            if b.len() <= bar {
+                b.resize(bar + 1, f64::NAN);
+            }
+            b[bar] = value; // last write wins within the bar (loops)
+            Value::Series(Series::from_buf(std::rc::Rc::clone(&entry.buf)))
+        }
+        None => Value::Series(Series::from_buf(std::rc::Rc::new(std::cell::RefCell::new(
+            vec![value],
+        )))),
+    }
+}
+
+/// Wrap a numeric-ish result as a series when any operand was a series.
+fn maybe_wrap_series(env: &mut Env, site: (usize, usize), any_series: bool, v: Value) -> Value {
+    if !any_series {
+        return v;
+    }
+    match &v {
+        Value::Int(i) => make_series(env, site, *i as f64),
+        Value::Float(f) => make_series(env, site, *f),
+        Value::Bool(b) => make_series(env, site, *b as i64 as f64),
+        Value::Na => make_series(env, site, f64::NAN),
+        _ => v,
+    }
+}
+
 /// Name of a simple assignment target, if any (used for var persistence keys).
 fn target_name_of(target: &Expr) -> Option<String> {
     match target {
@@ -1912,10 +2185,15 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
         Stmt::Assign(a) => {
             let span = stmt.span();
             if a.export.is_some() {
-                return Err(EvalError::at(
-                    span,
-                    "export assignments are out of scope (slice 4c)",
-                ));
+                match &a.target {
+                    Expr::Name(n) => record_export(env, n.id.clone(), plots::ExportKind::Variable),
+                    _ => {
+                        return Err(EvalError::at(
+                            span,
+                            "export requires a simple name target",
+                        ))
+                    }
+                }
             }
             if let Some(ty) = &a.r#type {
                 if !is_type_annotation(ty) {
@@ -1947,9 +2225,11 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
                 None => Value::Na, // bare declaration, e.g. `int x`
             };
             // Persist via define_persisted so later `:=`/rebind writes write through.
+            // Series values snapshot to their current scalar (Pine var semantics:
+            // the initializer's current value persists; the series object does not).
             if is_persistent {
                 if let Some(name) = target_name_of(&a.target) {
-                    env.define_persisted(&name, value.clone(), span.start);
+                    env.define_persisted(&name, scalar_snapshot(&value), span.start);
                     return Ok(Flow::Value(Some(value)));
                 }
             }
@@ -2017,14 +2297,13 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
         }
         Stmt::Break(_) => Ok(Flow::Break),
         Stmt::Continue(_) => Ok(Flow::Continue),
-        Stmt::Import(i) => Err(EvalError::at(i.span, "imports are out of scope (slice 4c)")),
+        Stmt::Import(i) => Err(EvalError::at(
+            i.span,
+            "import resolution is out of scope (slice 5): `import` cannot be resolved; `export` registers the name locally only",
+        )),
         Stmt::FunctionDef(f) => {
-            let span = stmt.span();
             if f.export == 1 {
-                return Err(EvalError::at(
-                    span,
-                    "export function declarations are out of scope (slice 4c)",
-                ));
+                record_export(env, f.name.clone(), plots::ExportKind::Function);
             }
             let value = Value::Function(std::rc::Rc::new(f.clone()));
             env.define(&f.name, value.clone());
@@ -2035,12 +2314,8 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
             Ok(Flow::Value(Some(value)))
         }
         Stmt::TypeDef(t) => {
-            let span = stmt.span();
             if t.export == 1 {
-                return Err(EvalError::at(
-                    span,
-                    "export type declarations are out of scope (slice 4f)",
-                ));
+                record_export(env, t.name.clone(), plots::ExportKind::Type);
             }
             for f in &t.body {
                 match f {
@@ -2131,13 +2406,33 @@ impl Bar {
     }
 }
 
+/// Output of a full bar-loop run: per-bar output values plus everything a
+/// host needs to consume the run: recorded plot calls (`plots`, one record
+/// per call site execution, in execution order, each with its bar index), the
+/// `library(...)` declaration if present, and the `export`ed names.
+#[derive(Debug)]
+pub struct EvalOutput {
+    pub values: Vec<Value>,
+    pub plots: Vec<plots::PlotRecord>,
+    pub library: Option<plots::LibraryInfo>,
+    pub exports: Vec<plots::ExportRecord>,
+}
+
+/// Run a script once per bar and return only the per-bar output values.
+/// See [`eval_bars_full`] for the full output including plots and exports.
+pub fn eval_bars(script: &Script, bars: &[Bar]) -> Result<Vec<Value>, EvalError> {
+    Ok(eval_bars_full(script, bars)?.values)
+}
+
 /// Run a script once per bar. Each bar gets a fresh environment (locals do not
 /// leak across bars); `var`/`varip` declarations and the OHLCV series persist.
 ///
-/// Returns the last statement's value per bar (`na` if none). Series values
-/// are unboxed to their current-bar floats in the output. Any error aborts the
-/// run and carries the bar index (`bar N: …`) plus the original span.
-pub fn eval_bars(script: &Script, bars: &[Bar]) -> Result<Vec<Value>, EvalError> {
+/// Returns the last statement's value per bar (`na` if none), the plot calls
+/// recorded during the run, the `library(...)` declaration (if any) and the
+/// registered `export`s. Series values are unboxed to their current-bar
+/// floats in `values`. Any error aborts the run and carries the bar index
+/// (`bar N: …`) plus the original span.
+pub fn eval_bars_full(script: &Script, bars: &[Bar]) -> Result<EvalOutput, EvalError> {
     let opens: Vec<f64> = bars.iter().map(|b| b.open).collect();
     let highs: Vec<f64> = bars.iter().map(|b| b.high).collect();
     let lows: Vec<f64> = bars.iter().map(|b| b.low).collect();
@@ -2145,28 +2440,52 @@ pub fn eval_bars(script: &Script, bars: &[Bar]) -> Result<Vec<Value>, EvalError>
     let volumes: Vec<f64> = bars.iter().map(|b| b.volume).collect();
 
     let session = std::rc::Rc::new(std::cell::RefCell::new(BarSession::default()));
+    // OHLCV buffers are shared with the `close`-family series values so
+    // `close[1]` and derived series all index absolute bars.
+    let mut ohlcv: Vec<(&str, std::rc::Rc<std::cell::RefCell<Vec<f64>>>)> = [
+        ("open", &opens),
+        ("high", &highs),
+        ("low", &lows),
+        ("close", &closes),
+        ("volume", &volumes),
+    ]
+    .into_iter()
+    .map(|(name, col)| {
+        let _ = col;
+        (
+            name,
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len()))),
+        )
+    })
+    .collect();
     let mut out = Vec::with_capacity(bars.len());
 
     for (i, bar) in bars.iter().enumerate() {
+        // Pad every derived-series buffer up to this bar (NaN = na), so a
+        // site skipped this bar reads as na and views see the full prefix.
+        {
+            let mut sess = session.borrow_mut();
+            for site in sess.series_sites.values_mut() {
+                let mut b = site.buf.borrow_mut();
+                if b.len() < i + 1 {
+                    b.resize(i + 1, f64::NAN);
+                }
+            }
+        }
         let mut env = Env::new();
         env.session = Some(std::rc::Rc::clone(&session));
         env.bar_meta = Some(BarMeta {
             index: i,
             total: bars.len(),
         });
-        for (name, column) in [
-            ("open", &opens),
-            ("high", &highs),
-            ("low", &lows),
-            ("close", &closes),
-            ("volume", &volumes),
-        ] {
+        for ((name, buf), column) in ohlcv
+            .iter_mut()
+            .zip([&opens, &highs, &lows, &closes, &volumes])
+        {
+            buf.borrow_mut().push(column[i]);
             env.define(
                 name,
-                Value::Series(std::rc::Rc::new(Series {
-                    current: column[i],
-                    history: column[..i].to_vec(),
-                })),
+                Value::Series(Series::from_buf(std::rc::Rc::clone(buf))),
             );
         }
         env.define("time", Value::Int(bar.time));
@@ -2200,10 +2519,13 @@ pub fn eval_bars(script: &Script, bars: &[Bar]) -> Result<Vec<Value>, EvalError>
                 }
             }
         }
-        out.push(match last {
-            Value::Series(s) => Value::Float(s.current),
-            other => other,
-        });
+        out.push(unbox_series(last));
     }
-    Ok(out)
+    let sess = std::mem::take(&mut *session.borrow_mut());
+    Ok(EvalOutput {
+        values: out,
+        plots: sess.plots,
+        library: sess.library,
+        exports: sess.exports,
+    })
 }
