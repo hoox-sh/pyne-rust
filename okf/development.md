@@ -15,6 +15,29 @@ status: stable
 ./scripts/verify.sh
 ```
 
+## Benchmarks
+
+`pyne-bench` (`src/bin/pyne-bench.rs`) is the generic benchmark harness. It runs a
+corpus of `.pine` files over a bar series (`--bars FILE.json|.csv` or
+deterministic `--bars-synth N`), optionally gates on an opaque baseline command
+(`--baseline-cmd "<cmd>"`, invoked per script as `<cmd> --script S --bars B`,
+output `{"values":[...]}`), and only then reports timings (warmup + median of
+`--repeat`; `µs/bar`, total ms, cold start, peak RSS from `/proc/self/status`).
+Parity runs before timing: any mismatch prints the first divergent bar and
+withholds all timing output. Timing refuses debug builds unless `--allow-debug`.
+
+```sh
+cargo run --release --bin pyne-bench -- \
+  --corpus /path/to/pine/scripts --bars-synth 500 --baseline-cmd "<baseline>" --json report.json
+```
+
+Parity tests (stub/echo and wrong baselines) live in `tests/bench_harness.rs`;
+`tests/fixtures/bench/wrong_baseline.sh` is the deliberately-wrong baseline.
+The engine's declaration builtins (`indicator`, `study`, `strategy`) are not
+implemented yet, so real-world set01 scripts currently fail with
+`unknown function \`indicator\`` at their header — the harness reports them
+per script without aborting the run.
+
 `./scripts/verify.sh` runs format, lint, typecheck, OKF validation, and tests.
 Pass `pre-commit` or `pre-push` to match the hooks.
 

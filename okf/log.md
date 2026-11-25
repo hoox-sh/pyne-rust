@@ -1,5 +1,10 @@
 # Bundle Update Log
 
+## 2026-11-26
+
+- **Phase 0a fix (checker round 1, pipe deadlock)**: `run_baseline` drained stdout/stderr only after the child exited, so a baseline emitting one value per bar blocked on the full ~64 KiB pipe and was killed by `--baseline-timeout` (failing at 5k–10k bars). Fix: concurrent reader threads for stdout/stderr with the same timeout-kill semantics and error strings. Also fixed an O(n²) UTF-8 step in the harness's JSON string parser (`emit` on 10k bars: 13 s → 0.05 s). Regression test `baseline_larger_than_pipe_buffer_completes` (10k synthetic bars, self-echo baseline, parity pass). 1083 tests.
+- **Phase 0a (benchmark harness)**: `src/bin/pyne-bench.rs` — corpus runner over `.pine` files with per-script status (never aborts on a bad script), `--bars FILE` (JSON/CSV) or deterministic `--bars-synth N`, `interpreter|ir` backend, warmup + median-of-`--repeat` timing (`µs/bar`, total ms, cold start, peak RSS via `/proc/self/status`, `null` off-Linux), JSON report (`--json`) plus a human table, and an optional opaque `--baseline-cmd` run per script (`<cmd> --script S --bars B`, stdout `{"values":[...]}`, `null` = na). Parity gate runs before any timing: exact f64 comparison (or `--tol`), first divergent bar printed, exit 1 and **no timing numbers** on mismatch. Timing refuses debug builds unless `--allow-debug`. Baseline itself is never named. `pyne-bench emit` prints the per-script values JSON (used by the echo-baseline test). Tests: `tests/bench_harness.rs` (echo baseline parity pass, wrong-baseline fail-at-bar-0 with timings withheld, mixed corpus keeps good scripts running, debug-build timing refusal) with `tests/fixtures/bench/wrong_baseline.sh`. 1082 tests; `./scripts/verify.sh all` green. Note: set01 corpus scripts are Pine v4/v5/declaration-style and fail with `unknown function \`indicator\``/`study`/`strategy` under this engine — the harness reports them per script without aborting; no corpus files were copied into the repo.
+
 ## 2026-11-24
 
 - **Initialized**: Created the OpenOrchestrate setup, project scaffold, hooks,

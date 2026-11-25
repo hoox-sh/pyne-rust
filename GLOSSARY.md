@@ -25,6 +25,15 @@ Terms for the pyne-rust port. Use these exactly.
 - **Parity stream** — the full ordered token stream — all channels, hidden and comment included, EOF included — compared element-for-element between PYNE and the Rust lexer. _Avoid:_ token list, token dump.
 - **AST dump (golden)** — the single-line `pynescript.ast.helper.dump()` output for a fixture; the Rust parser must reproduce it byte-for-byte. Regenerated only via `scripts/ast_dump.py --write`. _Avoid:_ snapshot, tree print.
 
+## Benchmarking vocabulary
+
+Terms for the benchmark harness. Use these exactly.
+
+- **Bench harness** — `pyne-bench` (`src/bin/pyne-bench.rs`): runs a corpus of `.pine` files over a bar series and reports per-script timings. Timing is not correctness: results are only emitted after the parity gate passes. _Avoid:_ perf test, benchmark suite.
+- **Parity gate** — the rule that no timing output is emitted unless every runnable script's per-bar values match the baseline within tolerance (default `0`, overridable with `--tol`). On the first divergent bar the harness prints the script, bar index, and both values, exits non-zero, and withholds all timing numbers. _Avoid:_ golden gate, diff check.
+- **Echo baseline** — a baseline that runs this engine and echoes its per-bar values (`pyne-bench emit`); used by harness tests to exercise the parity path end to end. It is not evidence of correctness against any other engine. _Avoid:_ mock engine, reference build.
+- **Baseline command** — the opaque, user-supplied executable the parity gate invokes as `<cmd> --script <file> --bars <file>`; it must print `{"values":[...]}` (one JSON value per bar, `null` for na) to stdout. The harness never names or embeds an engine; the baseline is a black box. _Avoid:_ reference engine, oracle (too strong for a pass/fail gate).
+
 ## Engineering vocabulary
 
 Shared ground for humans and seats, adapted from the codebase-design skill.
