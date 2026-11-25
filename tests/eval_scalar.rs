@@ -122,9 +122,14 @@ fn show(v: &Value) -> String {
         Value::Color(s) => format!("color:{s}"),
         Value::Na => "na".to_string(),
         Value::Function(f) => format!("function:{}", f.name),
-        Value::Tuple(items) => format!("tuple:{} items", items.len()),
+        Value::Array(items) => format!("array:{} items", items.borrow().len()),
         Value::Namespace(ns) => format!("namespace:{ns}"),
         Value::Builtin(tag) => format!("builtin:{tag}"),
+        Value::Type(t) => format!("type:{}", t.name),
+        Value::Object(_) => "object".to_string(),
+        Value::BoundMethod(..) => "method".to_string(),
+        Value::BoundBuiltin(..) => "bound-builtin".to_string(),
+        Value::Series(_) => "series".to_string(),
     }
 }
 
@@ -481,8 +486,7 @@ fn out_of_scope_constructs_error_with_span() {
     for (src, needle) in [
         ("f(1)\n", "unknown function"),
         ("x = 1\nx.y\n", "member access on int"),
-        ("x[0]\n", "subscripts"),
-        ("for x in [1]\n    1\n", "for-in"),
+        ("x = 5\nx[0]\n", "subscripting int"),
         ("break\n", "break outside of a loop"),
         ("export x = 1\n", "export assignments are out of scope"),
         ("continue\n", "continue outside of a loop"),
@@ -500,10 +504,11 @@ fn tuple_target_and_attribute_target_error() {
     let mut env = Env::new();
     let script = parse("obj.x = 1\n").unwrap();
     let err = eval_stmt(&script.body[0], &mut env).unwrap_err();
-    assert!(err.message.contains("attributes/subscripts"), "{err}");
-    let script = parse("arr[0] = 1\n").unwrap();
-    let err = eval_stmt(&script.body[0], &mut env).unwrap_err();
-    assert!(err.message.contains("attributes/subscripts"), "{err}");
+    assert!(err.message.contains("undefined name"), "{err}");
+    let script = parse("arr = 5\narr[0] = 1\n").unwrap();
+    let _ = eval_stmt(&script.body[0], &mut env).unwrap();
+    let err = eval_stmt(&script.body[1], &mut env).unwrap_err();
+    assert!(err.message.contains("subscript assignment on int"), "{err}");
 }
 
 #[test]
@@ -542,4 +547,52 @@ fn eval_script_reports_span_of_failing_statement() {
     let err = eval_script(&script).unwrap_err();
     assert!(err.message.contains("undefined name"), "{err}");
     assert_eq!(err.span.map(|s| s.line), Some(2));
+}
+
+#[test]
+fn qualified_and_collection_type_annotations_are_accepted() {
+    // 4f: collection and qualified annotations are accepted (no enforcement)
+    for src in [
+        "series int x = 1\n",
+        "array<int> x = na\n",
+        "int[] x = na\n",
+        "map<string, float> m = na\n",
+        "matrix<float> m = na\n",
+        "simple float x = 1.5\n",
+        "input int x = 1\n",
+        "const string s = \'hi\'\n",
+    ] {
+        let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
+        eval_script(&script).unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"));
+    }
+    assert_eq!(
+        eval_script(&parse("series int x = 7\nx\n").unwrap()).unwrap(),
+        Value::Int(7)
+    );
+    assert_eq!(
+        eval_script(&parse("array<int> xs = array.from(1, 2)\nxs[1]\n").unwrap()).unwrap(),
+        Value::Int(2)
+    );
+}
+
+#[test]
+fn plain_name_type_annotation_is_accepted() {
+    assert_eq!(
+        eval_script(&parse("int x = 1\nx\n").unwrap()).unwrap(),
+        Value::Int(1)
+    );
+}
+
+#[test]
+fn var_and_varip_declarations_are_plain_assignments() {
+    // single-bar semantics: `var`/`varip` behaves like a normal binding here;
+    // cross-bar persistence is a 4g concern, not an error
+    assert_eq!(
+        eval_script(&parse("var x = 1\nx\n").unwrap()).unwrap(),
+        Value::Int(1)
+    );
+    assert_eq!(
+        eval_script(&parse("varip y = 2\ny\n").unwrap()).unwrap(),
+        Value::Int(2)
+    );
 }

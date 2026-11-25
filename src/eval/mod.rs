@@ -41,8 +41,17 @@ use crate::lexer::Span;
 use std::collections::HashMap;
 use std::fmt;
 mod builtins;
+mod ta;
 
 /// A scalar runtime value. `Na` is Pine's `na` (not a float NaN).
+/// A bar series: the current bar's value plus prior bars' values
+/// (oldest first). `history.len()` == bars before the current one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Series {
+    pub current: f64,
+    pub history: Vec<f64>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Value {
     Int(i64),
@@ -53,11 +62,33 @@ pub enum Value {
     Color(String),
     Na,
     Function(std::rc::Rc<FunctionDef>),
-    Tuple(Vec<Value>),
+    /// A Pine array: reference semantics (aliased on clone), ordered, mutable.
+    Array(std::rc::Rc<std::cell::RefCell<Vec<Value>>>),
+    /// A bar series (OHLCV in this slice). Scalar contexts coerce to `current`.
+    Series(std::rc::Rc<Series>),
     /// A builtin namespace (`math`, `str`, `input`).
     Namespace(&'static str),
     /// A pure builtin callable (`math.abs`, `na`, …).
     Builtin(&'static str),
+    /// A builtin with a receiver bound (`arr.copy()` → `array.copy(arr)`).
+    BoundBuiltin(Box<Value>, &'static str),
+    /// A user-defined type object (`Point`); call it (or `.new`) to construct.
+    Type(std::rc::Rc<TypeDef>),
+    /// A live UDT instance. Reference semantics: clones share the same object.
+    Object(std::rc::Rc<std::cell::RefCell<UdtInstance>>),
+    /// A method bound to a receiver; calling passes the receiver as the first parameter.
+    BoundMethod(
+        std::rc::Rc<std::cell::RefCell<UdtInstance>>,
+        std::rc::Rc<FunctionDef>,
+    ),
+}
+
+/// A live UDT instance. Field order is declaration order (display only).
+#[derive(Debug)]
+pub struct UdtInstance {
+    pub type_name: String,
+    /// Declaration order preserved.
+    pub fields: Vec<(String, Value)>,
 }
 
 impl PartialEq for Value {
@@ -68,13 +99,27 @@ impl PartialEq for Value {
         match (self, other) {
             (Value::Na, _) | (_, Value::Na) => false,
             (Value::Function(a), Value::Function(b)) => std::rc::Rc::ptr_eq(a, b),
-            (Value::Tuple(a), Value::Tuple(b)) => a == b,
+            (Value::Array(a), Value::Array(b)) => a.borrow().as_slice() == b.borrow().as_slice(),
+            (Value::Series(a), Value::Series(b)) => a.current == b.current,
+            (Value::Series(a), other) | (other, Value::Series(a)) => {
+                compare_eq(&Value::Float(a.current), other)
+            }
             (Value::Namespace(a), Value::Namespace(b)) => a == b,
             (Value::Builtin(a), Value::Builtin(b)) => a == b,
+            (Value::BoundBuiltin(r, a), Value::BoundBuiltin(r2, b)) => a == b && r == r2,
+            (Value::Type(a), Value::Type(b)) => std::rc::Rc::ptr_eq(a, b),
+            (Value::Object(a), Value::Object(b)) => std::rc::Rc::ptr_eq(a, b),
+            (Value::BoundMethod(a0, a1), Value::BoundMethod(b0, b1)) => {
+                std::rc::Rc::ptr_eq(a0, b0) && std::rc::Rc::ptr_eq(a1, b1)
+            }
             (Value::Function(_), _) | (_, Value::Function(_)) => false,
-            (Value::Tuple(_), _) | (_, Value::Tuple(_)) => false,
+            (Value::Array(_), _) | (_, Value::Array(_)) => false,
             (Value::Namespace(_), _) | (_, Value::Namespace(_)) => false,
             (Value::Builtin(_), _) | (_, Value::Builtin(_)) => false,
+            (Value::BoundBuiltin(_, _), _) | (_, Value::BoundBuiltin(_, _)) => false,
+            (Value::Type(_), _) | (_, Value::Type(_)) => false,
+            (Value::Object(_), _) | (_, Value::Object(_)) => false,
+            (Value::BoundMethod(_, _), _) | (_, Value::BoundMethod(_, _)) => false,
             (Value::Str(a), Value::Str(b))
             | (Value::Color(a), Value::Color(b))
             | (Value::Str(a), Value::Color(b))
@@ -121,14 +166,15 @@ impl fmt::Display for Value {
             Value::Str(s) | Value::Color(s) => write!(f, "{s}"),
             Value::Function(func) => write!(f, "<function {}>", func.name),
             Value::Namespace(ns) => write!(f, "<namespace {ns}>"),
+            Value::Series(sr) => write!(f, "series({})", crate::ast::py_repr_float(sr.current)),
             Value::Builtin(tag) => write!(f, "<builtin {tag}>"),
-            Value::Tuple(items) => {
-                let inner: Vec<String> = items.iter().map(|v| v.to_string()).collect();
-                if items.len() == 1 {
-                    write!(f, "({},)", inner[0])
-                } else {
-                    write!(f, "({})", inner.join(", "))
-                }
+            Value::BoundBuiltin(_, tag) => write!(f, "<builtin {tag}>"),
+            Value::Type(t) => write!(f, "<type {}>", t.name),
+            Value::Object(o) => write!(f, "{}", o.borrow().to_display()),
+            Value::BoundMethod(o, m) => write!(f, "<method {}.{}>", o.borrow().type_name, m.name),
+            Value::Array(items) => {
+                let inner: Vec<String> = items.borrow().iter().map(|v| v.to_string()).collect();
+                write!(f, "[{}]", inner.join(", "))
             }
             Value::Na => write!(f, "na"),
         }
@@ -147,8 +193,15 @@ impl Value {
             Value::Int(i) => *i != 0,
             Value::Float(x) => *x != 0.0,
             Value::Str(s) | Value::Color(s) => !s.is_empty(),
-            Value::Function(_) | Value::Namespace(_) | Value::Builtin(_) => true,
-            Value::Tuple(t) => !t.is_empty(),
+            Value::Series(s) => s.current != 0.0,
+            Value::Function(_)
+            | Value::Namespace(_)
+            | Value::Builtin(_)
+            | Value::BoundBuiltin(..)
+            | Value::Type(_)
+            | Value::Object(_)
+            | Value::BoundMethod(..) => true,
+            Value::Array(a) => !a.borrow().is_empty(),
         }
     }
     fn is_str_like(&self) -> bool {
@@ -168,6 +221,7 @@ fn as_num(v: &Value) -> Option<Num> {
         Value::Int(i) => Some(Num::I(*i)),
         Value::Bool(b) => Some(Num::I(*b as i64)),
         Value::Float(x) => Some(Num::F(*x)),
+        Value::Series(sr) => Some(Num::F(sr.current)),
         _ => None,
     }
 }
@@ -212,6 +266,28 @@ pub struct Env {
     call_depth: u32,
     /// Span starts of `once` nodes whose body already fired in this environment.
     once_fired: std::collections::HashSet<usize>,
+    /// Registered methods (script-global), in definition order.
+    methods: Vec<std::rc::Rc<FunctionDef>>,
+    /// Bar-loop metadata when running under `eval_bars` (else 1 bar, index 0).
+    bar_meta: Option<BarMeta>,
+    /// Cross-bar persistence for `var`/`varip` (None outside `eval_bars`).
+    session: Option<std::rc::Rc<std::cell::RefCell<BarSession>>>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct BarMeta {
+    pub index: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct BarSession {
+    /// var-declaration span start → persisted value (survives across bars).
+    persist: std::collections::HashMap<usize, Value>,
+    /// Per-call-site ta.* state, keyed by the call's span start.
+    ta: std::collections::HashMap<u64, crate::eval::ta::TaState>,
+    /// Per-bar memo: call-site → (bar index, result).
+    ta_memo: std::collections::HashMap<u64, (u64, Value)>,
 }
 
 /// Hard cap on nested function calls. PYNE has no limit (it hits Python's
@@ -228,6 +304,9 @@ enum FrameKind {
 #[derive(Debug)]
 struct Frame {
     vars: HashMap<String, Value>,
+    /// name → persist key for `var`/`varip` bindings created in this frame,
+    /// so every later write can write through to the session.
+    persist_keys: HashMap<String, usize>,
     parent: Option<usize>,
     kind: FrameKind,
 }
@@ -245,15 +324,24 @@ impl Env {
         global.insert("math".to_string(), Value::Namespace("math"));
         global.insert("str".to_string(), Value::Namespace("str"));
         global.insert("input".to_string(), Value::Namespace("input"));
+        global.insert("array".to_string(), Value::Namespace("array"));
+        global.insert("barstate".to_string(), Value::Namespace("barstate"));
+        global.insert("ta".to_string(), Value::Namespace("ta"));
+        global.insert("time".to_string(), Value::Int(0));
+        global.insert("bar_index".to_string(), Value::Int(0));
         Env {
             frames: vec![Frame {
                 vars: global,
                 parent: None,
+                persist_keys: HashMap::new(),
                 kind: FrameKind::Global,
             }],
             current: 0,
             call_depth: 0,
             once_fired: std::collections::HashSet::new(),
+            methods: Vec::new(),
+            bar_meta: Some(BarMeta::default()),
+            session: None,
         }
     }
 
@@ -275,6 +363,7 @@ impl Env {
         self.frames.push(Frame {
             vars: HashMap::new(),
             parent: Some(self.current),
+            persist_keys: HashMap::new(),
             kind: FrameKind::Block,
         });
         self.current = self.frames.len() - 1;
@@ -287,6 +376,7 @@ impl Env {
         self.frames.push(Frame {
             vars: HashMap::new(),
             parent: Some(0),
+            persist_keys: HashMap::new(),
             kind: FrameKind::Function,
         });
         self.current = self.frames.len() - 1;
@@ -310,9 +400,23 @@ impl Env {
 
     /// Bind `name` in the innermost frame (shadowing outer frames).
     pub fn define(&mut self, name: &str, value: Value) {
-        self.frames[self.current]
-            .vars
-            .insert(name.to_string(), value);
+        let frame = &mut self.frames[self.current];
+        frame.vars.insert(name.to_string(), value.clone());
+        if let Some(&key) = frame.persist_keys.get(name) {
+            if let Some(sess) = &self.session {
+                sess.borrow_mut().persist.insert(key, value);
+            }
+        }
+    }
+
+    /// Bind `name` as a persisted `var`/`varip` binding for `key`.
+    pub(crate) fn define_persisted(&mut self, name: &str, value: Value, key: usize) {
+        let frame = &mut self.frames[self.current];
+        frame.vars.insert(name.to_string(), value.clone());
+        frame.persist_keys.insert(name.to_string(), key);
+        if let Some(sess) = &self.session {
+            sess.borrow_mut().persist.insert(key, value);
+        }
     }
 
     /// Nearest binding wins; function frames see only globals, not caller frames.
@@ -328,13 +432,78 @@ impl Env {
         None
     }
 
+    /// Register a `method` definition. Methods are script-global (like Pine);
+    /// they are only registered at the top level (see `at_global_scope`).
+    pub fn register_method(&mut self, m: std::rc::Rc<FunctionDef>) {
+        self.methods.push(m);
+    }
+
+    /// Resolve the method implementing `name` on type `type_name`.
+    /// Typed `self` parameters (`Point self`) win over untyped;
+    /// last registration wins within a tier (Pine redefinition semantics).
+    pub fn find_method(&self, type_name: &str, name: &str) -> Option<std::rc::Rc<FunctionDef>> {
+        let mut best: Option<(u8, std::rc::Rc<FunctionDef>)> = None;
+        for m in &self.methods {
+            if m.name != name {
+                continue;
+            }
+            let tier = match m.args.first().and_then(|p| p.r#type.as_ref()) {
+                Some(Expr::Name(n)) if n.id == type_name => 2,
+                Some(_) => continue, // typed for a different type
+                None => 1,
+            };
+            match &best {
+                Some((t, _)) if *t > tier => {}
+                _ => best = Some((tier, m.clone())),
+            }
+        }
+        best.map(|(_, m)| m)
+    }
+
+    /// Index of the bar being evaluated (0 for single-shot `eval_script`).
+    pub(crate) fn bar_index(&self) -> usize {
+        self.bar_meta.map(|m| m.index).unwrap_or(0)
+    }
+
+    /// Fetch (or create) the ta.* state for one call site.
+    pub(crate) fn ta_state(
+        &mut self,
+        key: u64,
+        init: impl FnOnce() -> crate::eval::ta::TaState,
+    ) -> std::cell::RefMut<'_, crate::eval::ta::TaState> {
+        let sess = self.session.get_or_insert_with(|| {
+            std::rc::Rc::new(std::cell::RefCell::new(BarSession::default()))
+        });
+        std::cell::RefMut::map(sess.borrow_mut(), |s| s.ta.entry(key).or_insert_with(init))
+    }
+
+    pub(crate) fn ta_memo_get(&self, key: u64) -> Option<(u64, Value)> {
+        self.session.as_ref()?.borrow().ta_memo.get(&key).cloned()
+    }
+
+    pub(crate) fn ta_memo_set(&mut self, key: u64, bar: u64, value: Value) {
+        let sess = self.session.get_or_insert_with(|| {
+            std::rc::Rc::new(std::cell::RefCell::new(BarSession::default()))
+        });
+        sess.borrow_mut().ta_memo.insert(key, (bar, value));
+    }
+
+    pub fn at_global_scope(&self) -> bool {
+        self.frames[self.current].kind == FrameKind::Global
+    }
+
     /// Overwrite the nearest existing binding; error if none exists.
     pub fn assign(&mut self, name: &str, value: Value) -> Result<(), EvalError> {
         let mut idx = Some(self.current);
         while let Some(i) = idx {
             let frame = &mut self.frames[i];
             if frame.vars.contains_key(name) {
-                frame.vars.insert(name.to_string(), value);
+                frame.vars.insert(name.to_string(), value.clone());
+                if let Some(&key) = frame.persist_keys.get(name) {
+                    if let Some(sess) = &self.session {
+                        sess.borrow_mut().persist.insert(key, value);
+                    }
+                }
                 return Ok(());
             }
             idx = frame.parent;
@@ -355,14 +524,15 @@ fn soft_str(v: &Value) -> String {
         Value::Na => "na".to_string(), // unreachable: na is handled before concat
         Value::Function(func) => format!("<function {}>", func.name),
         Value::Namespace(ns) => format!("<namespace {ns}>"),
+        Value::Series(sr) => crate::ast::py_repr_float(sr.current),
         Value::Builtin(tag) => format!("<builtin {tag}>"),
-        Value::Tuple(items) => {
-            let inner: Vec<String> = items.iter().map(soft_str).collect();
-            if items.len() == 1 {
-                format!("({},)", inner[0])
-            } else {
-                format!("({})", inner.join(", "))
-            }
+        Value::BoundBuiltin(_, tag) => format!("<builtin {tag}>"),
+        Value::Type(t) => format!("<type {}>", t.name),
+        Value::Object(o) => o.borrow().to_display(),
+        Value::BoundMethod(o, m) => format!("<method {}.{}>", o.borrow().type_name, m.name),
+        Value::Array(items) => {
+            let inner: Vec<String> = items.borrow().iter().map(soft_str).collect();
+            format!("[{}]", inner.join(", "))
         }
     }
 }
@@ -516,8 +686,14 @@ fn cmp_ord(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     if a.is_na() || b.is_na() {
         return None;
     }
-    // numerics
-    if let (Some(x), Some(y)) = (as_num(a), as_num(b)) {
+    // numerics (a series compares by its current value)
+    let unbox = |v: &Value| -> Value {
+        match v {
+            Value::Series(s) => Value::Float(s.current),
+            other => other.clone(),
+        }
+    };
+    if let (Some(x), Some(y)) = (as_num(&unbox(a)), as_num(&unbox(b))) {
         return Some(match (x, y) {
             (Num::I(i), Num::I(j)) => i.cmp(&j),
             _ => {
@@ -532,14 +708,14 @@ fn cmp_ord(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
         | (Value::Color(x), Value::Color(y))
         | (Value::Str(x), Value::Color(y))
         | (Value::Color(x), Value::Str(y)) => Some(x.cmp(y)),
-        (Value::Tuple(x), Value::Tuple(y)) => {
-            for (lhs, rhs) in x.iter().zip(y.iter()) {
+        (Value::Array(x), Value::Array(y)) => {
+            for (lhs, rhs) in x.borrow().iter().zip(y.borrow().iter()) {
                 match cmp_ord(lhs, rhs)? {
                     std::cmp::Ordering::Equal => continue,
                     ord => return Some(ord),
                 }
             }
-            Some(x.len().cmp(&y.len()))
+            Some(x.borrow().len().cmp(&y.borrow().len()))
         }
         _ => None, // mixed types are incomparable (PYNE: False)
     }
@@ -626,6 +802,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         .map(Value::Int)
                         .ok_or_else(|| EvalError::at(u.span, "integer overflow in unary `-`"))?,
                     Value::Float(f) => Value::Float(-f),
+                    Value::Series(sr) => Value::Float(-sr.current),
                     Value::Bool(b) => Value::Int(-(b as i64)),
                     other => {
                         return Err(EvalError::at(
@@ -638,6 +815,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     Value::Na => Value::Na,
                     Value::Int(i) => Value::Int(i),
                     Value::Float(f) => Value::Float(f),
+                    Value::Series(sr) => Value::Float(sr.current),
                     Value::Bool(b) => Value::Int(b as i64),
                     other => {
                         return Err(EvalError::at(
@@ -736,15 +914,18 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
         Expr::ForTo(f) => eval_for_to(f, env),
         Expr::While(w) => eval_while(w, env),
         // out of scope — name the node, do not guess
-        Expr::ForIn(_) => Err(EvalError::at(
-            expr.span(),
-            "for-in loops are out of scope (slice 4c)",
-        )),
+        Expr::ForIn(f) => eval_for_in(f, env),
         Expr::Call(call) => {
+            // Callee: `f<T>(...)` unwraps to `f` (template args are parsed but
+            // never monomorphized — the type system is a compiler-slice concern).
+            let callee_expr = match call.func.as_ref() {
+                Expr::Specialize(sp) => sp.value.as_ref(),
+                other => other,
+            };
             // Callee: a plain name resolves to a bare builtin (`na`/`nz`), a
             // user function, or (via scope) a builtin namespace; anything else
             // evaluates as an expression.
-            let callee_value = match call.func.as_ref() {
+            let callee_value = match callee_expr {
                 Expr::Name(n) => match builtins::global_builtin(&n.id) {
                     Some(tag) => Value::Builtin(tag),
                     None => match env.get(&n.id) {
@@ -777,7 +958,18 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
             }
             match callee_value {
                 Value::Function(f) => {
-                    let value = eval_call(&f, call.span, &positional, &named, env)?;
+                    let value = eval_call(&f, call.span, &positional, &named, env, 0)?;
+                    Ok(Flow::Value(Some(value)))
+                }
+                Value::BoundMethod(recv, def) => {
+                    let mut pos = Vec::with_capacity(positional.len() + 1);
+                    pos.push(Value::Object(recv));
+                    pos.extend(positional);
+                    let value = eval_call(&def, call.span, &pos, &named, env, 1)?;
+                    Ok(Flow::Value(Some(value)))
+                }
+                Value::Type(td) => {
+                    let value = construct_udt(&td, call.span, &positional, &named, env)?;
                     Ok(Flow::Value(Some(value)))
                 }
                 Value::Builtin(tag) => {
@@ -789,8 +981,36 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                             format!("builtin `{tag}` does not accept named arguments"),
                         ));
                     }
+                    if let Some(rest) = tag.strip_prefix("ta.") {
+                        return Ok(Flow::Value(Some(ta::call(
+                            rest, positional, call.span, env,
+                        )?)));
+                    }
+                    if tag == "input.source" {
+                        // input.source(defval?) — headless: the "source" is the
+                        // default expression itself (close by convention).
+                        let v = positional
+                            .into_iter()
+                            .next()
+                            .unwrap_or_else(|| env.get("close").cloned().unwrap_or(Value::Na));
+                        return Ok(Flow::Value(Some(v)));
+                    }
                     Ok(Flow::Value(Some(builtins::call_builtin(
                         tag, positional, call.span,
+                    )?)))
+                }
+                Value::BoundBuiltin(recv, tag) => {
+                    if !named.is_empty() {
+                        return Err(EvalError::at(
+                            call.span,
+                            format!("builtin `{tag}` does not accept named arguments"),
+                        ));
+                    }
+                    let mut pos = Vec::with_capacity(positional.len() + 1);
+                    pos.push(*recv);
+                    pos.extend(positional);
+                    Ok(Flow::Value(Some(builtins::call_builtin(
+                        tag, pos, call.span,
                     )?)))
                 }
                 Value::Namespace(ns) => Err(EvalError::at(
@@ -806,28 +1026,134 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
         Expr::Attribute(a) => {
             let base = ev!(env, &a.value);
             match base {
+                Value::Namespace("barstate") => {
+                    let meta = env.bar_meta.unwrap_or_default();
+                    let v = match a.attr.as_str() {
+                        "isfirst" => Value::Bool(meta.index == 0),
+                        "islast" => Value::Bool(meta.index + 1 >= meta.total),
+                        _ => {
+                            return Err(EvalError::at(
+                                a.span,
+                                format!(
+                                    "unknown member `barstate.{}` (only `isfirst` and `islast` are supported)",
+                                    a.attr
+                                ),
+                            ))
+                        }
+                    };
+                    Ok(Flow::Value(Some(v)))
+                }
                 Value::Namespace(ns) => {
                     builtins::namespace_member(ns, &a.attr, a.span).map(|v| Flow::Value(Some(v)))
                 }
+                Value::Type(td) => {
+                    if a.attr == "new" {
+                        Ok(Flow::Value(Some(Value::Type(td.clone()))))
+                    } else {
+                        Err(EvalError::at(
+                            a.span,
+                            format!(
+                                "unknown member `{}` on type `{}` (only `.new` is supported)",
+                                a.attr, td.name
+                            ),
+                        ))
+                    }
+                }
+                Value::Array(_) => match a.attr.as_str() {
+                    "copy" => Ok(Flow::Value(Some(Value::BoundBuiltin(
+                        Box::new(base),
+                        "array.copy",
+                    )))),
+                    _ => Err(EvalError::at(
+                        a.span,
+                        format!(
+                            "no method or property `{}` on array (try array.* functions)",
+                            a.attr
+                        ),
+                    )),
+                },
+                Value::Object(obj) => {
+                    let type_name = obj.borrow().type_name.clone();
+                    // methods win over fields (PYNE attribute resolution order)
+                    if let Some(m) = env.find_method(&type_name, &a.attr) {
+                        return Ok(Flow::Value(Some(Value::BoundMethod(obj.clone(), m))));
+                    }
+                    if let Some(v) = obj.borrow().field(&a.attr).cloned() {
+                        return Ok(Flow::Value(Some(v)));
+                    }
+                    if a.attr == "copy" {
+                        return Ok(Flow::Value(Some(Value::BoundBuiltin(
+                            Box::new(Value::Object(obj.clone())),
+                            "udt.copy",
+                        ))));
+                    }
+                    Err(EvalError::at(
+                        a.span,
+                        format!("no field or method `{}` on type `{}`", a.attr, type_name),
+                    ))
+                }
+                Value::Builtin("ta.stdev") if a.attr == "p" => {
+                    Ok(Flow::Value(Some(Value::Builtin("ta.stdev.p"))))
+                }
                 other => Err(EvalError::at(
                     a.span,
+                    format!("member access on {} is out of scope", type_name(&other)),
+                )),
+            }
+        }
+        Expr::Subscript(sub) => {
+            let base = ev!(env, &sub.value);
+            let idx_v = match &sub.slice {
+                Some(s) => ev!(env, s),
+                None => return Err(EvalError::at(sub.span, "subscript requires an index")),
+            };
+            let idx = match index_value(&idx_v, "subscript", sub.span)? {
+                Some(i) => i,
+                None => return Ok(Flow::Value(Some(Value::Na))), // na index → na
+            };
+            match base {
+                Value::Array(arr) => {
+                    let elems = arr.borrow();
+                    let v = match wrap_index(idx, elems.len()) {
+                        Some(i) => elems[i].clone(),
+                        None => Value::Na,
+                    };
+                    Ok(Flow::Value(Some(v)))
+                }
+                Value::Series(sr) => {
+                    // close[n]: 0 = current bar, n > 0 = n bars ago; else na
+                    let v = if idx < 0 {
+                        Value::Na
+                    } else if idx == 0 {
+                        Value::Float(sr.current)
+                    } else {
+                        let back = idx as usize;
+                        if back <= sr.history.len() {
+                            Value::Float(sr.history[sr.history.len() - back])
+                        } else {
+                            Value::Na
+                        }
+                    };
+                    Ok(Flow::Value(Some(v)))
+                }
+                other => Err(EvalError::at(
+                    sub.span,
                     format!(
-                        "member access on {} is out of scope (slice 4e)",
+                        "subscripting {} is out of scope (slice 4g)",
                         type_name(&other)
                     ),
                 )),
             }
         }
-        Expr::Subscript(_) => Err(EvalError::at(
-            expr.span(),
-            "subscripts are out of scope (slice 4d)",
-        )),
         Expr::Tuple(t) => {
+            // Pine has one collection literal: `[a, b]` is an array.
             let mut items = Vec::with_capacity(t.elts.len());
             for elt in &t.elts {
                 items.push(ev!(env, elt));
             }
-            Ok(Flow::Value(Some(Value::Tuple(items))))
+            Ok(Flow::Value(Some(Value::Array(std::rc::Rc::new(
+                std::cell::RefCell::new(items),
+            )))))
         }
         Expr::Specialize(_) => Err(EvalError::at(
             expr.span(),
@@ -866,18 +1192,44 @@ fn const_value(c: &Constant) -> Value {
     }
 }
 
-fn type_name(v: &Value) -> &'static str {
+impl UdtInstance {
+    pub fn field(&self, name: &str) -> Option<&Value> {
+        self.fields.iter().find(|(k, _)| k == name).map(|(_, v)| v)
+    }
+    fn set_field(&mut self, name: &str, value: Value) -> bool {
+        if let Some(slot) = self.fields.iter_mut().find(|(k, _)| k == name) {
+            slot.1 = value;
+            true
+        } else {
+            false
+        }
+    }
+    fn to_display(&self) -> String {
+        let inner: Vec<String> = self
+            .fields
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        format!("{}({})", self.type_name, inner.join(", "))
+    }
+}
+
+fn type_name(v: &Value) -> String {
     match v {
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::Bool(_) => "bool",
-        Value::Str(_) => "string",
-        Value::Color(_) => "color",
-        Value::Na => "na",
-        Value::Function(_) => "function",
-        Value::Tuple(_) => "tuple",
-        Value::Namespace(_) => "namespace",
-        Value::Builtin(_) => "builtin",
+        Value::Int(_) => "int".into(),
+        Value::Float(_) => "float".into(),
+        Value::Bool(_) => "bool".into(),
+        Value::Str(_) => "string".into(),
+        Value::Color(_) => "color".into(),
+        Value::Na => "na".into(),
+        Value::Function(_) => "function".into(),
+        Value::Array(_) => "array".into(),
+        Value::Series(_) => "series".into(),
+        Value::Namespace(_) => "namespace".into(),
+        Value::Builtin(_) | Value::BoundBuiltin(..) => "builtin".into(),
+        Value::Type(t) => format!("type {}", t.name),
+        Value::Object(o) => o.borrow().type_name.clone(),
+        Value::BoundMethod(_, _) => "method".into(),
     }
 }
 
@@ -1108,6 +1460,7 @@ fn eval_call(
     positional: &[Value],
     named: &[(String, Value)],
     env: &mut Env,
+    receiver_slots: usize,
 ) -> Result<Value, EvalError> {
     if positional.len() > func.args.len() {
         return Err(EvalError::at(
@@ -1115,8 +1468,8 @@ fn eval_call(
             format!(
                 "`{}` takes at most {} argument(s), got {}",
                 func.name,
-                func.args.len(),
-                positional.len()
+                func.args.len() - receiver_slots,
+                positional.len() - receiver_slots
             ),
         ));
     }
@@ -1219,8 +1572,9 @@ fn bind_pattern(
             }
             Ok(())
         }
-        Expr::Tuple(t) => match value {
-            Value::Tuple(items) => {
+        Expr::Tuple(t) => match &value {
+            Value::Array(items) => {
+                let items = items.borrow();
                 if t.elts.len() != items.len() {
                     return Err(EvalError::at(
                         span,
@@ -1231,8 +1585,8 @@ fn bind_pattern(
                         ),
                     ));
                 }
-                for (elt, item) in t.elts.iter().zip(items) {
-                    bind_pattern(elt, item, mode, seen, span, env)?;
+                for (elt, item) in t.elts.iter().zip(items.iter()) {
+                    bind_pattern(elt, item.clone(), mode, seen, span, env)?;
                 }
                 Ok(())
             }
@@ -1240,14 +1594,15 @@ fn bind_pattern(
                 span,
                 format!(
                     "cannot destructure {} into a tuple pattern",
-                    type_name(&other)
+                    type_name(other)
                 ),
             )),
         },
-        Expr::Attribute(_) | Expr::Subscript(_) => Err(EvalError::at(
+        Expr::Attribute(_) => Err(EvalError::at(
             span,
-            "tuple targets cannot be attributes/subscripts (slice 4d)",
+            "attribute targets in destructuring are out of scope (slice 4f)",
         )),
+        Expr::Subscript(sub) => assign_subscript(sub, &value, env, span),
         other => Err(EvalError::at(
             other.span(),
             "unsupported assignment target in destructuring",
@@ -1261,6 +1616,296 @@ enum BindMode {
     Assign,
 }
 
+/// Store into a UDT instance field (no autovivification).
+fn assign_attribute(
+    attr: &Attribute,
+    value: &Value,
+    env: &mut Env,
+    span: Span,
+) -> Result<(), EvalError> {
+    let receiver = eval_strict(&attr.value, env)?;
+    match receiver {
+        Value::Object(obj) => {
+            let ok = obj.borrow_mut().set_field(&attr.attr, value.clone());
+            if ok {
+                return Ok(());
+            }
+            let type_name = obj.borrow().type_name.clone();
+            Err(EvalError::at(
+                span,
+                format!("no field `{}` on type `{type_name}`", attr.attr),
+            ))
+        }
+        other => Err(EvalError::at(
+            span,
+            format!(
+                "cannot assign member on {} (only UDT instances support field assignment)",
+                type_name(&other)
+            ),
+        )),
+    }
+}
+
+/// Construct a UDT instance, in field order. Defaults evaluate in a fresh
+/// child scope at construction time (globals visible).
+fn construct_fields(
+    td: &TypeDef,
+    positional: &[Value],
+    named: &[(String, Value)],
+    span: Span,
+    env: &mut Env,
+) -> Result<Vec<(String, Value)>, EvalError> {
+    let fields: Vec<&Assign> = td
+        .body
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::Assign(a) => Some(a),
+            _ => None,
+        })
+        .collect();
+    let field_name = |a: &Assign| -> String {
+        match &a.target {
+            Expr::Name(n) => n.id.clone(),
+            _ => unreachable!("type fields are validated at registration"),
+        }
+    };
+    if positional.len() > fields.len() {
+        return Err(EvalError::at(
+            span,
+            format!(
+                "`{}` takes at most {} field argument(s), got {}",
+                td.name,
+                fields.len(),
+                positional.len()
+            ),
+        ));
+    }
+    let mut provided: Vec<Option<Value>> = fields.iter().map(|_| None).collect();
+    for (i, v) in positional.iter().enumerate() {
+        provided[i] = Some(v.clone());
+    }
+    for (name, v) in named {
+        match fields.iter().position(|f| field_name(f) == *name) {
+            Some(i) => {
+                if provided[i].is_some() {
+                    return Err(EvalError::at(
+                        span,
+                        format!("duplicate argument `{name}` for type `{}`", td.name),
+                    ));
+                }
+                provided[i] = Some(v.clone());
+            }
+            None => {
+                return Err(EvalError::at(
+                    span,
+                    format!("unknown argument `{name}` for type `{}`", td.name),
+                ));
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(fields.len());
+    for (i, f) in fields.iter().enumerate() {
+        let name = field_name(f);
+        let value = match provided[i].take() {
+            Some(v) => v,
+            None => match &f.value {
+                Some(expr) => eval_strict(expr, env)?,
+                None => Value::Na, // missing, no default → na (PYNE)
+            },
+        };
+        out.push((name, value));
+    }
+    Ok(out)
+}
+
+fn construct_udt(
+    td: &std::rc::Rc<TypeDef>,
+    span: Span,
+    positional: &[Value],
+    named: &[(String, Value)],
+    env: &mut Env,
+) -> Result<Value, EvalError> {
+    env.push_scope();
+    let fields = construct_fields(td, positional, named, span, env);
+    env.pop_scope().expect("udt scope underflow");
+    let fields = fields?;
+    Ok(Value::Object(std::rc::Rc::new(std::cell::RefCell::new(
+        UdtInstance {
+            type_name: td.name.clone(),
+            fields,
+        },
+    ))))
+}
+
+/// Index coercion shared by subscripts and array builtins:
+/// ints pass through, floats truncate toward zero, numeric strings parse,
+/// `na` yields `None` (caller decides Na semantics).
+pub(super) fn index_value(v: &Value, what: &str, span: Span) -> Result<Option<i64>, EvalError> {
+    match v {
+        Value::Na => Ok(None),
+        Value::Int(i) => Ok(Some(*i)),
+        Value::Bool(b) => Ok(Some(*b as i64)),
+        Value::Float(f) => Ok(Some(f.trunc() as i64)),
+        Value::Str(s) => match s.trim().parse::<f64>() {
+            Ok(f) => Ok(Some(f.trunc() as i64)),
+            Err(_) => Err(EvalError::at(
+                span,
+                format!("{what}: index must be a number, got string {s:?}"),
+            )),
+        },
+        other => Err(EvalError::at(
+            span,
+            format!("{what}: index must be a number, got {}", type_name(other)),
+        )),
+    }
+}
+
+/// Wrap a possibly-negative index into `0..len`, or `None` if out of range.
+pub(super) fn wrap_index(i: i64, len: usize) -> Option<usize> {
+    let len = len as i64;
+    let j = if i < 0 { i + len } else { i };
+    if j < 0 || j >= len {
+        None
+    } else {
+        Some(j as usize)
+    }
+}
+
+fn eval_for_in(f: &ForIn, env: &mut Env) -> Result<Flow, EvalError> {
+    env.push_scope();
+    let r = for_in_body(f, env);
+    env.pop_scope().expect("for-in scope underflow");
+    r
+}
+
+fn for_in_body(f: &ForIn, env: &mut Env) -> Result<Flow, EvalError> {
+    let span = f.span;
+    let name = match &f.target {
+        Expr::Name(n) => n.id.clone(),
+        _ => {
+            return Err(EvalError::at(
+                span,
+                "for-in target must be a simple name (destructuring is not supported)",
+            ))
+        }
+    };
+    let iter = match eval_expr_flow(&f.iter, env)? {
+        Flow::Value(Some(v)) => v,
+        Flow::Value(None) => Value::Na,
+        other => return Ok(other),
+    };
+    // Snapshot at entry (PYNE): pushing onto the array inside the body does
+    // not extend the iteration.
+    let items: Vec<Value> = match iter {
+        Value::Na => Vec::new(),
+        Value::Array(a) => a.borrow().clone(),
+        other => {
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "for-in over {} is not supported (expected an array)",
+                    type_name(&other)
+                ),
+            ))
+        }
+    };
+    let mut last: Option<Value> = None;
+    for item in items {
+        env.define(&name, item);
+        env.push_scope();
+        let body = eval_body(&f.body, env);
+        env.pop_scope().expect("for-in body scope underflow");
+        match body? {
+            Flow::Value(v) => {
+                if v.is_some() {
+                    last = v;
+                }
+            }
+            Flow::Break => break,
+            Flow::Continue => {}
+        }
+    }
+    Ok(Flow::Value(last))
+}
+
+/// Assignment to `arr[i] = v` / `arr[i] := v`. OOB reads yield `na`; OOB
+/// writes pad the array with `na` up to the target index (PYNE behavior);
+/// negative indices wrap; negative-out-of-range writes are ignored (PYNE).
+fn assign_subscript(
+    sub: &Subscript,
+    value: &Value,
+    env: &mut Env,
+    span: Span,
+) -> Result<(), EvalError> {
+    let base = eval_strict(&sub.value, env)?;
+    let arr = match base {
+        Value::Array(a) => a,
+        other => {
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "subscript assignment on {} is out of scope",
+                    type_name(&other)
+                ),
+            ))
+        }
+    };
+    let idx_v = match &sub.slice {
+        Some(s) => eval_strict(s, env)?,
+        None => return Err(EvalError::at(span, "subscript requires an index")),
+    };
+    let idx = match index_value(&idx_v, "subscript", span)? {
+        Some(i) => i,
+        None => return Ok(()), // na index: no-op (documented)
+    };
+    let mut elems = arr.borrow_mut();
+    let len = elems.len() as i64;
+    let j = if idx < 0 { idx + len } else { idx };
+    if j < 0 {
+        return Ok(()); // negative beyond start: ignored (PYNE)
+    }
+    if j >= 100_000 {
+        return Err(EvalError::at(
+            span,
+            "subscript index out of range (max 100000)",
+        ));
+    }
+    let j = j as usize;
+    if j >= elems.len() {
+        elems.resize(j + 1, Value::Na);
+    }
+    elems[j] = value.clone();
+    Ok(())
+}
+
+/// Accepted declaration-time type annotations. Qualifiers (`series`, …) are
+/// accepted as no-ops (qualifier enforcement is slice 5/compiler territory).
+fn is_type_annotation(e: &Expr) -> bool {
+    match e {
+        Expr::Name(_) => true,
+        Expr::Qualify(q) => is_type_annotation(&q.value),
+        Expr::Specialize(sp) => {
+            is_type_annotation(&sp.value)
+                && sp
+                    .args
+                    .as_ref()
+                    .map(|a| is_type_annotation(a))
+                    .unwrap_or(true)
+        }
+        Expr::Subscript(sub) => sub.ctx.is_none() && is_type_annotation(&sub.value),
+        Expr::Tuple(t) => t.elts.iter().all(is_type_annotation),
+        _ => false,
+    }
+}
+
+/// Name of a simple assignment target, if any (used for var persistence keys).
+fn target_name_of(target: &Expr) -> Option<String> {
+    match target {
+        Expr::Name(n) => Some(n.id.clone()),
+        _ => None,
+    }
+}
+
 fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
     match stmt {
         Stmt::Expr(e) => eval_expr_flow(&e.value, env),
@@ -1272,10 +1917,50 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
                     "export assignments are out of scope (slice 4c)",
                 ));
             }
+            if let Some(ty) = &a.r#type {
+                if !is_type_annotation(ty) {
+                    return Err(EvalError::at(
+                        span,
+                        "unsupported type annotation (expected a name, qualifier, or collection type)",
+                    ));
+                }
+            }
+            // `var`/`varip`: the initializer runs once ever; afterwards the
+            // persisted value is re-bound. Persistence is span-keyed and
+            // write-through (define/assign update the session), so it works
+            // identically at global scope and inside function bodies.
+            let is_persistent = matches!(a.mode, Some(DeclMode::Var) | Some(DeclMode::VarIp));
+            if is_persistent {
+                let key = span.start;
+                if let Some(name) = target_name_of(&a.target) {
+                    if let Some(sess) = env.session.as_ref().map(std::rc::Rc::clone) {
+                        let persisted = sess.borrow().persist.get(&key).cloned();
+                        if let Some(v) = persisted {
+                            env.define_persisted(&name, v.clone(), key);
+                            return Ok(Flow::Value(Some(v)));
+                        }
+                    }
+                }
+            }
             let value = match &a.value {
                 Some(v) => ev!(env, v),
                 None => Value::Na, // bare declaration, e.g. `int x`
             };
+            // Persist via define_persisted so later `:=`/rebind writes write through.
+            if is_persistent {
+                if let Some(name) = target_name_of(&a.target) {
+                    env.define_persisted(&name, value.clone(), span.start);
+                    return Ok(Flow::Value(Some(value)));
+                }
+            }
+            if let Expr::Attribute(attr) = &a.target {
+                assign_attribute(attr, &value, env, span)?;
+                return Ok(Flow::Value(Some(value)));
+            }
+            if let Expr::Subscript(sub) = &a.target {
+                assign_subscript(sub, &value, env, span)?;
+                return Ok(Flow::Value(Some(value)));
+            }
             bind_pattern(
                 &a.target,
                 value.clone(),
@@ -1289,6 +1974,14 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
         Stmt::ReAssign(r) => {
             let value = ev!(env, &r.value);
             let span = stmt.span();
+            if let Expr::Attribute(attr) = &r.target {
+                assign_attribute(attr, &value, env, span)?;
+                return Ok(Flow::Value(Some(value)));
+            }
+            if let Expr::Subscript(sub) = &r.target {
+                assign_subscript(sub, &value, env, span)?;
+                return Ok(Flow::Value(Some(value)));
+            }
             bind_pattern(
                 &r.target,
                 value.clone(),
@@ -1333,20 +2026,41 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
                     "export function declarations are out of scope (slice 4c)",
                 ));
             }
-            if f.method == 1 {
-                return Err(EvalError::at(
-                    span,
-                    "method declarations are out of scope (slice 4d)",
-                ));
-            }
             let value = Value::Function(std::rc::Rc::new(f.clone()));
             env.define(&f.name, value.clone());
+            // Methods dispatch by receiver type; register only at top level.
+            if f.method == 1 && env.at_global_scope() {
+                env.register_method(std::rc::Rc::new(f.clone()));
+            }
             Ok(Flow::Value(Some(value)))
         }
-        Stmt::TypeDef(t) => Err(EvalError::at(
-            t.span,
-            "type declarations are out of scope (slice 4c)",
-        )),
+        Stmt::TypeDef(t) => {
+            let span = stmt.span();
+            if t.export == 1 {
+                return Err(EvalError::at(
+                    span,
+                    "export type declarations are out of scope (slice 4f)",
+                ));
+            }
+            for f in &t.body {
+                match f {
+                    Stmt::Assign(a) => {
+                        if !matches!(a.target, Expr::Name(_)) {
+                            return Err(EvalError::at(a.span, "type field must be a simple name"));
+                        }
+                    }
+                    other => {
+                        return Err(EvalError::at(
+                            other.span(),
+                            "only field declarations are allowed in a type body",
+                        ));
+                    }
+                }
+            }
+            let td = std::rc::Rc::new(t.clone());
+            env.define(&t.name, Value::Type(td.clone()));
+            Ok(Flow::Value(Some(Value::Type(td))))
+        }
         Stmt::EnumDef(e) => Err(EvalError::at(
             e.span,
             "enum declarations are out of scope (slice 4c)",
@@ -1389,4 +2103,107 @@ pub fn eval_script(script: &Script) -> Result<Value, EvalError> {
         }
     }
     Ok(last.unwrap_or(Value::Na))
+}
+
+// ------------------------------------------------------------------ bars
+
+/// One bar of OHLCV data plus a timestamp (epoch seconds).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bar {
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+    pub time: i64,
+}
+
+impl Bar {
+    pub fn new(open: f64, high: f64, low: f64, close: f64, volume: f64, time: i64) -> Self {
+        Bar {
+            open,
+            high,
+            low,
+            close,
+            volume,
+            time,
+        }
+    }
+}
+
+/// Run a script once per bar. Each bar gets a fresh environment (locals do not
+/// leak across bars); `var`/`varip` declarations and the OHLCV series persist.
+///
+/// Returns the last statement's value per bar (`na` if none). Series values
+/// are unboxed to their current-bar floats in the output. Any error aborts the
+/// run and carries the bar index (`bar N: …`) plus the original span.
+pub fn eval_bars(script: &Script, bars: &[Bar]) -> Result<Vec<Value>, EvalError> {
+    let opens: Vec<f64> = bars.iter().map(|b| b.open).collect();
+    let highs: Vec<f64> = bars.iter().map(|b| b.high).collect();
+    let lows: Vec<f64> = bars.iter().map(|b| b.low).collect();
+    let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
+    let volumes: Vec<f64> = bars.iter().map(|b| b.volume).collect();
+
+    let session = std::rc::Rc::new(std::cell::RefCell::new(BarSession::default()));
+    let mut out = Vec::with_capacity(bars.len());
+
+    for (i, bar) in bars.iter().enumerate() {
+        let mut env = Env::new();
+        env.session = Some(std::rc::Rc::clone(&session));
+        env.bar_meta = Some(BarMeta {
+            index: i,
+            total: bars.len(),
+        });
+        for (name, column) in [
+            ("open", &opens),
+            ("high", &highs),
+            ("low", &lows),
+            ("close", &closes),
+            ("volume", &volumes),
+        ] {
+            env.define(
+                name,
+                Value::Series(std::rc::Rc::new(Series {
+                    current: column[i],
+                    history: column[..i].to_vec(),
+                })),
+            );
+        }
+        env.define("time", Value::Int(bar.time));
+        env.define("bar_index", Value::Int(i as i64));
+
+        let mut last = Value::Na;
+        for stmt in &script.body {
+            match eval_stmt_flow(stmt, &mut env) {
+                Ok(Flow::Value(v)) => {
+                    if let Some(v) = v {
+                        last = v;
+                    }
+                }
+                Ok(Flow::Break) => {
+                    return Err(EvalError::at(
+                        stmt.span(),
+                        format!("bar {i}: break outside of a loop"),
+                    ))
+                }
+                Ok(Flow::Continue) => {
+                    return Err(EvalError::at(
+                        stmt.span(),
+                        format!("bar {i}: continue outside of a loop"),
+                    ))
+                }
+                Err(e) => {
+                    return Err(EvalError {
+                        message: format!("bar {i}: {}", e.message),
+                        span: e.span,
+                    });
+                }
+            }
+        }
+        out.push(match last {
+            Value::Series(s) => Value::Float(s.current),
+            other => other,
+        });
+    }
+    Ok(out)
 }

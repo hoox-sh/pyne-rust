@@ -41,6 +41,9 @@ Use these terms exactly; do not substitute near-synonyms.
 - **Deep module** — small interface, large implementation. The default goal.
 - **Shallow module** — the interface is nearly as complex as the implementation; complexity leaks to every caller. _Avoid:_ pass-through helpers.
 
+- **TA state** — per-call-site mutable state held by `ta.*` builtins (window buffers, seeds, previous values), keyed by call-site span inside the run's `BarSession`; created lazily on first evaluation, freed when the run ends. Bar-keyed memo of the last computed value makes repeat evaluation in one bar free of state drift. _Avoid:_ indicator instance, ta context.
+- **Call site** — the syntactic call expression node a callee resolves to (identified by its span start). Two calls with identical function and arguments at different source positions are distinct call sites with independent TA state. _Avoid:_ invocation counter, call counter (PYNE's per-bar counter scheme we deliberately did not port).
+
 ## Maintaining this file
 
 1. Coin the term in code and here in the same change.
@@ -60,3 +63,13 @@ Use these terms exactly; do not substitute near-synonyms.
 - **Tuple value** — an ordered heterogeneous value (`Value::Tuple`), produced by `[a, b, …]` literals; consumed by destructuring `[a, b] = expr` (arity-exact) or passed WHOLE into calls. _Avoid:_ list, array (those are series-like 4d values).
 - **Namespace** — a builtin namespace value (`math`, `str`, `input`); resolving `ns.member` yields a `Builtin` or constant. User bindings shadow namespaces. _Avoid:_ module, object (both imply more than a lookup table).
 - **Builtin** — a pure scalar function value (`Value::Builtin`) such as `math.abs`. Namespaces and builtins are values, so they can be stored, passed around and called later; they are resolved by name, not by identity. _Avoid:_ native function, intrinsic, extern.
+- **Type value** — a UDT as a first-class value (`Value::Type`): the thing `Point` evaluates to. Callable as a constructor (`Point(...)` / `Point.new(...)`). _Avoid:_ class, prototype.
+- **Object** — a live UDT instance (`Value::Object`). Reference semantics: binding and passing copy the reference, not the fields. _Avoid:_ struct (no layout semantics), entity.
+- **Bound method** — a `Value::BoundMethod` pairing a `method` definition with its receiver; calling prepends the receiver as the first parameter (`self`). Methods win over same-named fields on attribute access (PYNE order). _Avoid:_ closure, monkey-patch.
+- **Array value** — `Value::Array`: Pine's one collection (`[1, 2]` literals, `array.from`, `array.new`). Reference semantics (`Rc<RefCell<_>>`): aliasing a binding aliases the array; `array.copy`/`arr.copy()` is the shallow escape hatch. _Avoid:_ tuple (retired — the tuple value was unified into this), list (means Python lists).
+- **Subscript** — `arr[i]` / `arr[i] = v`: negative indices wrap, out-of-bounds reads yield `na`, out-of-bounds writes grow the array with `na` padding. Distinct from UDT member access and from history `[]` (series, slice 4g). _Avoid:_ index operator, history operator.
+- **Bar** — one OHLCV bar (`Bar`): `open`, `high`, `low`, `close`, `volume` (f64) and `time` (i64 epoch). `eval_bars(script, bars)` runs the script once per bar. _Avoid:_ candle, period.
+- **Series** — a column of values across bars, current bar plus history (`Series { current, history }`). Scalar contexts coerce to the current value; `close[1]` reads one bar back. _Avoid:_ series buffer, ring buffer (storage detail).
+- **History** — the `series[n]` read: `0` = current bar, `1` = previous bar, `n > available` or negative → `na`. Only series values carry history; user scalars are not tracked (yet). _Avoid:_ lookback, backpressure.
+- **Persisted variable** — a `var`/`varip` declaration; its value survives across bars, keyed by declaration span. Initialized on first execution, never re-initialized on later bars. _Avoid:_ static variable.
+- **Collection type** — a type annotation naming a collection kind (`array<int>`, `int[]`, `map<string, float>`, `matrix<float>`). Accepted and ignored at evaluation time (shape enforcement is the compiler slice). _Avoid:_ generic, template.

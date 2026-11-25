@@ -1,0 +1,527 @@
+//! Slice 4f: arrays, subscripts, for-in, collection annotations, copy semantics.
+
+use pyne::eval::{eval_script, Value};
+use pyne::parser::parse;
+
+fn assert_na(v: Value) {
+    assert!(matches!(v, Value::Na), "expected na, got {v:?}");
+}
+
+fn run(src: &str) -> Value {
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
+    eval_script(&script).unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"))
+}
+
+fn run_err(src: &str) -> pyne::eval::EvalError {
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
+    eval_script(&script).unwrap_err()
+}
+
+fn arr(items: Vec<Value>) -> Value {
+    Value::Array(std::rc::Rc::new(std::cell::RefCell::new(items)))
+}
+
+// ─────────────────────────────────────────────── construction
+
+#[test]
+fn new_empty_array() {
+    assert_eq!(run("x = array.new<int>()\narray.size(x)\n"), Value::Int(0));
+}
+
+#[test]
+fn new_with_size_fills_na() {
+    assert_eq!(run("x = array.new<int>(3)\narray.size(x)\n"), Value::Int(3));
+    assert_na(run("x = array.new<int>(2)\narray.get(x, 0)\n"));
+    assert_na(run("x = array.new<int>(2)\narray.get(x, 1)\n"));
+}
+
+#[test]
+fn new_with_size_and_fill() {
+    assert_eq!(
+        run("x = array.new<float>(2, 9.5)\narray.get(x, 0)\n"),
+        Value::Float(9.5)
+    );
+    assert_eq!(
+        run("x = array.new<float>(2, 9.5)\narray.get(x, 1)\n"),
+        Value::Float(9.5)
+    );
+}
+
+#[test]
+fn new_with_fractional_size_truncates() {
+    assert_eq!(
+        run("x = array.new<int>(2.9)\narray.size(x)\n"),
+        Value::Int(2)
+    );
+}
+
+#[test]
+fn new_with_negative_size_errors_with_span() {
+    let err = run_err("array.new<int>(-1)\n");
+    assert!(err.message.contains("must not be negative"), "{err}");
+    assert!(err.span.is_some());
+}
+
+#[test]
+fn from_builds_array() {
+    assert_eq!(
+        run("array.from(1, 2, 3)\n"),
+        arr(vec![Value::Int(1), Value::Int(2), Value::Int(3)])
+    );
+    assert_eq!(run("array.from()\n"), arr(vec![]));
+    assert_eq!(run("array.size(array.from(1, 2))\n"), Value::Int(2));
+}
+
+#[test]
+fn tuple_literal_is_an_array() {
+    assert_eq!(run("x = [1, 2, 3]\narray.size(x)\n"), Value::Int(3));
+    assert_eq!(run("x = [1, 2, 3]\nx[1]\n"), Value::Int(2));
+}
+
+// ─────────────────────────────────────────────── subscripts
+
+#[test]
+fn subscript_read_in_bounds() {
+    assert_eq!(run("x = array.from(10, 20, 30)\nx[0]\n"), Value::Int(10));
+    assert_eq!(run("x = array.from(10, 20, 30)\nx[2]\n"), Value::Int(30));
+}
+
+#[test]
+fn subscript_read_out_of_bounds_is_na() {
+    assert_na(run("x = array.from(10, 20)\nx[2]\n"));
+    assert_na(run("x = array.from(10, 20)\nx[100]\n"));
+}
+
+#[test]
+fn subscript_negative_wraps() {
+    assert_eq!(run("x = array.from(10, 20, 30)\nx[-1]\n"), Value::Int(30));
+    assert_eq!(run("x = array.from(10, 20, 30)\nx[-3]\n"), Value::Int(10));
+    assert_na(run("x = array.from(10, 20, 30)\nx[-4]\n"));
+}
+
+#[test]
+fn subscript_index_types() {
+    assert_eq!(run("x = array.from(10, 20, 30)\nx[1.9]\n"), Value::Int(20)); // truncated
+    assert_eq!(run("x = array.from(10, 20, 30)\nx['1']\n"), Value::Int(20)); // numeric string
+    assert_eq!(run("x = array.from(10, 20, 30)\nx[true]\n"), Value::Int(20)); // bool → 1
+    assert_na(run("x = array.from(10, 20, 30)\nx[na]\n"));
+}
+
+#[test]
+fn subscript_non_numeric_index_errors_with_span() {
+    let err = run_err("x = array.from(1, 2)\nx['one']\n");
+    assert!(err.message.contains("index must be a number"), "{err}");
+    assert!(err.span.is_some());
+}
+
+#[test]
+fn subscript_write_both_operators() {
+    assert_eq!(
+        run("x = array.from(1, 2, 3)\nx[0] = 99\nx[0]\n"),
+        Value::Int(99)
+    );
+    assert_eq!(
+        run("x = array.from(1, 2, 3)\nx[0] := 99\nx[0]\n"),
+        Value::Int(99)
+    );
+}
+
+#[test]
+fn subscript_write_beyond_end_pads_with_na() {
+    // PYNE: set beyond end extends the array with na
+    assert_eq!(
+        run("x = array.from(1, 2)\nx[4] = 9\narray.size(x)\n"),
+        Value::Int(5)
+    );
+    assert_na(run("x = array.from(1, 2)\nx[4] = 9\nx[2]\n"));
+    assert_eq!(run("x = array.from(1, 2)\nx[4] = 9\nx[4]\n"), Value::Int(9));
+}
+
+#[test]
+fn subscript_write_negative_wraps() {
+    assert_eq!(
+        run("x = array.from(1, 2, 3)\nx[-1] = 9\nx[2]\n"),
+        Value::Int(9)
+    );
+}
+
+#[test]
+fn subscript_write_too_negative_is_noop() {
+    assert_eq!(
+        run("x = array.from(1, 2)\nx[-10] = 9\narray.size(x) + x[0]\n"),
+        Value::Int(3)
+    );
+}
+
+#[test]
+fn subscript_write_visible_through_alias() {
+    assert_eq!(
+        run("x = array.from(1, 2)\ny = x\ny[0] = 99\nx[0]\n"),
+        Value::Int(99)
+    );
+}
+
+#[test]
+fn subscript_on_non_array_errors_with_span() {
+    let err = run_err("x = 5\nx[0]\n");
+    assert!(err.message.contains("subscripting int"), "{err}");
+    assert!(err.span.is_some());
+}
+
+#[test]
+fn subscript_assignment_on_non_array_errors() {
+    let err = run_err("x = 'abc'\nx[0] = 'z'\n");
+    assert!(
+        err.message.contains("subscript assignment on string"),
+        "{err}"
+    );
+}
+
+// ─────────────────────────────────────────────── arrays as values
+
+#[test]
+fn array_passed_to_function_keeps_reference() {
+    let src = "bump(a) =>\n    array.push(a, 99)\nx = array.from(1, 2)\nbump(x)\narray.size(x)\n";
+    assert_eq!(run(src), Value::Int(3));
+}
+
+#[test]
+fn array_equality_is_by_content() {
+    assert_eq!(
+        run("array.from(1, 2) == array.from(1, 2)\n"),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        run("array.from(1, 2) == array.from(2, 1)\n"),
+        Value::Bool(false)
+    );
+    assert_eq!(run("x = array.from(1)\ny = x\nx == y\n"), Value::Bool(true));
+}
+
+#[test]
+fn array_literal_displays() {
+    assert_eq!(
+        run("str.tostring(array.from(1, 2, 3))\n"),
+        Value::Str("[1, 2, 3]".into())
+    );
+    assert_eq!(
+        run("str.tostring(array.new<int>())\n"),
+        Value::Str("[]".into())
+    );
+}
+
+#[test]
+fn nested_arrays() {
+    let src = "x = array.new<array<int>>()\ninner = array.from(1, 2)\narray.push(x, inner)\ngot = array.get(x, 0)\ngot[1]\n";
+    assert_eq!(run(src), Value::Int(2));
+}
+
+// ─────────────────────────────────────────────── array builtins
+
+#[test]
+fn push_returns_the_array() {
+    assert_eq!(
+        run("str.tostring(array.push(array.from(1), 2))\n"),
+        Value::Str("[1, 2]".into())
+    );
+}
+
+#[test]
+fn pop_and_push_roundtrip() {
+    assert_eq!(
+        run("x = array.from(1, 2, 3)\narray.pop(x)\narray.pop(x)\n"),
+        Value::Int(2)
+    );
+    assert_na(run("x = array.new<int>()\narray.pop(x)\n"));
+}
+
+#[test]
+fn pop_then_size() {
+    assert_eq!(
+        run("x = array.from(1, 2, 3)\narray.pop(x)\narray.size(x)\n"),
+        Value::Int(2)
+    );
+}
+
+#[test]
+fn clear_empties() {
+    assert_eq!(
+        run("x = array.from(1, 2, 3)\narray.clear(x)\narray.size(x)\n"),
+        Value::Int(0)
+    );
+}
+
+#[test]
+fn remove_removes_index_and_returns_element() {
+    assert_eq!(
+        run("x = array.from(1, 2, 3, 2)\narray.remove(x, 1)\n"),
+        Value::Int(2)
+    );
+    assert_eq!(
+        run("x = array.from(1, 2, 3, 2)\narray.remove(x, 1)\narray.size(x)\n"),
+        Value::Int(3)
+    );
+    assert_eq!(
+        run("x = array.from(1, 2, 3)\narray.remove(x, -1)\narray.size(x)\n"),
+        Value::Int(2)
+    );
+}
+
+#[test]
+fn remove_out_of_bounds_errors_with_span() {
+    let err = run_err("x = array.from(1, 2)\narray.remove(x, 10)\n");
+    assert!(err.message.contains("out of bounds"), "{err}");
+    assert!(err.span.is_some());
+}
+
+#[test]
+fn insert_inserts_and_returns_array() {
+    assert_eq!(
+        run("x = array.from(1, 3)\narray.insert(x, 1, 2)\narray.get(x, 1)\n"),
+        Value::Int(2)
+    );
+    assert_eq!(
+        run("x = array.from(1, 2)\narray.insert(x, 99, 9)\narray.get(x, 2)\n"),
+        Value::Int(9)
+    ); // clamped to end
+    assert_eq!(
+        run("x = array.from(1, 2)\narray.insert(x, -1, 9)\narray.get(x, 1)\n"),
+        Value::Int(9)
+    ); // negative wraps
+    assert_eq!(
+        run("x = array.from(1, 2)\nstr.tostring(array.insert(x, 0, 0))\n"),
+        Value::Str("[0, 1, 2]".into())
+    );
+}
+
+#[test]
+fn array_get_set_builtins() {
+    assert_eq!(
+        run("x = array.from(1, 2, 3)\narray.get(x, 1)\n"),
+        Value::Int(2)
+    );
+    assert_eq!(
+        run("x = array.from(1, 2, 3)\narray.set(x, 1, 20)\narray.get(x, 1)\n"),
+        Value::Int(20)
+    );
+    assert_eq!(
+        run("x = array.from(1, 2)\narray.set(x, 5, 9)\narray.size(x)\n"),
+        Value::Int(6)
+    ); // pads with na
+    assert_na(run(
+        "x = array.from(1, 2)\narray.set(x, 5, 9)\narray.get(x, 3)\n",
+    ));
+    assert_eq!(
+        run("x = array.from(1, 2)\narray.set(x, -1, 9)\narray.get(x, 1)\n"),
+        Value::Int(9)
+    );
+}
+
+#[test]
+fn array_get_oob_is_na() {
+    assert_na(run("x = array.from(1, 2)\narray.get(x, 10)\n"));
+    assert_na(run("x = array.from(1, 2)\narray.get(x, -3)\n"));
+}
+
+#[test]
+fn array_sum_avg_min_max() {
+    assert_eq!(
+        run("array.sum(array.from(1, 2, 3, 4))\n"),
+        Value::Float(10.0)
+    );
+    assert_eq!(
+        run("array.avg(array.from(1, 2, 3, 4))\n"),
+        Value::Float(2.5)
+    );
+    assert_eq!(run("array.min(array.from(3, 1, 2))\n"), Value::Float(1.0));
+    assert_eq!(run("array.max(array.from(3, 1, 2))\n"), Value::Float(3.0));
+    assert_eq!(run("array.sum(array.from(1, na, 3))\n"), Value::Float(4.0));
+    assert_eq!(run("array.avg(array.from(1, na, 3))\n"), Value::Float(2.0));
+    assert_na(run("array.min(array.from(na, na))\n"));
+    assert_na(run("array.sum(array.new<int>())\n"));
+    assert_na(run("array.avg(array.new<int>())\n"));
+    assert_na(run("array.min(array.new<int>())\n"));
+    assert_eq!(
+        run("array.sum(array.from(true, true, false))\n"),
+        Value::Float(2.0)
+    );
+}
+
+#[test]
+fn array_builtins_reject_non_arrays() {
+    for src in [
+        "array.size(5)\n",
+        "array.get('abc', 0)\n",
+        "array.push(true, 1)\n",
+    ] {
+        let err = run_err(src);
+        assert!(err.message.contains("expects an array"), "{src:?}: {err}");
+    }
+}
+
+#[test]
+fn array_copy_is_shallow_and_independent() {
+    assert_eq!(
+        run("x = array.from(1, 2)\ny = array.copy(x)\narray.push(y, 3)\narray.size(x)\n"),
+        Value::Int(2)
+    );
+    assert_eq!(
+        run("x = array.from(1, 2)\ny = array.copy(x)\ny[0] := 99\nx[0]\n"),
+        Value::Int(1)
+    );
+    // shallow: inner arrays are shared
+    let src = "inner = array.from(1, 2)\nouter = array.from(inner)\ncopy = array.copy(outer)\narray.push(copy[0], 99)\narray.size(inner)\n";
+    assert_eq!(run(src), Value::Int(3));
+}
+
+#[test]
+fn array_copy_method_syntax() {
+    assert_eq!(
+        run("x = array.from(1, 2)\ny = x.copy()\narray.push(y, 3)\narray.size(x)\n"),
+        Value::Int(2)
+    );
+}
+
+// ─────────────────────────────────────────────── for … in
+
+#[test]
+fn for_in_iterates_in_order() {
+    assert_eq!(
+        run("total = 0\nfor v in array.from(1, 2, 3, 4)\n    total := total + v\ntotal\n"),
+        Value::Int(10)
+    );
+}
+
+#[test]
+fn for_in_break_and_continue() {
+    assert_eq!(
+        run("n = 0\nfor v in array.from(1, 2, 3, 4, 5)\n    if v == 3\n        continue\n    if v == 5\n        break\n    n := n + v\nn\n"),
+        Value::Int(7) // 1 + 2 + 4
+    );
+}
+
+#[test]
+fn for_in_nested_loops() {
+    assert_eq!(
+        run("n = 0\nfor a in array.from(1, 2)\n    for b in array.from(10, 20)\n        n := n + a + b\nn\n"),
+        Value::Int(66) // (11+21) + (12+22)
+    );
+}
+
+#[test]
+fn for_in_snapshots_the_array() {
+    // push during iteration must not extend the loop
+    assert_eq!(
+        run("x = array.from(1, 2, 3)\ncount = 0\nfor v in x\n    count := count + 1\n    array.push(x, 99)\ncount\n"),
+        Value::Int(3)
+    );
+}
+
+#[test]
+fn for_in_over_na_iterates_zero_times() {
+    assert_eq!(
+        run("count = 0\nfor v in na\n    count := count + 1\ncount\n"),
+        Value::Int(0)
+    );
+}
+
+#[test]
+fn for_in_over_non_array_errors_with_span() {
+    let err = run_err("for v in 5\n    v\n");
+    assert!(err.message.contains("for-in over int"), "{err}");
+    assert!(err.span.is_some());
+}
+
+#[test]
+fn for_in_loop_variable_scoped() {
+    let err = run_err("for v in array.from(1)\n    x = v\nv\n");
+    assert!(err.message.contains("v"), "{err}");
+}
+
+#[test]
+fn for_in_tuple_destructure_target_errors() {
+    let err = run_err("for [a, b] in array.from(1, 2)\n    a\n");
+    assert!(err.message.contains("simple name"), "{err}");
+}
+
+#[test]
+fn for_in_value_is_last_body_value() {
+    assert_eq!(
+        run("x = for v in array.from(10, 20, 30)\n    v\nx\n"),
+        Value::Int(30)
+    );
+}
+
+// ─────────────────────────────────────────────── qualifiers & collection annotations
+
+#[test]
+fn qualifier_annotations_are_accepted_noop() {
+    assert_eq!(run("series int x = 1\nx\n"), Value::Int(1));
+    assert_eq!(run("simple float y = 2.5\ny\n"), Value::Float(2.5));
+    assert_eq!(run("const string s = 'hi'\ns\n"), Value::Str("hi".into()));
+    assert_eq!(run("input bool b = true\nb\n"), Value::Bool(true));
+}
+
+#[test]
+fn collection_annotations_are_accepted() {
+    assert_eq!(
+        run("array<int> xs = array.from(1, 2)\narray.size(xs)\n"),
+        Value::Int(2)
+    );
+    assert_eq!(run("int[] xs = array.from(1)\nxs[0]\n"), Value::Int(1));
+    assert_na(run("map<string, float> m = na\nm\n"));
+    assert_na(run("matrix<float> m = na\nm\n"));
+    assert_eq!(
+        run("array<array<int>> xx = array.from(array.from(1))\narr = array.get(xx, 0)\narr[0]\n"),
+        Value::Int(1)
+    );
+}
+
+// ─────────────────────────────────────────────── UDT copy
+
+#[test]
+fn udt_copy_clones_instance() {
+    let src = "type P\n    float x\np = P.new(1)\nq = p.copy()\nq.x := 99\np.x\n";
+    assert_eq!(run(src), Value::Int(1));
+}
+
+#[test]
+fn udt_copy_preserves_type() {
+    let src = "type P\n    float x\np = P.new(7)\nq = p.copy()\nq.x\n";
+    assert_eq!(run(src), Value::Int(7));
+}
+
+#[test]
+fn nested_udt_copy_is_shallow() {
+    let src = "type Inner\n    float v\ntype Outer\n    Inner inner\no = Outer.new(Inner.new(5))\nc = o.copy()\nc.inner.v := 99\no.inner.v\n";
+    assert_eq!(run(src), Value::Int(99)); // shared nested reference, like arrays
+}
+
+// ─────────────────────────────────────────────── display / parity
+
+#[test]
+fn array_in_string_context() {
+    assert_eq!(
+        run("'x=' + str.tostring(array.from(1, 2))\n"),
+        Value::Str("x=[1, 2]".into())
+    );
+}
+
+#[test]
+fn array_na_propagates_through_arithmetic() {
+    assert_na(run("x = array.from(1)\nx + 1\n"));
+}
+
+#[test]
+fn subscript_write_cap_errors() {
+    let err = run_err("x = array.from(1)\nx[100000] = 1\n");
+    assert_eq!(err.message, "subscript index out of range (max 100000)");
+    assert_eq!(err.span.map(|s| (s.line, s.column)), Some((2, 0)));
+}
+
+#[test]
+fn array_set_cap_errors() {
+    let err = run_err("x = array.from(1)\narray.set(x, 100000, 1)\n");
+    assert_eq!(err.message, "array index out of range (max 100000)");
+    assert_eq!(err.span.map(|s| (s.line, s.column)), Some((2, 0)));
+}

@@ -39,6 +39,7 @@ fn arity(name: &str, args: &[Value], min: usize, max: usize, span: Span) -> Resu
 fn num_arg(v: &Value, what: &str, span: Span) -> Result<Option<f64>, EvalError> {
     match v {
         Value::Na => Ok(None),
+        Value::Series(sr) => Ok(Some(sr.current)),
         Value::Int(i) => Ok(Some(*i as f64)),
         Value::Float(f) => Ok(Some(*f)),
         Value::Bool(b) => Ok(Some(*b as i64 as f64)),
@@ -77,6 +78,7 @@ fn str_arg(v: &Value, what: &str, span: Span) -> Result<Option<String>, EvalErro
         Value::Int(i) => Ok(Some(i.to_string())),
         Value::Float(f) => Ok(Some(crate::ast::py_repr_float(*f))),
         Value::Bool(b) => Ok(Some(if *b { "true" } else { "false" }.to_string())),
+        Value::Series(sr) => Ok(Some(crate::ast::py_repr_float(sr.current))),
         other => Err(EvalError::at(
             span,
             format!("{what}: expected a string, got {}", super::type_name(other)),
@@ -87,6 +89,7 @@ fn str_arg(v: &Value, what: &str, span: Span) -> Result<Option<String>, EvalErro
 fn int_arg(v: &Value, what: &str, span: Span) -> Result<Option<i64>, EvalError> {
     match v {
         Value::Na => Ok(None),
+        Value::Series(sr) => Ok(Some(sr.current.trunc() as i64)),
         Value::Int(i) => Ok(Some(*i)),
         Value::Bool(b) => Ok(Some(*b as i64)),
         Value::Float(f) if f.is_nan() => Ok(None), // na propagates (PYNE: int(na) raises → na)
@@ -127,16 +130,17 @@ fn str_of_value(v: &Value) -> String {
         Value::Bool(false) => "False".to_string(),
         Value::Str(s) | Value::Color(s) => s.clone(),
         Value::Function(f) => format!("<function {}>", f.name),
-        Value::Tuple(items) => {
-            let inner: Vec<String> = items.iter().map(str_of_value).collect();
-            if items.len() == 1 {
-                format!("({},)", inner[0])
-            } else {
-                format!("({})", inner.join(", "))
-            }
+        Value::Array(items) => {
+            let inner: Vec<String> = items.borrow().iter().map(str_of_value).collect();
+            format!("[{}]", inner.join(", "))
         }
+        Value::Series(sr) => crate::ast::py_repr_float(sr.current),
         Value::Namespace(ns) => format!("<namespace {ns}>"),
         Value::Builtin(tag) => format!("<builtin {tag}>"),
+        Value::BoundBuiltin(_, tag) => format!("<builtin {tag}>"),
+        Value::Type(t) => format!("<type {}>", t.name),
+        Value::Object(o) => o.borrow().to_display(),
+        Value::BoundMethod(o, m) => format!("<method {}.{}>", o.borrow().type_name, m.name),
     }
 }
 
@@ -302,7 +306,12 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "substring",
         "format",
     ];
-    const INPUT_FNS: &[&str] = &["int", "float", "bool", "string", "color"];
+    const TA_FNS: &[&str] = crate::eval::ta::TA_MEMBERS;
+    const INPUT_FNS: &[&str] = &["int", "float", "bool", "string", "color", "source"];
+    const ARRAY_FNS: &[&str] = &[
+        "new", "from", "size", "get", "set", "push", "pop", "clear", "remove", "insert", "copy",
+        "sum", "avg", "min", "max",
+    ];
     match ns {
         "math" => {
             if let Some((_, v)) = MATH_CONSTS.iter().find(|(n, _)| *n == member) {
@@ -318,6 +327,15 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "input" if INPUT_FNS.contains(&member) => {
             return Ok(Value::Builtin(builtin_tag("input", member)));
         }
+        "array" if ARRAY_FNS.contains(&member) => {
+            return Ok(Value::Builtin(builtin_tag("array", member)));
+        }
+        "ta" if TA_FNS.contains(&member) => {
+            return Ok(Value::Builtin(Box::leak(
+                format!("ta.{member}").into_boxed_str(),
+            )));
+        }
+        "ta" => {}
         _ => {}
     }
     Err(EvalError::at(
@@ -360,6 +378,24 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("input", "bool") => "input.bool",
         ("input", "string") => "input.string",
         ("input", "color") => "input.color",
+        ("input", "source") => "input.source",
+        ("array", "new") => "array.new",
+        ("array", "from") => "array.from",
+        ("array", "size") => "array.size",
+        ("array", "get") => "array.get",
+        ("array", "set") => "array.set",
+        ("array", "push") => "array.push",
+        ("array", "pop") => "array.pop",
+        ("array", "clear") => "array.clear",
+        ("array", "remove") => "array.remove",
+        ("array", "insert") => "array.insert",
+        ("array", "copy") => "array.copy",
+        ("array", "sum") => "array.sum",
+        ("array", "avg") => "array.avg",
+        ("array", "min") => "array.min",
+        ("array", "max") => "array.max",
+        ("udt", "copy") => "udt.copy",
+        ("ta", _) => unreachable!("ta tags are formed by format!() below"),
         _ => unreachable!("builtin_tag called with unknown member"),
     }
 }
@@ -679,6 +715,192 @@ pub fn call_builtin(tag: &str, args: Vec<Value>, span: Span) -> Result<Value, Ev
             }
             Ok(Value::Str(out))
         }
+        // ---------------- array.*
+        "array.new" => {
+            if args.len() > 2 {
+                return Err(EvalError::at(
+                    span,
+                    format!("array.new takes at most 2 arguments, got {}", args.len()),
+                ));
+            }
+            let size = match args.first() {
+                None => 0usize,
+                Some(v) => match int_arg(v, "array.new size", span)? {
+                    None => {
+                        return Err(EvalError::at(
+                            span,
+                            "array.new size must be a number, not na",
+                        ));
+                    }
+                    Some(i) if i < 0 => {
+                        return Err(EvalError::at(span, "array.new size must not be negative"))
+                    }
+                    Some(i) => i as usize,
+                },
+            };
+            let init = args.get(1).cloned().unwrap_or(Value::Na);
+            Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+                vec![init; size],
+            ))))
+        }
+        "array.from" => Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+            args,
+        )))),
+        "array.size" => {
+            arity("array.size", &args, 1, 1, span)?;
+            with_array(&args[0], "array.size", span, |a| {
+                Ok(Value::Int(a.borrow().len() as i64))
+            })
+        }
+        "array.get" => {
+            arity("array.get", &args, 2, 2, span)?;
+            with_array(&args[0], "array.get", span, |a| {
+                let idx = index_arg(&args[1], "array.get", span)?;
+                let elems = a.borrow();
+                Ok(match idx.and_then(|i| super::wrap_index(i, elems.len())) {
+                    Some(i) => elems[i].clone(),
+                    None => Value::Na,
+                })
+            })
+        }
+        "array.set" => {
+            arity("array.set", &args, 3, 3, span)?;
+            with_array(&args[0], "array.set", span, |a| {
+                let idx = index_arg(&args[1], "array.set", span)?;
+                let mut elems = a.borrow_mut();
+                if let Some(i) = idx {
+                    let len = elems.len() as i64;
+                    let j = if i < 0 { i + len } else { i };
+                    if j < 0 {
+                        return Ok(Value::Na); // negative beyond start: ignored (PYNE)
+                    }
+                    if j >= 100_000 {
+                        return Err(EvalError::at(span, "array index out of range (max 100000)"));
+                    }
+                    let j = j as usize;
+                    if j >= elems.len() {
+                        elems.resize(j + 1, Value::Na);
+                    }
+                    elems[j] = args[2].clone();
+                }
+                Ok(Value::Na)
+            })
+        }
+        "array.push" => {
+            arity("array.push", &args, 2, 2, span)?;
+            with_array(&args[0], "array.push", span, |a| {
+                a.borrow_mut().push(args[1].clone());
+                Ok(args[0].clone()) // returns the array (PYNE)
+            })
+        }
+        "array.pop" => {
+            arity("array.pop", &args, 1, 1, span)?;
+            with_array(&args[0], "array.pop", span, |a| {
+                Ok(a.borrow_mut().pop().unwrap_or(Value::Na))
+            })
+        }
+        "array.clear" => {
+            arity("array.clear", &args, 1, 1, span)?;
+            with_array(&args[0], "array.clear", span, |a| {
+                a.borrow_mut().clear();
+                Ok(Value::Na)
+            })
+        }
+        "array.remove" => {
+            arity("array.remove", &args, 2, 2, span)?;
+            with_array(&args[0], "array.remove", span, |a| {
+                let idx = match index_arg(&args[1], "array.remove", span)? {
+                    Some(i) => i,
+                    None => {
+                        return Err(EvalError::at(
+                            span,
+                            "array.remove: index must be a number, not na",
+                        ))
+                    }
+                };
+                let mut elems = a.borrow_mut();
+                let len = elems.len() as i64;
+                let j = if idx < 0 { idx + len } else { idx };
+                if j < 0 || j >= len {
+                    return Err(EvalError::at(
+                        span,
+                        format!("array.remove: index {idx} out of bounds (len {len})"),
+                    ));
+                }
+                Ok(elems.remove(j as usize))
+            })
+        }
+        "array.insert" => {
+            arity("array.insert", &args, 3, 3, span)?;
+            with_array(&args[0], "array.insert", span, |a| {
+                let idx = match index_arg(&args[1], "array.insert", span)? {
+                    Some(i) => i,
+                    None => {
+                        return Err(EvalError::at(
+                            span,
+                            "array.insert: index must be a number, not na",
+                        ))
+                    }
+                };
+                let mut elems = a.borrow_mut();
+                let len = elems.len() as i64;
+                let j = if idx < 0 { idx + len } else { idx };
+                let at = j.clamp(0, len) as usize; // PYNE: clamp, not pad
+                elems.insert(at, args[2].clone());
+                Ok(args[0].clone()) // returns the array (PYNE)
+            })
+        }
+        "array.copy" => {
+            arity("array.copy", &args, 1, 1, span)?;
+            with_array(&args[0], "array.copy", span, |a| {
+                Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+                    a.borrow().clone(), // shallow copy: elements shared
+                ))))
+            })
+        }
+        "array.sum" | "array.avg" | "array.min" | "array.max" => {
+            arity(tag, &args, 1, 1, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let nums: Vec<f64> = a.borrow().iter().filter_map(coerce_num).collect();
+                // PYNE: na elements are skipped; empty (or all-na) → na
+                if nums.is_empty() {
+                    return Ok(Value::Na);
+                }
+                match tag {
+                    "array.sum" => Ok(Value::Float(nums.iter().sum())),
+                    "array.avg" => Ok(Value::Float(nums.iter().sum::<f64>() / nums.len() as f64)),
+                    "array.min" => Ok(Value::Float(
+                        nums.iter().copied().fold(f64::INFINITY, f64::min),
+                    )),
+                    _ => Ok(Value::Float(
+                        nums.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                    )),
+                }
+            })
+        }
+        // Shallow-copies a UDT instance (fields cloned; nested values shared).
+        "udt.copy" => {
+            arity("copy", &args, 1, 1, span)?;
+            match &args[0] {
+                Value::Object(o) => {
+                    let src = o.borrow();
+                    Ok(Value::Object(std::rc::Rc::new(std::cell::RefCell::new(
+                        super::UdtInstance {
+                            type_name: src.type_name.clone(),
+                            fields: src.fields.clone(),
+                        },
+                    ))))
+                }
+                other => Err(EvalError::at(
+                    span,
+                    format!(
+                        "copy expects a UDT instance, got {}",
+                        super::type_name(other)
+                    ),
+                )),
+            }
+        }
+
         // ---------------- input.* (defaults; headless)
         "input.int" => input_default(
             &args,
@@ -821,4 +1043,36 @@ fn input_default(
         None => Ok(zero()),
         Some(v) => convert(v, span),
     }
+}
+
+/// Shared array argument check + access.
+fn with_array(
+    v: &Value,
+    what: &str,
+    span: Span,
+    f: impl FnOnce(&std::rc::Rc<std::cell::RefCell<Vec<Value>>>) -> Result<Value, EvalError>,
+) -> Result<Value, EvalError> {
+    match v {
+        Value::Array(a) => f(a),
+        other => Err(EvalError::at(
+            span,
+            format!("{what} expects an array, got {}", super::type_name(other)),
+        )),
+    }
+}
+
+/// Numeric coercion that never fails (PYNE `_as_num`): na → None (skip), numeric strings parse.
+fn coerce_num(v: &Value) -> Option<f64> {
+    match v {
+        Value::Int(i) => Some(*i as f64),
+        Value::Float(f) => Some(*f),
+        Value::Bool(b) => Some(*b as i64 as f64),
+        Value::Str(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+/// Index coercion for array builtins.
+fn index_arg(v: &Value, what: &str, span: Span) -> Result<Option<i64>, EvalError> {
+    super::index_value(v, what, span)
 }

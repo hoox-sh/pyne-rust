@@ -325,9 +325,9 @@ fn tuple_passed_as_argument() {
 }
 
 #[test]
-fn tuple_subscript_still_out_of_scope() {
-    let err = run_err("t = [1, 2]\nt[0]\n");
-    assert!(err.message.contains("subscripts"), "{err}");
+fn array_literal_subscript_reads_first_element() {
+    // Pine: `[1, 2, 3]` is an array literal; subscripting is supported (slice 4f)
+    assert_eq!(run("t = [1, 2]\nt[0]\n"), Value::Int(1));
 }
 
 #[test]
@@ -346,9 +346,12 @@ fn export_function_errors() {
 }
 
 #[test]
-fn method_function_errors() {
-    let err = run_err("method double(self) => self * 2\n");
-    assert!(err.message.contains("method"), "{err}");
+fn method_declaration_registers() {
+    // slice 4e: methods are valid declarations (dispatch tested in eval_udt.rs)
+    assert!(matches!(
+        run("type P\n    float x\nmethod double(self) => self.x * 2\np = P.new(3)\np.double()\n"),
+        Value::Int(6)
+    ));
 }
 
 // ---------------------------------------------------------------- misc
