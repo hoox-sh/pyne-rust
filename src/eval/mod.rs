@@ -44,6 +44,7 @@ mod builtins;
 pub(crate) use builtins::{call_builtin, global_builtin, namespace_member};
 mod plots;
 mod ta;
+pub(crate) mod timeframe;
 
 pub use plots::{ExportKind, ExportRecord, LibraryInfo, PlotKind, PlotRecord};
 
@@ -326,15 +327,48 @@ pub struct Env {
     session: Option<std::rc::Rc<std::cell::RefCell<BarSession>>>,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BarMeta {
     pub index: usize,
     pub total: usize,
+    /// Chart timeframe (`timeframe.period`), e.g. `"D"`, `"4H"`, `"15"`.
+    pub timeframe: String,
+    /// Previous bar's `time` (epoch seconds), or `None` on the first bar.
+    /// Feeds `timeframe.change` — `time` is a scalar `Int`, not a series,
+    /// so the previous bar's stamp is threaded through the bar driver.
+    pub prev_time: Option<i64>,
+}
+
+impl Default for BarMeta {
+    fn default() -> Self {
+        BarMeta {
+            index: 0,
+            total: 0,
+            timeframe: "D".to_string(),
+            prev_time: None,
+        }
+    }
 }
 
 impl BarMeta {
-    pub(crate) fn new(index: usize, total: usize) -> Self {
-        BarMeta { index, total }
+    pub(crate) fn new(index: usize, total: usize, timeframe: &str, prev_time: Option<i64>) -> Self {
+        BarMeta {
+            index,
+            total,
+            timeframe: normalize_timeframe(timeframe),
+            prev_time,
+        }
+    }
+}
+
+/// Trim a chart-timeframe argument; empty/whitespace means the daily default
+/// (mirrors PYNE's `_chart_timeframe`: empty → daily chart).
+pub(crate) fn normalize_timeframe(timeframe: &str) -> String {
+    let t = timeframe.trim();
+    if t.is_empty() {
+        "D".to_string()
+    } else {
+        t.to_string()
     }
 }
 
@@ -422,6 +456,7 @@ impl Env {
         global.insert("input".to_string(), Value::Namespace("input"));
         global.insert("array".to_string(), Value::Namespace("array"));
         global.insert("barstate".to_string(), Value::Namespace("barstate"));
+        global.insert("timeframe".to_string(), Value::Namespace("timeframe"));
         global.insert("ta".to_string(), Value::Namespace("ta"));
         global.insert("request".to_string(), Value::Namespace("request"));
         global.insert("time".to_string(), Value::Int(0));
@@ -575,7 +610,20 @@ impl Env {
 
     /// Index of the bar being evaluated (0 for single-shot `eval_script`).
     pub(crate) fn bar_index(&self) -> usize {
-        self.bar_meta.map(|m| m.index).unwrap_or(0)
+        self.bar_meta.as_ref().map(|m| m.index).unwrap_or(0)
+    }
+
+    /// Cloned bar metadata (index/total/timeframe/prev_time).
+    pub(crate) fn bar_meta_cloned(&self) -> BarMeta {
+        self.bar_meta.clone().unwrap_or_default()
+    }
+
+    /// The chart timeframe (`timeframe.period`) for this run (`"D"` default).
+    pub(crate) fn chart_timeframe(&self) -> String {
+        self.bar_meta
+            .as_ref()
+            .map(|m| m.timeframe.clone())
+            .unwrap_or_else(|| "D".to_string())
     }
 
     /// Fetch (or create) the ta.* state for one call site.
@@ -1189,6 +1237,12 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     }
                     let any_series = positional.iter().any(value_is_series);
                     let span_key = (call.span.start, call.span.end);
+                    if let Some(rest) = tag.strip_prefix("timeframe.") {
+                        let v = timeframe::call(rest, positional, call.span, env)?;
+                        return Ok(Flow::Value(Some(maybe_wrap_series(
+                            env, span_key, any_series, v,
+                        ))));
+                    }
                     if let Some(rest) = tag.strip_prefix("ta.") {
                         let v = ta::call(rest, positional, call.span, env)?;
                         return Ok(Flow::Value(Some(maybe_wrap_series(
@@ -1237,7 +1291,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
             let base = ev!(env, &a.value);
             match base {
                 Value::Namespace("barstate") => {
-                    let meta = env.bar_meta.unwrap_or_default();
+                    let meta = env.bar_meta_cloned();
                     // PYNE host (host.py, historical replay): isnew/ishistory/
                     // isconfirmed are true, isrealtime is false, and
                     // islastconfirmedhistory == islast.
@@ -1261,6 +1315,12 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         }
                     };
                     Ok(Flow::Value(Some(v)))
+                }
+                Value::Namespace("timeframe") => {
+                    // PYNE host parity: flat `timeframe.*` context keys derived
+                    // from the chart timeframe (`_period_flags`).
+                    let meta = env.bar_meta_cloned();
+                    timeframe::member(&meta, &a.attr, a.span).map(|v| Flow::Value(Some(v)))
                 }
                 Value::Namespace(ns) => {
                     builtins::namespace_member(ns, &a.attr, a.span).map(|v| Flow::Value(Some(v)))
@@ -2528,10 +2588,32 @@ pub struct EvalOutput {
 
 /// Run a script once per bar and return only the per-bar output values.
 /// See [`eval_bars_full`] for the full output including plots and exports.
+///
+/// The chart timeframe defaults to `"D"` (daily); use
+/// [`eval_bars_with_timeframe`] to pick another.
 pub fn eval_bars(script: &Script, bars: &[Bar]) -> Result<Vec<Value>, EvalError> {
     Ok(eval_bars_full(script, bars)?.values)
 }
 
+/// [`eval_bars`] with an explicit chart timeframe (`timeframe.period`),
+/// e.g. `"D"`, `"4H"`, `"15"`, `"1S"`, `"W"`, `"M"`. Empty/whitespace → `"D"`.
+pub fn eval_bars_with_timeframe(
+    script: &Script,
+    bars: &[Bar],
+    timeframe: &str,
+) -> Result<Vec<Value>, EvalError> {
+    Ok(eval_bars_full_with_timeframe(script, bars, timeframe)?.values)
+}
+
+/// Run a script once per bar, as [`eval_bars_full_with_timeframe`] with the
+/// default daily chart timeframe.
+pub fn eval_bars_full(script: &Script, bars: &[Bar]) -> Result<EvalOutput, EvalError> {
+    eval_bars_full_with_timeframe(script, bars, "D")
+}
+
+/// [`eval_bars_full`] with an explicit chart timeframe (`timeframe.period`):
+/// `"D"`, `"4H"`, `"15"`, `"1S"`, `"W"`, `"M"`, … — empty/whitespace → `"D"`.
+///
 /// Run a script once per bar. Each bar gets a fresh environment (locals do not
 /// leak across bars); `var`/`varip` declarations and the OHLCV series persist.
 ///
@@ -2540,7 +2622,12 @@ pub fn eval_bars(script: &Script, bars: &[Bar]) -> Result<Vec<Value>, EvalError>
 /// registered `export`s. Series values are unboxed to their current-bar
 /// floats in `values`. Any error aborts the run and carries the bar index
 /// (`bar N: …`) plus the original span.
-pub fn eval_bars_full(script: &Script, bars: &[Bar]) -> Result<EvalOutput, EvalError> {
+pub fn eval_bars_full_with_timeframe(
+    script: &Script,
+    bars: &[Bar],
+    timeframe: &str,
+) -> Result<EvalOutput, EvalError> {
+    let timeframe = normalize_timeframe(timeframe);
     let opens: Vec<f64> = bars.iter().map(|b| b.open).collect();
     let highs: Vec<f64> = bars.iter().map(|b| b.high).collect();
     let lows: Vec<f64> = bars.iter().map(|b| b.low).collect();
@@ -2582,10 +2669,12 @@ pub fn eval_bars_full(script: &Script, bars: &[Bar]) -> Result<EvalOutput, EvalE
         }
         let mut env = Env::new();
         env.session = Some(std::rc::Rc::clone(&session));
-        env.bar_meta = Some(BarMeta {
-            index: i,
-            total: bars.len(),
-        });
+        env.bar_meta = Some(BarMeta::new(
+            i,
+            bars.len(),
+            &timeframe,
+            if i > 0 { Some(bars[i - 1].time) } else { None },
+        ));
         for ((name, buf), column) in ohlcv
             .iter_mut()
             .zip([&opens, &highs, &lows, &closes, &volumes])

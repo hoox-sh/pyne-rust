@@ -318,6 +318,16 @@ fn run_impl(
                             ));
                             continue;
                         }
+                        if let Some(rest) = tag.strip_prefix("timeframe.") {
+                            let v = crate::eval::timeframe::call(rest, positional, span, cx.env)?;
+                            stack.push(crate::eval::maybe_wrap_series(
+                                cx.env,
+                                (span.start, span.end),
+                                any_series,
+                                v,
+                            ));
+                            continue;
+                        }
                         if *tag == "input.source" {
                             let v = positional
                                 .into_iter()
@@ -966,7 +976,13 @@ fn run_impl(
                 let recv = pop!(ins);
                 match &recv {
                     Value::Namespace(ns) => {
-                        if *ns == "barstate" {
+                        if *ns == "timeframe" {
+                            let meta = cx.env.bar_meta_cloned();
+                            match crate::eval::timeframe::member(&meta, attr, span) {
+                                Ok(v) => stack.push(v),
+                                Err(e) => return Err(e),
+                            }
+                        } else if *ns == "barstate" {
                             // PYNE host (host.py, historical replay): isnew/ishistory/
                             // isconfirmed are true, isrealtime is false, and
                             // islastconfirmedhistory == islast.

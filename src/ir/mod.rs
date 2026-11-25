@@ -631,13 +631,24 @@ pub fn eval_expr_ir(
 }
 
 /// Run a script once per bar through the IR, mirroring
-/// [`crate::eval::eval_bars_full`] but through the bytecode pipeline.
+/// [`crate::eval::eval_bars_full`] with the default daily timeframe.
 /// Values are `na`-unboxed per bar; plots/library/exports are collected from
 /// the run's shared `BarSession`.
 pub fn eval_bars_ir(
     script: &crate::ast::Script,
     bars: &[crate::eval::Bar],
 ) -> Result<crate::eval::EvalOutput, EvalError> {
+    eval_bars_ir_with_timeframe(script, bars, "D")
+}
+
+/// [`eval_bars_ir`] with an explicit chart timeframe (`timeframe.period`),
+/// e.g. `"D"`, `"4H"`, `"15"`, `"1S"`, `"W"`, `"M"` — empty → `"D"`.
+pub fn eval_bars_ir_with_timeframe(
+    script: &crate::ast::Script,
+    bars: &[crate::eval::Bar],
+    timeframe: &str,
+) -> Result<crate::eval::EvalOutput, EvalError> {
+    let timeframe = crate::eval::normalize_timeframe(timeframe);
     let module = lower::lower_script_bars(script).map_err(EvalError::from)?;
     verify(&module).map_err(EvalError::from)?;
 
@@ -700,7 +711,12 @@ pub fn eval_bars_ir(
 
         let mut env = crate::eval::Env::new();
         env.set_session(std::rc::Rc::clone(&session));
-        env.set_bar_meta(crate::eval::BarMeta::new(i, bars.len()));
+        env.set_bar_meta(crate::eval::BarMeta::new(
+            i,
+            bars.len(),
+            &timeframe,
+            if i > 0 { Some(bars[i - 1].time) } else { None },
+        ));
         for (name, buf, _) in &ohlcv {
             env.define(
                 name,

@@ -31,6 +31,7 @@ pub(crate) const GLOBAL_SEEDS: &[(&str, Value)] = &[
     ("input", Value::Namespace("input")),
     ("array", Value::Namespace("array")),
     ("barstate", Value::Namespace("barstate")),
+    ("timeframe", Value::Namespace("timeframe")),
     ("ta", Value::Namespace("ta")),
     ("request", Value::Namespace("request")),
     ("time", Value::Int(0)),
