@@ -1,0 +1,745 @@
+//! Slice 5b: bytecode IR + stack VM for the *scalar* subset of Pine.
+//!
+//! Source of truth for semantics is the interpreter (`crate::eval`) — the VM
+//! calls the same kernels (`binop`, `compare`, `truthy`) so behavior matches
+//! bit-for-bit where the two overlap. Anything the IR cannot express in this
+//! slice is a compile-time [`IrError`] naming the node (never a silent guess):
+//! calls, control flow, series/ta, arrays/UDTs, member access, subscripts.
+//!
+//! Pipeline: `parse` → [`lower`] (AST → [`Module`], span-preserving) →
+//! [`verify`] → `Vm::run`. [`eval_script_ir`] mirrors `eval_script`'s
+//! signature so tests can diff the two backends directly.
+
+mod lower;
+mod vm;
+
+pub use lower::lower_script;
+pub use vm::run;
+
+use crate::ast::{BinOp, CmpOp};
+use crate::eval::EvalError;
+use crate::lexer::Span;
+
+pub const SPAN_NONE: u32 = u32::MAX;
+pub const MAX_STACK: usize = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// Push consts[a].
+    Const(u32),
+    /// Push locals[a].
+    Load(u16),
+    /// Push locals[a].
+    /// Pop into locals[a].
+    Store(u16),
+    /// Discard top of stack.
+    Pop,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Neg,
+    Pos,
+    Not,
+    Invert,
+    /// Pop rhs, lhs; push comparison result. `a` is the index into
+    /// `CmpOp` order: 0=Eq 1=NotEq 2=Lt 3=LtE 4=Gt 5=GtE.
+    Cmp(u8),
+    /// Pop two bools; push `l && r`. Only used to fold compare chains.
+    AndBool,
+    /// Pop two bools; push `l || r`. Only used to fold compare chains.
+    OrBool,
+    /// Absolute global read (a = slot index).
+    LoadGlobal(u16),
+    /// Absolute global write (a = slot index).
+    StoreGlobal(u16),
+    /// Runtime name lookup: push the slot value if the name is module-global,
+    /// else raise `undefined name `x``. a = strings index.
+    LoadNamed(u32),
+    /// Like `LoadNamed`, but the error is `unknown function `x``
+    /// (used when a call's callee is an unresolved bare name).
+    LoadFnName(u32),
+    /// Push the bound-bit for parameter `a` of the current frame.
+    TestBound(u16),
+    /// Dynamic call: pop args (in written order), pop callee value; dispatch
+    /// on it as a function pointer. a = index into `call_sites`, b = arg count.
+    CallDyn(u32, u32), // (call-site index, argc)
+    /// Push `Bool(is_na(pop))`.
+    IsNa,
+    /// Pop a value; push `Int` when it is a NaN-free float with zero fraction
+    /// (|v| < 2^63), else push the value unchanged.
+    MakeNumber,
+    /// Pop (subject, pattern); push the PYNE match result (na≡na matches).
+    Match,
+    /// Duplicate the top of the stack.
+    Dup,
+    /// Abort execution with the string in `strings[a]` as the error message.
+    Trap,
+    /// Push `Value::Builtin` for the bare global builtin named by string `a`
+    /// ("na" / "nz"); anything else traps (lowering never emits it).
+    LoadBuiltin(u32),
+    /// Push the result of resolving attribute `a` (string index) on the
+    /// receiver (popped): namespace member lookup, `array.copy` bound
+    /// builtin, `type.new` passthrough. Sets the full `Value` a member
+    /// expression evaluates to.
+    GetAttr(u32),
+    /// Pop (idx, arr, value); store `value` at `idx` in `arr`; push `value`.
+    /// Indexing semantics mirror the interpreter (`index_value` + wrap,
+    /// pad-with-na on growth, 100k cap, negative-beyond-start no-op).
+    ArraySet,
+    /// Pop a value; push a snapshot (`Vec::clone`) of it as an array, push
+    /// `Na` unchanged, or trap on any other type. Used by `for … in`.
+    ForInSnapshot,
+    /// Push `Value::Function` for function `a` (a fresh Rc clone of the stored proto).
+    FunctionValue(u32),
+    /// Push `Value::Type` for declared type `a` (index into `Module.types`).
+    TypeValue(u32),
+    /// Pop N field values (declaration order), build the `UdtInstance` for
+    /// type `a` (index into `Module.types`), push it.
+    MakeObject(u32),
+    /// Pop (value, receiver); set field `a` (string index) on the receiver.
+    /// Non-UDT receiver / missing field are runtime errors. Pushes the value
+    /// back (statement value).
+    SetField(u32),
+    /// `a`/`b` encode (span index, slot: bit31 = frame-local, low 31 bits = index).
+    /// var/varip: write the slot's (snapshotted) value to the run's persist
+    /// map under `spans[a].start` and remember slot → key for store-through.
+    PersistDefine,
+    /// Push Bool(true) if the persist map has an entry for `spans[a].start`.
+    PersistCheck(u32),
+    /// Push the persisted value for `spans[a].start` (assume it exists).
+    PersistTake(u32),
+    /// Begin a short-circuit `and`/`or` fold: clear the VM's series/na flags.
+    BoolChainStart,
+    /// `and` operand: pop `v`; set the chain's `saw_series` flag when `v` is a
+    /// series; jump to `a` (decisive-fold block) when `v` is decisively falsy.
+    /// A series whose current value is NaN is never decisive.
+    BoolAndJump,
+    /// `or` operand: pop `v`; set the chain's `saw_series` flag when `v` is a
+    /// series; jump to `a` (decisive-fold block) when `v` is truthy.
+    BoolOrJump,
+    /// End of a short-circuit fold. `a` bit0 = 1 for `or` (0 for `and`);
+    /// `a` bits 1..=2: 0 = no operand was decisive, 1 = decisive-true, 2 = decisive-false.
+    /// Pushes the folded value: a series when any operand was one, else a Bool.
+    BoolFold(u8),
+    /// Record an `export` declaration (`a` = kind: 0=function, 1=type, 2=variable;
+    /// `b` indexes the name in strings). De-duplicates like the interpreter.
+    RecordExport(u8, u32),
+    /// Build a tuple/array value from N values on the stack (oldest first).
+    MakeArray(u16),
+    /// Push array length; trap if not an array. a = message string index.
+    ArrayLen(u32),
+    /// Pop (index) and array; push element at index (na when out of range).
+    ArrayIdx,
+    /// Pop array; verify a = expected element count for destructuring, else trap a = message suffix.
+    DestructureCheck(u16),
+    /// Jump to `a` (target index).
+    Jump,
+    /// Pop; jump to `a` if falsy.
+    JumpIfFalse,
+    /// Pop; jump to `a` if truthy.
+    JumpIfTrue,
+    /// End of program. VM returns the top of stack, or na if empty.
+    Halt,
+}
+
+impl Op {
+    pub(crate) fn binop_tag(&self) -> Option<BinOp> {
+        match self {
+            Op::Add => Some(BinOp::Add),
+            Op::Sub => Some(BinOp::Sub),
+            Op::Mul => Some(BinOp::Mult),
+            Op::Div => Some(BinOp::Div),
+            Op::Mod => Some(BinOp::Mod),
+            Op::BitAnd => Some(BinOp::BitAnd),
+            Op::BitOr => Some(BinOp::BitOr),
+            Op::BitXor => Some(BinOp::BitXor),
+            Op::Shl => Some(BinOp::LShift),
+            Op::Shr => Some(BinOp::RShift),
+            _ => None,
+        }
+    }
+    pub(crate) fn cmp_tag(&self) -> Option<CmpOp> {
+        match self {
+            Op::Cmp(0) => Some(CmpOp::Eq),
+            Op::Cmp(1) => Some(CmpOp::NotEq),
+            Op::Cmp(2) => Some(CmpOp::Lt),
+            Op::Cmp(3) => Some(CmpOp::LtE),
+            Op::Cmp(4) => Some(CmpOp::Gt),
+            Op::Cmp(5) => Some(CmpOp::GtE),
+            _ => None,
+        }
+    }
+    fn stack_delta(&self) -> i32 {
+        match self {
+            Op::Const(_) | Op::Load(_) => 1,
+            Op::Store(_) | Op::Pop | Op::JumpIfFalse | Op::JumpIfTrue => -1,
+            Op::Add
+            | Op::Sub
+            | Op::Mul
+            | Op::Div
+            | Op::Mod
+            | Op::BitAnd
+            | Op::BitOr
+            | Op::BitXor
+            | Op::Shl
+            | Op::Shr
+            | Op::Cmp(_)
+            | Op::AndBool
+            | Op::OrBool => -1,
+            Op::Neg | Op::Pos | Op::Not | Op::Invert => 0,
+            Op::IsNa => 0,
+            Op::MakeNumber => 0,
+            Op::Match => -1,
+            Op::Trap => 0, // never falls through; stack unchanged for the verifier
+            Op::Dup => 1,
+            Op::TestBound(_) => 1,
+            Op::LoadGlobal(_) | Op::LoadFnName(_) | Op::LoadNamed(_) => 1,
+            Op::StoreGlobal(_) => -1,
+            Op::FunctionValue(_) | Op::LoadBuiltin(_) | Op::TypeValue(_) => 1,
+            Op::MakeObject(_) => 1, // provisional; verifier adjusts by field count
+            Op::SetField(_) => -1,
+            Op::PersistDefine => 0,
+            Op::PersistCheck(_) | Op::PersistTake(_) => 1,
+            Op::BoolChainStart | Op::RecordExport(_, _) => 0,
+            Op::BoolFold(_) => 1,
+            Op::BoolAndJump | Op::BoolOrJump => -1,
+            Op::GetAttr(_) => 0,
+            Op::ArraySet => -2,
+            Op::ForInSnapshot => 0,
+            Op::MakeArray(n) => 1 - (*n as i32),
+            Op::ArrayLen(_) => 0,
+            Op::ArrayIdx => -1,
+            Op::DestructureCheck(_) => 0,
+            Op::CallDyn(_, argc) => -(*argc as i32), // pops argc args + callee, pushes result
+            Op::Jump | Op::Halt => 0,
+        }
+    }
+}
+
+/// A parameter of an IR function. `has_default` means the callee may skip it
+/// at binding time (default expression lives in the callee's prologue).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuncParam {
+    pub name: String,
+    pub has_default: bool,
+}
+
+/// One argument at a call site: positional (written order) or named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArgBinding {
+    Positional,
+    /// Index into `Module::strings`.
+    Named(u32),
+}
+
+/// A compiled (non-script) function.
+#[derive(Clone, Debug)]
+pub struct Function {
+    pub name: String,
+    pub code: Vec<Instr>,
+    pub n_slots: u16,
+    pub n_params: u16,
+    pub params: Vec<FuncParam>,
+    pub span: Span,
+    /// Back-reference to the AST node this was compiled from; used as the
+    /// identity for dynamic dispatch (`Value::Function` carries the same Rc).
+    pub proto: std::rc::Rc<crate::ast::FunctionDef>,
+    /// True for the synthetic constructors of UDTs; changes argument-error
+    /// wording ("field argument(s)", "for type `T`") and skips the
+    /// missing-required check (absent fields stay `na`).
+    pub is_ctor: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Instr {
+    pub op: Op,
+    pub a: u32,
+    pub b: u32,
+    pub c: u32,
+    pub span: u32,
+}
+
+/// A declared UDT: fields in declaration order, the synthetic constructor's
+/// function index, and the type's name (for error messages).
+#[derive(Clone, Debug)]
+pub struct TypeInfo {
+    pub name: String,
+    pub fields: Vec<String>,
+    pub ctor: u32,
+    /// Keeps the source TypeDef alive for `Value::Type` identity.
+    pub td: std::rc::Rc<crate::ast::TypeDef>,
+}
+
+/// Compiled script: constants, span table, code, tables of functions/globals.
+/// Instruction indices (jump targets, const/slot/span indices) are all u32;
+/// nothing points outside these vectors.
+///
+/// Frames: the script body is frame 0. Globals live in slots `0..n_globals`;
+/// each call allocates a fresh region of `Function::n_slots` Na-initialized
+/// slots and truncates it on return, so recursion is fine. Globals resolve
+/// via `LoadGlobal`/`StoreGlobal` (absolute); locals via `Load`/`Store`
+/// (frame-relative).
+#[derive(Clone, Debug, Default)]
+pub struct Module {
+    pub consts: Vec<crate::eval::Value>,
+    /// String table for `LoadNamed`/`LoadFnName` and `Trap` payloads.
+    pub strings: Vec<String>,
+    pub spans: Vec<Span>,
+    /// The script body (frame 0).
+    pub code: Vec<Instr>,
+    /// Called functions. Call target is dynamic (value-based dispatch), so no
+    /// instruction carries a function index.
+    pub functions: Vec<Function>,
+    /// Declared UDTs (registration order).
+    pub types: Vec<TypeInfo>,
+    /// Top-level method definitions (registered at script scope only).
+    pub methods: Vec<std::rc::Rc<crate::ast::FunctionDef>>,
+    /// One entry per `CallDyn` instruction: the argument descriptors in
+    /// written order.
+    pub call_sites: Vec<Vec<ArgBinding>>,
+    /// Top-level names bound to absolute slots (`0..n_globals`).
+    pub globals: Vec<(String, u16)>,
+    /// Number of leading slots reserved for globals.
+    pub n_globals: u16,
+    /// Local-slot count of the script frame.
+    pub n_slots: u16,
+}
+
+impl Module {
+    /// Index of the compiled function whose proto Rc matches `f` (for dynamic
+    /// dispatch through `Value::Function`).
+    pub(crate) fn fn_index(&self, f: &std::rc::Rc<crate::ast::FunctionDef>) -> Option<usize> {
+        self.functions
+            .iter()
+            .position(|g| std::rc::Rc::ptr_eq(&g.proto, f) || *g.proto == **f)
+    }
+
+    /// Global-slot lookup used by `LoadNamed`/`LoadFnName`.
+    pub(crate) fn fn_lookup(&self, name: &str) -> Option<u16> {
+        self.globals
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, slot)| *slot)
+    }
+}
+
+/// A lowering or verification failure. Always carries the source span when known.
+#[derive(Debug)]
+pub struct IrError {
+    pub message: String,
+    pub span: Option<Span>,
+}
+
+impl IrError {
+    pub(crate) fn new(span: Option<Span>, message: impl Into<String>) -> Self {
+        IrError {
+            message: message.into(),
+            span,
+        }
+    }
+}
+
+impl std::fmt::Display for IrError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.span {
+            Some(s) => write!(f, "{} (line {}, col {})", self.message, s.line, s.column),
+            None => write!(f, "{}", self.message),
+        }
+    }
+}
+
+impl std::error::Error for IrError {}
+
+impl From<IrError> for EvalError {
+    fn from(e: IrError) -> Self {
+        EvalError {
+            message: e.message,
+            span: e.span,
+        }
+    }
+}
+
+/// Verify a compiled module. Errors on: missing spans, out-of-range const/slot/
+/// string indices, jumps out of range, stack underflow/overflow, and
+/// inconsistent stack depth at control-flow joins.
+pub fn verify(m: &Module) -> Result<(), IrError> {
+    verify_fragment(m, &m.code, m.n_slots, u16::MAX, "script")?;
+    for f in m.functions.iter() {
+        verify_fragment(
+            m,
+            &f.code,
+            f.n_slots,
+            f.n_params,
+            &format!("function `{}`", f.name),
+        )?;
+    }
+    Ok(())
+}
+
+fn verify_fragment(
+    m: &Module,
+    code: &[Instr],
+    n_slots: u16,
+    n_params: u16,
+    what: &str,
+) -> Result<(), IrError> {
+    let n = code.len();
+    // Pass 1: local checks (operand ranges, spans present).
+    for (i, ins) in code.iter().enumerate() {
+        if ins.span == SPAN_NONE || ins.span as usize >= m.spans.len() {
+            return Err(IrError::new(
+                None,
+                format!("{what} instruction {i} has no source span"),
+            ));
+        }
+        let span = m.spans[ins.span as usize];
+        match ins.op {
+            Op::Const(k) if k as usize >= m.consts.len() => {
+                return Err(IrError::new(
+                    Some(span),
+                    format!("const index {k} out of range"),
+                ));
+            }
+            Op::Load(s) | Op::Store(s) if s as usize >= n_slots as usize => {
+                return Err(IrError::new(
+                    Some(span),
+                    format!("slot {s} out of range (have {})", n_slots),
+                ));
+            }
+            Op::LoadNamed(s) if s as usize >= m.strings.len() => {
+                return Err(IrError::new(
+                    Some(span),
+                    format!("string index {s} out of range"),
+                ));
+            }
+            Op::Jump | Op::JumpIfFalse | Op::JumpIfTrue | Op::BoolAndJump | Op::BoolOrJump => {
+                let t = ins.a as usize;
+                if t > n {
+                    return Err(IrError::new(
+                        Some(span),
+                        format!("jump target {t} out of range (code len {n})"),
+                    ));
+                }
+            }
+            Op::PersistDefine if ins.a as usize >= m.spans.len() => {
+                return Err(IrError::new(Some(span), "persist span index out of range"));
+            }
+            Op::PersistCheck(a) | Op::PersistTake(a) if a as usize >= m.spans.len() => {
+                return Err(IrError::new(Some(span), "persist span index out of range"));
+            }
+            Op::PersistCheck(_) | Op::PersistTake(_) => {}
+            Op::RecordExport(_, b) if b as usize >= m.strings.len() => {
+                return Err(IrError::new(
+                    Some(span),
+                    format!("export name string index {b} out of range"),
+                ));
+            }
+            Op::Trap
+            | Op::LoadFnName(_)
+            | Op::LoadNamed(_)
+            | Op::GetAttr(_)
+            | Op::LoadBuiltin(_)
+            | Op::SetField(_)
+                if ins.a as usize >= m.strings.len() =>
+            {
+                return Err(IrError::new(
+                    Some(span),
+                    format!("string index {} out of range", ins.a),
+                ));
+            }
+            Op::LoadGlobal(s) | Op::StoreGlobal(s) if s as usize >= m.n_globals as usize => {
+                return Err(IrError::new(
+                    Some(span),
+                    format!("global slot {s} out of range (have {})", m.n_globals),
+                ));
+            }
+            Op::TypeValue(t) | Op::MakeObject(t) if t as usize >= m.types.len() => {
+                return Err(IrError::new(
+                    Some(span),
+                    format!("type index {t} out of range (have {})", m.types.len()),
+                ));
+            }
+            Op::FunctionValue(i) if i as usize >= m.functions.len() => {
+                return Err(IrError::new(
+                    Some(span),
+                    format!(
+                        "function index {i} out of range (have {})",
+                        m.functions.len()
+                    ),
+                ));
+            }
+            Op::CallDyn(_, _) => {
+                if ins.a as usize >= m.call_sites.len() {
+                    return Err(IrError::new(
+                        Some(span),
+                        format!("call site {} out of range", ins.a),
+                    ));
+                }
+                let argc = ins.b as usize;
+                let site = &m.call_sites[ins.a as usize];
+                if site.len() != argc {
+                    return Err(IrError::new(
+                        Some(span),
+                        format!(
+                            "call site {} has {} arg descriptors, op says {}",
+                            ins.a,
+                            site.len(),
+                            argc
+                        ),
+                    ));
+                }
+                for arg in site {
+                    if let ArgBinding::Named(i) = arg {
+                        if *i as usize >= m.strings.len() {
+                            return Err(IrError::new(
+                                Some(span),
+                                format!("named-arg string index {i} out of range"),
+                            ));
+                        }
+                    }
+                }
+            }
+            Op::TestBound(p) if n_params != u16::MAX && (p as usize) >= n_params as usize => {
+                return Err(IrError::new(
+                    Some(span),
+                    format!(
+                        "testbound parameter {p} out of range (function has {n_params} params)"
+                    ),
+                ));
+            }
+            _ => {}
+        }
+    }
+    // Pass 2: dataflow for stack depth (handles jumps to shared targets).
+    let mut depth: Vec<Option<i64>> = vec![None; n];
+    let mut work: Vec<usize> = vec![0];
+    // Instruction 0 entry depth 0; every other block is reached only via jumps/fallthrough.
+    depth[0] = Some(0);
+    while let Some(pc) = work.pop() {
+        let d = match depth[pc] {
+            Some(d) => d,
+            None => continue,
+        };
+        let ins = &code[pc];
+        let span = m.spans[ins.span as usize];
+        let delta: i64 = match ins.op {
+            Op::MakeObject(t) => {
+                let fields = m
+                    .types
+                    .get(t as usize)
+                    .map(|ty| ty.fields.len())
+                    .ok_or_else(|| {
+                        IrError::new(
+                            Some(span),
+                            format!("type index {t} out of range (have {})", m.types.len()),
+                        )
+                    })?;
+                1 - fields as i64
+            }
+            _ => ins.op.stack_delta() as i64,
+        };
+        let d2 = d + delta;
+        if d2 < 0 {
+            return Err(IrError::new(
+                Some(span),
+                format!("stack underflow at instruction {pc}"),
+            ));
+        }
+        if d2 > MAX_STACK as i64 {
+            return Err(IrError::new(
+                Some(span),
+                format!("stack overflow at instruction {pc}"),
+            ));
+        }
+        let mut succ = [usize::MAX; 2];
+        let mut nsucc = 0usize;
+        match ins.op {
+            Op::Jump => {
+                succ[0] = ins.a as usize;
+                nsucc = 1;
+            }
+            Op::Trap => {}
+            Op::JumpIfFalse | Op::JumpIfTrue | Op::BoolAndJump | Op::BoolOrJump => {
+                succ[0] = ins.a as usize;
+                if pc + 1 < n {
+                    succ[1] = pc + 1;
+                    nsucc = 2;
+                } else {
+                    nsucc = 1;
+                }
+            }
+            Op::Halt => {}
+            _ => {
+                if pc + 1 < n {
+                    succ[0] = pc + 1;
+                    nsucc = 1;
+                }
+            }
+        }
+        for &t in &succ[..nsucc] {
+            if t == n {
+                continue; // jump to end-of-code: empty successor, nothing to check
+            }
+            match depth[t] {
+                None => {
+                    depth[t] = Some(d2);
+                    work.push(t);
+                }
+                Some(prev) => {
+                    if prev != d2 {
+                        return Err(IrError::new(
+                            Some(span),
+                            format!("inconsistent stack depth at instruction {t}: {prev} vs {d2}"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Evaluate a whole script through the IR. Mirrors `eval::eval_script`.
+pub fn eval_script_ir(script: &crate::ast::Script) -> Result<crate::eval::Value, EvalError> {
+    let module = lower_script(script).map_err(EvalError::from)?;
+    verify(&module).map_err(EvalError::from)?;
+    run(&module)
+}
+
+/// Evaluate a single expression through the IR. The `env` parameter is accepted
+/// for symmetry with `eval::eval_expr`; the scalar IR is single-frame and does
+/// not read it (fresh globals each call).
+pub fn eval_expr_ir(
+    expr: &crate::ast::Expr,
+    _env: &mut crate::eval::Env,
+) -> Result<crate::eval::Value, EvalError> {
+    let script = crate::ast::Script {
+        body: vec![crate::ast::Stmt::Expr(crate::ast::ExprStmt {
+            value: expr.clone(),
+            span: expr.span(),
+        })],
+        annotations: Vec::new(),
+    };
+    eval_script_ir(&script)
+}
+
+/// Run a script once per bar through the IR, mirroring
+/// [`crate::eval::eval_bars_full`] but through the bytecode pipeline.
+/// Values are `na`-unboxed per bar; plots/library/exports are collected from
+/// the run's shared `BarSession`.
+pub fn eval_bars_ir(
+    script: &crate::ast::Script,
+    bars: &[crate::eval::Bar],
+) -> Result<crate::eval::EvalOutput, EvalError> {
+    let module = lower::lower_script_bars(script).map_err(EvalError::from)?;
+    verify(&module).map_err(EvalError::from)?;
+
+    let opens: Vec<f64> = bars.iter().map(|b| b.open).collect();
+    let highs: Vec<f64> = bars.iter().map(|b| b.high).collect();
+    let lows: Vec<f64> = bars.iter().map(|b| b.low).collect();
+    let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
+    let volumes: Vec<f64> = bars.iter().map(|b| b.volume).collect();
+
+    let session = std::rc::Rc::new(std::cell::RefCell::new(crate::eval::BarSession::default()));
+
+    // OHLCV buffers shared with the per-bar `Value::Series` seeds.
+    type Buf = std::rc::Rc<std::cell::RefCell<Vec<f64>>>;
+    let mut ohlcv: Vec<(&str, Buf, &[f64])> = vec![
+        (
+            "open",
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len()))),
+            &opens,
+        ),
+        (
+            "high",
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len()))),
+            &highs,
+        ),
+        (
+            "low",
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len()))),
+            &lows,
+        ),
+        (
+            "close",
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len()))),
+            &closes,
+        ),
+        (
+            "volume",
+            std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len()))),
+            &volumes,
+        ),
+    ];
+
+    // Slot indices of the OHLCV seeds in this module (bar mode: 10..=14).
+    let seed_slot = |name: &str| -> u16 {
+        module
+            .globals
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, s)| *s)
+            .expect("bar seed present")
+    };
+
+    let mut values = Vec::with_capacity(bars.len());
+    for (i, _bar) in bars.iter().enumerate() {
+        // Pad every live series site buffer so skipped sites read as na.
+        session.borrow_mut().pad_series_sites(i);
+
+        for (_, buf, column) in ohlcv.iter_mut() {
+            buf.borrow_mut().push(column[i]);
+        }
+
+        let mut env = crate::eval::Env::new();
+        env.set_session(std::rc::Rc::clone(&session));
+        env.set_bar_meta(crate::eval::BarMeta::new(i, bars.len()));
+        for (name, buf, _) in &ohlcv {
+            env.define(
+                name,
+                crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(buf))),
+            );
+        }
+        env.define("time", crate::eval::Value::Int(bars[i].time));
+        env.define("bar_index", crate::eval::Value::Int(i as i64));
+
+        let seeds: Vec<(u16, crate::eval::Value)> = ohlcv
+            .iter()
+            .map(|(name, buf, _)| {
+                (
+                    seed_slot(name),
+                    crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(
+                        buf,
+                    ))),
+                )
+            })
+            .chain([
+                (seed_slot("time"), crate::eval::Value::Int(bars[i].time)),
+                (seed_slot("bar_index"), crate::eval::Value::Int(i as i64)),
+            ])
+            .collect();
+
+        let v = crate::ir::vm::run_bar(&module, &seeds, i, bars.len(), &mut env).map_err(|e| {
+            EvalError {
+                message: format!("bar {i}: {}", e.message),
+                span: e.span,
+            }
+        })?;
+        values.push(crate::eval::unbox_series(v));
+    }
+
+    let sess = std::mem::take(&mut *session.borrow_mut());
+    Ok(crate::eval::EvalOutput {
+        values,
+        plots: sess.plots,
+        library: sess.library,
+        exports: sess.exports,
+    })
+}

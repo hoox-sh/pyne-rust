@@ -41,6 +41,7 @@ use crate::lexer::Span;
 use std::collections::HashMap;
 use std::fmt;
 mod builtins;
+pub(crate) use builtins::{call_builtin, global_builtin, namespace_member};
 mod plots;
 mod ta;
 
@@ -234,7 +235,7 @@ impl Value {
         matches!(self, Value::Na)
     }
     /// Pine truthiness (`_pine_is_true`): `na`/`0`/`0.0`/`""` are falsy.
-    fn truthy(&self) -> bool {
+    pub(crate) fn truthy(&self) -> bool {
         match self {
             Value::Na => false,
             Value::Bool(b) => *b,
@@ -331,6 +332,12 @@ pub(crate) struct BarMeta {
     pub total: usize,
 }
 
+impl BarMeta {
+    pub(crate) fn new(index: usize, total: usize) -> Self {
+        BarMeta { index, total }
+    }
+}
+
 /// Shared buffer for one series-producing expression site (span-keyed).
 /// Slots are absolute bar indices; a site may write the same bar's slot
 /// more than once (loops) — last write wins, like an ordinary variable.
@@ -357,6 +364,26 @@ pub(crate) struct BarSession {
     pub(crate) library: Option<plots::LibraryInfo>,
     /// `export` declarations, in source order.
     pub(crate) exports: Vec<plots::ExportRecord>,
+}
+
+impl BarSession {
+    /// Pad every derived-series site buffer with NaN up to `bar` (inclusive).
+    pub(crate) fn pad_series_sites(&mut self, bar: usize) {
+        for site in self.series_sites.values_mut() {
+            let mut b = site.buf.borrow_mut();
+            if b.len() < bar + 1 {
+                b.resize(bar + 1, f64::NAN);
+            }
+        }
+    }
+
+    pub(crate) fn persist_get(&self, key: usize) -> Option<Value> {
+        self.persist.get(&key).cloned()
+    }
+
+    pub(crate) fn persist_set(&mut self, key: usize, v: Value) {
+        self.persist.insert(key, v);
+    }
 }
 
 /// Hard cap on nested function calls. PYNE has no limit (it hits Python's
@@ -413,6 +440,18 @@ impl Env {
             bar_meta: Some(BarMeta::default()),
             session: None,
         }
+    }
+
+    pub(crate) fn set_session(&mut self, session: std::rc::Rc<std::cell::RefCell<BarSession>>) {
+        self.session = Some(session);
+    }
+
+    pub(crate) fn session_rc(&self) -> Option<std::rc::Rc<std::cell::RefCell<BarSession>>> {
+        self.session.clone()
+    }
+
+    pub(crate) fn set_bar_meta(&mut self, meta: BarMeta) {
+        self.bar_meta = Some(meta);
     }
 
     pub fn depth(&self) -> usize {
@@ -684,7 +723,7 @@ fn num_f64(n: Num) -> f64 {
     }
 }
 
-fn binop(op: BinOp, lhs: &Value, rhs: &Value) -> Result<Value, EvalError> {
+pub(crate) fn binop(op: BinOp, lhs: &Value, rhs: &Value) -> Result<Value, EvalError> {
     if lhs.is_na() || rhs.is_na() {
         return Ok(Value::Na);
     }
@@ -758,6 +797,52 @@ fn binop(op: BinOp, lhs: &Value, rhs: &Value) -> Result<Value, EvalError> {
     }
 }
 
+/// Shared unary-op kernel (interpreter and IR VM both use this).
+/// Returns the unwrapped result; series wrapping is the caller's job.
+pub(crate) fn unary_op(op: &UnaryOp, v: Value, span: Span) -> Result<Value, EvalError> {
+    match op {
+        UnaryOp::Not => Ok(match v {
+            Value::Na => Value::Na, // `not na` is na (PYNE)
+            Value::Series(ref sr) if sr.current().is_nan() => Value::Na, // series na
+            other => Value::Bool(!other.truthy()),
+        }),
+        UnaryOp::USub => match v {
+            Value::Na => Ok(Value::Na),
+            Value::Int(i) => i
+                .checked_neg()
+                .map(Value::Int)
+                .ok_or_else(|| EvalError::at(span, "integer overflow in unary `-`")),
+            Value::Float(f) => Ok(Value::Float(-f)),
+            Value::Series(sr) => Ok(Value::Float(-sr.current())),
+            Value::Bool(b) => Ok(Value::Int(-(b as i64))),
+            other => Err(EvalError::at(
+                span,
+                format!("unary `-` requires a number, got {}", type_name(&other)),
+            )),
+        },
+        UnaryOp::UAdd => match v {
+            Value::Na => Ok(Value::Na),
+            Value::Int(i) => Ok(Value::Int(i)),
+            Value::Float(f) => Ok(Value::Float(f)),
+            Value::Series(sr) => Ok(Value::Float(sr.current())),
+            Value::Bool(b) => Ok(Value::Int(b as i64)),
+            other => Err(EvalError::at(
+                span,
+                format!("unary `+` requires a number, got {}", type_name(&other)),
+            )),
+        },
+        UnaryOp::Invert => match v {
+            Value::Na => Ok(Value::Na),
+            Value::Int(i) => Ok(Value::Int(!i)),
+            Value::Bool(b) => Ok(Value::Int(!(b as i64))),
+            other => Err(EvalError::at(
+                span,
+                format!("unary `~` requires an integer, got {}", type_name(&other)),
+            )),
+        },
+    }
+}
+
 fn cmp_ord(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     if a.is_na() || b.is_na() {
         return None;
@@ -797,14 +882,14 @@ fn cmp_ord(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     }
 }
 
-fn compare_eq(a: &Value, b: &Value) -> bool {
+pub(crate) fn compare_eq(a: &Value, b: &Value) -> bool {
     if a.is_na() || b.is_na() {
         return false; // PYNE: any comparison with na is falsy, including !=
     }
     a == b
 }
 
-fn compare(op: &CmpOp, a: &Value, b: &Value) -> bool {
+pub(crate) fn compare(op: &CmpOp, a: &Value, b: &Value) -> bool {
     match op {
         CmpOp::Eq => compare_eq(a, b),
         CmpOp::NotEq => {
@@ -867,54 +952,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
         Expr::UnaryOp(u) => {
             let v = ev!(env, &u.operand);
             let was_series = value_is_series(&v);
-            let out = match u.op {
-                UnaryOp::Not => match v {
-                    Value::Na => Value::Na, // `not na` is na (PYNE)
-                    // `not na` where the na arrives via a series -> series na
-                    Value::Series(ref sr) if sr.current().is_nan() => Value::Na,
-                    _ => Value::Bool(!v.truthy()),
-                },
-                UnaryOp::USub => match v {
-                    Value::Na => Value::Na,
-                    Value::Int(i) => i
-                        .checked_neg()
-                        .map(Value::Int)
-                        .ok_or_else(|| EvalError::at(u.span, "integer overflow in unary `-`"))?,
-                    Value::Float(f) => Value::Float(-f),
-                    Value::Series(sr) => Value::Float(-sr.current()),
-                    Value::Bool(b) => Value::Int(-(b as i64)),
-                    other => {
-                        return Err(EvalError::at(
-                            u.span,
-                            format!("unary `-` requires a number, got {}", type_name(&other)),
-                        ))
-                    }
-                },
-                UnaryOp::UAdd => match v {
-                    Value::Na => Value::Na,
-                    Value::Int(i) => Value::Int(i),
-                    Value::Float(f) => Value::Float(f),
-                    Value::Series(sr) => Value::Float(sr.current()),
-                    Value::Bool(b) => Value::Int(b as i64),
-                    other => {
-                        return Err(EvalError::at(
-                            u.span,
-                            format!("unary `+` requires a number, got {}", type_name(&other)),
-                        ))
-                    }
-                },
-                UnaryOp::Invert => match v {
-                    Value::Na => Value::Na,
-                    Value::Int(i) => Value::Int(!i),
-                    Value::Bool(b) => Value::Int(!(b as i64)),
-                    other => {
-                        return Err(EvalError::at(
-                            u.span,
-                            format!("unary `~` requires an integer, got {}", type_name(&other)),
-                        ))
-                    }
-                },
-            };
+            let out = unary_op(&u.op, v, u.span)?;
             Ok(Flow::Value(Some(maybe_wrap_series(
                 env,
                 (u.span.start, u.span.end),
@@ -1367,7 +1405,7 @@ impl UdtInstance {
     pub fn field(&self, name: &str) -> Option<&Value> {
         self.fields.iter().find(|(k, _)| k == name).map(|(_, v)| v)
     }
-    fn set_field(&mut self, name: &str, value: Value) -> bool {
+    pub(crate) fn set_field(&mut self, name: &str, value: Value) -> bool {
         if let Some(slot) = self.fields.iter_mut().find(|(k, _)| k == name) {
             slot.1 = value;
             true
@@ -1385,7 +1423,52 @@ impl UdtInstance {
     }
 }
 
-fn type_name(v: &Value) -> String {
+/// Built-in variable names legal as a UDT field default (Pine: a default
+/// "cannot be the result of a function call or any other expression; only a
+/// literal value or a compatible built-in variable is allowed").
+/// OHLCV series names are included: with bars loaded they evaluate to the
+/// current bar's value; headless they raise `undefined name` at construction,
+/// which is still a runtime error, never a silent wrong value.
+const BUILTIN_FIELD_DEFAULT_NAMES: &[&str] = &[
+    "na",
+    "time",
+    "bar_index",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "hl2",
+    "hlc3",
+    "ohlc4",
+    "hlcc4",
+];
+
+/// Constant namespace members of `math` usable as bare built-in variables.
+const MATH_CONST_MEMBERS: &[&str] = &["pi", "e", "phi", "rphi"];
+
+/// The Pine rule for a UDT field default: a literal value or a built-in
+/// variable reference. Literals are constant expressions (numbers, strings,
+/// bools, colors, `na`), optionally behind a unary `+`/`-` (`-1.5`).
+/// Everything else — locals, globals, calls, composite expressions — is rejected.
+pub(crate) fn is_simple_field_default(e: &crate::ast::Expr) -> bool {
+    use crate::ast::Expr;
+    match e {
+        Expr::Constant(_) => true,
+        Expr::UnaryOp(u) => {
+            matches!(u.op, crate::ast::UnaryOp::USub | crate::ast::UnaryOp::UAdd)
+                && is_simple_field_default(&u.operand)
+        }
+        Expr::Name(n) => BUILTIN_FIELD_DEFAULT_NAMES.contains(&n.id.as_str()),
+        Expr::Attribute(a) => {
+            MATH_CONST_MEMBERS.contains(&a.attr.as_str())
+                && matches!(a.value.as_ref(), Expr::Name(n) if n.id == "math")
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn type_name(v: &Value) -> String {
     match v {
         Value::Int(_) => "int".into(),
         Value::Float(_) => "float".into(),
@@ -1911,7 +1994,7 @@ fn construct_udt(
 /// Index coercion shared by subscripts and array builtins:
 /// ints pass through, floats truncate toward zero, numeric strings parse,
 /// `na` yields `None` (caller decides Na semantics).
-pub(super) fn index_value(v: &Value, what: &str, span: Span) -> Result<Option<i64>, EvalError> {
+pub(crate) fn index_value(v: &Value, what: &str, span: Span) -> Result<Option<i64>, EvalError> {
     match v {
         Value::Na => Ok(None),
         Value::Int(i) => Ok(Some(*i)),
@@ -1932,7 +2015,7 @@ pub(super) fn index_value(v: &Value, what: &str, span: Span) -> Result<Option<i6
 }
 
 /// Wrap a possibly-negative index into `0..len`, or `None` if out of range.
-pub(super) fn wrap_index(i: i64, len: usize) -> Option<usize> {
+pub(crate) fn wrap_index(i: i64, len: usize) -> Option<usize> {
     let len = len as i64;
     let j = if i < 0 { i + len } else { i };
     if j < 0 || j >= len {
@@ -2071,7 +2154,7 @@ fn is_type_annotation(e: &Expr) -> bool {
 
 /// Convert output values for script consumers: series unbox to their current
 /// float (`NaN` -> `na`); tuples unbox element-wise.
-fn unbox_series(v: Value) -> Value {
+pub(crate) fn unbox_series(v: Value) -> Value {
     match v {
         Value::Series(s) => {
             let c = s.current();
@@ -2102,7 +2185,7 @@ fn record_export(env: &mut Env, name: String, kind: plots::ExportKind) {
 
 /// Snapshot for `var`/`varip` persistence: the current scalar of a series
 /// (`na` when the series is `na`), anything else unchanged.
-fn scalar_snapshot(v: &Value) -> Value {
+pub(crate) fn scalar_snapshot(v: &Value) -> Value {
     match v {
         Value::Series(s) => {
             let c = s.current();
@@ -2117,12 +2200,12 @@ fn scalar_snapshot(v: &Value) -> Value {
 }
 
 /// True when a value participates in series arithmetic (drives site wrapping).
-fn value_is_series(v: &Value) -> bool {
+pub(crate) fn value_is_series(v: &Value) -> bool {
     matches!(v, Value::Series(_))
 }
 
 /// True when a value's numeric payload is `na` (Na or a NaN float).
-fn value_is_nan(v: &Value) -> bool {
+pub(crate) fn value_is_nan(v: &Value) -> bool {
     match v {
         Value::Na => true,
         Value::Float(f) => f.is_nan(),
@@ -2135,7 +2218,7 @@ fn value_is_nan(v: &Value) -> bool {
 /// `value` into the site buffer (padding with NaN bars first) and return a
 /// Series view onto it. Outside `eval_bars` (no session) returns a detached
 /// single-bar series.
-fn make_series(env: &mut Env, site: (usize, usize), value: f64) -> Value {
+pub(crate) fn make_series(env: &mut Env, site: (usize, usize), value: f64) -> Value {
     let bar = env.bar_index() as u64;
     match env.session.as_ref().map(std::rc::Rc::clone) {
         Some(sess) => {
@@ -2158,7 +2241,12 @@ fn make_series(env: &mut Env, site: (usize, usize), value: f64) -> Value {
 }
 
 /// Wrap a numeric-ish result as a series when any operand was a series.
-fn maybe_wrap_series(env: &mut Env, site: (usize, usize), any_series: bool, v: Value) -> Value {
+pub(crate) fn maybe_wrap_series(
+    env: &mut Env,
+    site: (usize, usize),
+    any_series: bool,
+    v: Value,
+) -> Value {
     if !any_series {
         return v;
     }
@@ -2322,6 +2410,17 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
                     Stmt::Assign(a) => {
                         if !matches!(a.target, Expr::Name(_)) {
                             return Err(EvalError::at(a.span, "type field must be a simple name"));
+                        }
+                        if let (Expr::Name(n), Some(v)) = (&a.target, &a.value) {
+                            if !is_simple_field_default(v) {
+                                return Err(EvalError::at(
+                                    a.span,
+                                    format!(
+                                        "field `{}` default must be a literal value or a built-in variable",
+                                        n.id
+                                    ),
+                                ));
+                            }
                         }
                     }
                     other => {
@@ -2529,3 +2628,6 @@ pub fn eval_bars_full(script: &Script, bars: &[Bar]) -> Result<EvalOutput, EvalE
         exports: sess.exports,
     })
 }
+
+pub(crate) use plots::{call as plots_call, plot_tag, request_security, tag_is_plot};
+pub(crate) use ta::call as ta_call;

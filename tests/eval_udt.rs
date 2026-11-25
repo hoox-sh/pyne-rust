@@ -88,12 +88,54 @@ fn missing_field_without_default_is_na() {
 }
 
 #[test]
-fn defaults_evaluated_per_construction() {
-    let src = "g = 10\ntype P\n    float y = g * 2\np = Point.new_PLACEHOLDER()\n";
-    let _ = src; // (placeholder never used)
-    let script = "g = 10\ntype P\n    float y = g * 2\np = P.new()\nq = P.new()\ng := 100\nr = P.new()\np.y + q.y + r.y\n";
-    // p and q see g=10 (evaluated at construction); r sees 100 → 20+20+200 = 240
-    assert_eq!(run(script), Value::Int(240));
+fn field_default_rejects_expression_referencing_global() {
+    // Pine: a field default must be a literal or a built-in variable;
+    // `g * 2` is neither, even though `g` is a global.
+    let err = run_err("g = 10\ntype P\n    float y = g * 2\np = P.new()\n");
+    assert!(
+        err.message
+            .contains("field `y` default must be a literal value or a built-in variable"),
+        "{err}"
+    );
+    assert!(err.span.is_some());
+}
+
+#[test]
+fn field_default_rejects_caller_local() {
+    let err =
+        run_err("f() =>\n    local = 5\n    type P\n        int x = local\n    P.new()\nf()\n");
+    assert!(
+        err.message
+            .contains("field `x` default must be a literal value or a built-in variable"),
+        "{err}"
+    );
+}
+
+#[test]
+fn field_default_rejects_function_call() {
+    let err = run_err("f() => 3\ntype P\n    int x = f()\np = P.new()\n");
+    assert!(
+        err.message
+            .contains("field `x` default must be a literal value or a built-in variable"),
+        "{err}"
+    );
+}
+
+#[test]
+fn field_default_accepts_literals_and_builtins() {
+    // literals, incl. negated and builtin constants — all fine
+    assert_eq!(
+        run("type P\n    float y = math.pi\n    int x = -1\n    string s = 'hi'\n    bool b = true\n    float z = na\np = P.new()\np.x + 1\n"),
+        Value::Int(0)
+    );
+    assert_eq!(
+        run("type P\n    float y = math.pi\np = P.new()\np.y\n"),
+        Value::Float(std::f64::consts::PI)
+    );
+    assert_eq!(
+        run("type P\n    int x = bar_index\np = P.new()\np.x\n"),
+        Value::Int(0)
+    );
 }
 
 #[test]

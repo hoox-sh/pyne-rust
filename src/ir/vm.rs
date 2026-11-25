@@ -1,0 +1,1167 @@
+//! Stack VM: scalar + control flow + functions (slice 5d).
+//!
+//! Frame model: the script is frame 0; each `CallDyn` pushes a frame.
+//! Locals are addressed relative to the frame's slot base; globals are
+//! absolute slot indices (`LoadGlobal`/`StoreGlobal`). Slots are Na-initialized
+//! when allocated and truncated on return, so recursion just works.
+
+use super::{Module, Op};
+use crate::ast::UnaryOp;
+use crate::eval::{binop, compare, unary_op, EvalError, Value};
+
+const GLOBAL_SEEDS: &[(&str, Value)] = super::lower::GLOBAL_SEEDS;
+const MAX_CALL_DEPTH: u32 = 256;
+
+/// Per-run execution context: the interpreter environment ta.*, plots,
+/// request.security and var/varip persistence run against, plus the bar
+/// position (barstate and the series constructors).
+pub(crate) struct Cx<'a> {
+    pub env: &'a mut crate::eval::Env,
+    pub bar_index: usize,
+    pub bar_total: usize,
+}
+
+/// Headless entry (no bar context): seeds globals and runs the script once.
+pub fn run(module: &Module) -> Result<Value, EvalError> {
+    let mut env = crate::eval::Env::new();
+    let mut cx = Cx {
+        env: &mut env,
+        bar_index: 0,
+        bar_total: 0,
+    };
+    run_impl(module, None, &mut cx)
+}
+
+/// One bar of a bar loop. `seeds` overwrites absolute global slots (OHLCV
+/// series, time, bar_index); `bar_index`/`bar_total` feed `barstate` and
+/// the ta memo. The caller owns `env` (fresh per bar, session shared).
+pub(crate) fn run_bar(
+    module: &Module,
+    seeds: &[(u16, Value)],
+    bar_index: usize,
+    bar_total: usize,
+    env: &mut crate::eval::Env,
+) -> Result<Value, EvalError> {
+    let mut cx = Cx {
+        env,
+        bar_index,
+        bar_total,
+    };
+    run_impl(module, Some(seeds), &mut cx)
+}
+
+struct Frame {
+    /// Index into `module.functions`, or `None` for the script frame.
+    func: Option<usize>,
+    /// Instruction pointer within this frame's code.
+    pc: usize,
+    /// Absolute index of this frame's first local slot.
+    base: usize,
+    /// Operand-stack height at frame entry; truncated on return.
+    stack_base: usize,
+    /// Bound-argument bitmask (bit i = param i bound).
+    bound: u64,
+    /// var/varip bindings in this frame: slot → persist key (span start).
+    persist: std::collections::HashMap<u16, usize>,
+}
+
+fn run_impl(
+    module: &Module,
+    bar_seeds: Option<&[(u16, Value)]>,
+    cx: &mut Cx<'_>,
+) -> Result<Value, EvalError> {
+    let g = module.n_globals as usize;
+    // Seed globals: seeds first (indices 0..GLOBAL_SEEDS.len()), then Na padding.
+    let mut slots: Vec<Value> = (0..g)
+        .map(|i| {
+            GLOBAL_SEEDS
+                .get(i)
+                .map(|(_, v)| v.clone())
+                .unwrap_or(Value::Na)
+        })
+        .collect();
+    // Only the built-in seed slots start out bound; user globals do not.
+    // Bound bits for the global slots only: a global is readable only after
+    // something stores into it (or it was seeded), matching the interpreter's
+    // "undefined name" error for use-before-definition.
+    let mut bound: Vec<bool> = vec![false; g];
+    for b in bound.iter_mut().take(GLOBAL_SEEDS.len().min(g)) {
+        *b = true;
+    }
+    if let Some(seeds) = bar_seeds {
+        for (idx, v) in seeds {
+            slots[*idx as usize] = v.clone();
+            bound[*idx as usize] = true;
+        }
+    }
+    let mut bool_chains: Vec<(bool, bool)> = Vec::with_capacity(4);
+    // Script frame
+    let script_base = slots.len();
+    slots.resize(script_base + module.n_slots as usize, Value::Na);
+    let mut stack: Vec<Value> = Vec::with_capacity(64);
+    let mut frames: Vec<Frame> = vec![Frame {
+        func: None,
+        pc: 0,
+        base: script_base,
+        stack_base: 0,
+        bound: 0,
+        persist: std::collections::HashMap::new(),
+    }];
+
+    macro_rules! underflow {
+        ($ins:expr) => {
+            return Err(EvalError {
+                message: format!("stack underflow — verifier bug"),
+                span: Some(module.spans[$ins.span as usize]),
+            })
+        };
+    }
+    macro_rules! pop {
+        ($ins:expr) => {
+            match stack.pop() {
+                Some(v) => v,
+                None => underflow!($ins),
+            }
+        };
+    }
+
+    let mut cur = 0usize; // index into frames
+    loop {
+        // Resolve current frame code.
+        let code: &[crate::ir::Instr] = match frames[cur].func {
+            None => &module.code,
+            Some(fi) => &module.functions[fi].code,
+        };
+        let pc = frames[cur].pc;
+        if pc >= code.len() {
+            // Implicit halt: fall off the end.
+            return_from(&mut frames, &mut stack, &mut slots, module)?;
+            if frames.is_empty() {
+                return Ok(stack.pop().unwrap_or(Value::Na));
+            }
+            cur = frames.len() - 1;
+            continue;
+        }
+        let ins = &code[pc];
+        let span = module.spans[ins.span as usize];
+        match ins.op {
+            Op::Const(i) => stack.push(module.consts[i as usize].clone()),
+            Op::Load(s) => stack.push(slots[frame_base(frames[cur].base) + s as usize].clone()),
+            Op::Store(s) => {
+                let v = pop!(ins);
+                if let Some(&key) = frames[cur].persist.get(&s) {
+                    persist_write(cx, key, &v);
+                }
+                slots[frame_base(frames[cur].base) + s as usize] = v;
+            }
+            Op::LoadGlobal(s) => {
+                if !bound[s as usize] {
+                    let name = module
+                        .globals
+                        .iter()
+                        .find(|(_, slot)| *slot == s)
+                        .map(|(n, _)| n.as_str())
+                        .unwrap_or("?");
+                    return Err(EvalError {
+                        message: format!("undefined name `{name}`"),
+                        span: Some(span),
+                    });
+                }
+                stack.push(slots[s as usize].clone());
+            }
+            Op::StoreGlobal(s) => {
+                let v = pop!(ins);
+                if let Some(&key) = frames[0].persist.get(&s) {
+                    persist_write(cx, key, &v);
+                }
+                slots[s as usize] = v;
+                bound[s as usize] = true;
+            }
+            Op::LoadNamed(i) | Op::LoadFnName(i) => {
+                let name = &module.strings[i as usize];
+                match module.fn_lookup(name).filter(|slot| bound[*slot as usize]) {
+                    Some(slot) => stack.push(slots[slot as usize].clone()),
+                    None => {
+                        let msg = if matches!(ins.op, Op::LoadFnName(_)) {
+                            format!("unknown function `{name}`")
+                        } else {
+                            format!("undefined name `{name}`")
+                        };
+                        return Err(EvalError {
+                            message: msg,
+                            span: Some(span),
+                        });
+                    }
+                }
+            }
+            Op::TestBound(p) => {
+                let bound = (frames[cur].bound >> p) & 1 == 1;
+                stack.push(Value::Bool(bound));
+            }
+            Op::FunctionValue(i) => {
+                stack.push(Value::Function(std::rc::Rc::clone(
+                    &module.functions[i as usize].proto,
+                )));
+            }
+            Op::TypeValue(t) => {
+                stack.push(Value::Type(std::rc::Rc::clone(
+                    &module.types[t as usize].td,
+                )));
+            }
+            Op::MakeObject(t) => {
+                let ty = &module.types[t as usize];
+                let n = ty.fields.len();
+                let mut fields: Vec<(String, Value)> = Vec::with_capacity(n);
+                for name in ty.fields.iter().rev() {
+                    fields.push((name.clone(), stack.pop().unwrap_or(Value::Na)));
+                }
+                fields.reverse();
+                stack.push(Value::Object(std::rc::Rc::new(std::cell::RefCell::new(
+                    crate::eval::UdtInstance {
+                        type_name: ty.name.clone(),
+                        fields,
+                    },
+                ))));
+            }
+            Op::SetField(attr_idx) => {
+                let attr = module.strings[attr_idx as usize].as_str();
+                // Stack is [value, receiver] with the receiver on top
+                // (RHS evaluates before the receiver, mirroring the interpreter).
+                let recv = pop!(ins);
+                let v = pop!(ins);
+                match recv {
+                    Value::Object(obj) => {
+                        let ok = obj.borrow_mut().set_field(attr, v.clone());
+                        if !ok {
+                            let t = obj.borrow().type_name.clone();
+                            return Err(EvalError {
+                                message: format!("no field `{attr}` on type `{t}`"),
+                                span: Some(span),
+                            });
+                        }
+                        stack.push(v);
+                    }
+                    other => {
+                        return Err(EvalError {
+                            message: format!(
+                                "cannot assign member on {} (only UDT instances support field assignment)",
+                                crate::eval::type_name(&other)
+                            ),
+                            span: Some(span),
+                        })
+                    }
+                }
+            }
+            Op::CallDyn(_, _) => {
+                // Caller resumes at the next instruction after the call.
+                frames[cur].pc = pc + 1;
+                let argc = ins.b as usize;
+                let site = &module.call_sites[ins.a as usize];
+                let mut args: Vec<Value> = Vec::with_capacity(argc);
+                for _ in 0..argc {
+                    args.push(pop!(ins));
+                }
+                args.reverse();
+                let callee = pop!(ins);
+                if frames.len() >= MAX_CALL_DEPTH as usize {
+                    return Err(EvalError {
+                        message: format!(
+                            "maximum call depth of {MAX_CALL_DEPTH} exceeded (recursion limit)"
+                        ),
+                        span: Some(span),
+                    });
+                }
+                // Builtins execute inline (no frame). `input.*` tolerates
+                // (and drops) named args; everything else rejects them,
+                // mirroring the interpreter. `ta.*` / `request.*` are not in
+                // this IR — they need series state (slice 5g).
+                // Split written-order args into positional / named once.
+                let mut positional: Vec<Value> = Vec::with_capacity(argc);
+                let mut named: Vec<(String, Value)> = Vec::new();
+                for (binding, value) in site.iter().zip(args.iter()) {
+                    match binding {
+                        super::ArgBinding::Positional => positional.push(value.clone()),
+                        super::ArgBinding::Named(idx) => {
+                            named.push((module.strings[*idx as usize].clone(), value.clone()))
+                        }
+                    }
+                }
+                let has_named = !named.is_empty();
+                let any_series = positional.iter().any(crate::eval::value_is_series);
+                match &callee {
+                    Value::Builtin(tag) => {
+                        // Plot-family and request.security take named args;
+                        // everything outside input.* rejects them.
+                        if crate::eval::tag_is_plot(tag) {
+                            let v = crate::eval::plots_call(tag, positional, named, span, cx.env)?;
+                            stack.push(v);
+                            continue;
+                        }
+                        if *tag == "request.security" {
+                            let v = crate::eval::request_security(positional, named, span, cx.env)?;
+                            stack.push(v);
+                            continue;
+                        }
+                        if !tag.starts_with("input.") && has_named {
+                            return Err(EvalError {
+                                message: format!("builtin `{tag}` does not accept named arguments"),
+                                span: Some(span),
+                            });
+                        }
+                        if let Some(rest) = tag.strip_prefix("ta.") {
+                            let v = crate::eval::ta_call(rest, positional, span, cx.env)?;
+                            stack.push(crate::eval::maybe_wrap_series(
+                                cx.env,
+                                (span.start, span.end),
+                                any_series,
+                                v,
+                            ));
+                            continue;
+                        }
+                        if *tag == "input.source" {
+                            let v = positional
+                                .into_iter()
+                                .next()
+                                .or_else(|| cx.env.get("close").cloned())
+                                .unwrap_or(Value::Na);
+                            stack.push(v);
+                            continue;
+                        }
+                        match crate::eval::call_builtin(tag, positional, span) {
+                            Ok(v) => {
+                                stack.push(crate::eval::maybe_wrap_series(
+                                    cx.env,
+                                    (span.start, span.end),
+                                    any_series,
+                                    v,
+                                ));
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    Value::BoundBuiltin(recv, tag) => {
+                        if has_named {
+                            return Err(EvalError {
+                                message: format!("builtin `{tag}` does not accept named arguments"),
+                                span: Some(span),
+                            });
+                        }
+                        let mut pos = Vec::with_capacity(positional.len() + 1);
+                        pos.push((**recv).clone());
+                        pos.extend(positional);
+                        match crate::eval::call_builtin(tag, pos, span) {
+                            Ok(v) => {
+                                stack.push(v);
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    Value::Namespace(ns) => {
+                        return Err(EvalError {
+                            message: format!("`{ns}` is a namespace, not a function"),
+                            span: Some(span),
+                        })
+                    }
+                    _ => {}
+                }
+                // Unified dispatch: plain functions, bound methods (receiver is
+                // prepended as slot 0) and UDT constructors (synthetic function
+                // tagged `is_ctor`, parameterized by field count).
+                let (fi_idx, func, receiver, receiver_slots): (
+                    usize,
+                    &crate::ir::Function,
+                    Option<Value>,
+                    usize,
+                ) = match &callee {
+                    Value::Function(f) => match module.fn_index(f) {
+                        Some(fi) => (fi, &module.functions[fi], None, 0),
+                        None => {
+                            return Err(EvalError {
+                                message: format!("unknown function `{}`", f.name),
+                                span: Some(span),
+                            })
+                        }
+                    },
+                    Value::BoundMethod(recv, def) => match module.fn_index(def) {
+                        Some(fi) => (
+                            fi,
+                            &module.functions[fi],
+                            Some(Value::Object(std::rc::Rc::clone(recv))),
+                            1,
+                        ),
+                        None => {
+                            return Err(EvalError {
+                                message: format!("unknown method `{}`", def.name),
+                                span: Some(span),
+                            })
+                        }
+                    },
+                    Value::Type(td) => {
+                        match module
+                            .types
+                            .iter()
+                            .position(|t| std::rc::Rc::ptr_eq(&t.td, td))
+                        {
+                            Some(ti) => {
+                                let ci = module.types[ti].ctor as usize;
+                                (ci, &module.functions[ci], None, 0)
+                            }
+                            None => {
+                                return Err(EvalError {
+                                    message: format!("unknown type `{}`", td.name),
+                                    span: Some(span),
+                                })
+                            }
+                        }
+                    }
+                    other => {
+                        return Err(EvalError {
+                            message: format!(
+                                "`{}` is not callable ({})",
+                                crate::eval::type_name(other),
+                                other
+                            ),
+                            span: Some(span),
+                        })
+                    }
+                };
+                // Frame for the callee
+                let base = slots.len();
+                slots.resize(base + func.n_slots as usize, Value::Na);
+                // Bind arguments (written order). Receiver (if any) occupies
+                // slot 0 first, then positional, then named — the interpreter's
+                // order, and the basis for its duplicate detection.
+                let n_params = func.params.len();
+                let n_positional = site
+                    .iter()
+                    .filter(|b| matches!(b, super::ArgBinding::Positional))
+                    .count();
+                if n_positional + receiver_slots > n_params {
+                    let msg = if func.is_ctor {
+                        format!(
+                            "`{}` takes at most {} field argument(s), got {}",
+                            func.name, n_params, n_positional
+                        )
+                    } else {
+                        format!(
+                            "`{}` takes at most {} argument(s), got {}",
+                            func.name,
+                            n_params - receiver_slots,
+                            n_positional
+                        )
+                    };
+                    return Err(EvalError {
+                        message: msg,
+                        span: Some(span),
+                    });
+                }
+                let mut pbound = vec![false; n_params];
+                if receiver_slots == 1 {
+                    slots[base] = receiver.expect("receiver");
+                    pbound[0] = true;
+                }
+                let mut positional_idx = receiver_slots;
+                for (i, binding) in site.iter().enumerate() {
+                    match binding {
+                        super::ArgBinding::Positional => {
+                            slots[base + positional_idx] = args[i].clone();
+                            pbound[positional_idx] = true;
+                            positional_idx += 1;
+                        }
+                        super::ArgBinding::Named(nidx) => {
+                            let name = module.strings[*nidx as usize].as_str();
+                            match func.params.iter().position(|p| p.name == name) {
+                                Some(pi) => {
+                                    if pbound[pi] {
+                                        let msg = if func.is_ctor {
+                                            format!(
+                                                "duplicate argument `{name}` for type `{}`",
+                                                func.name
+                                            )
+                                        } else {
+                                            format!(
+                                                "duplicate argument `{name}` in call to `{}`",
+                                                func.name
+                                            )
+                                        };
+                                        return Err(EvalError {
+                                            message: msg,
+                                            span: Some(span),
+                                        });
+                                    }
+                                    slots[base + pi] = args[i].clone();
+                                    pbound[pi] = true;
+                                }
+                                None => {
+                                    let msg = if func.is_ctor {
+                                        format!(
+                                            "unknown argument `{name}` for type `{}`",
+                                            func.name
+                                        )
+                                    } else {
+                                        format!(
+                                            "unknown argument `{name}` for function `{}`",
+                                            func.name
+                                        )
+                                    };
+                                    return Err(EvalError {
+                                        message: msg,
+                                        span: Some(span),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut bmask = 0u64;
+                for (i, b) in pbound.iter().enumerate() {
+                    if *b {
+                        bmask |= 1 << i;
+                    }
+                }
+                // Missing required arguments are an error only after all
+                // argument binding ran (interpreter order), before the body.
+                // Constructors never error: absent fields default to `na`.
+                if !func.is_ctor {
+                    for (i, p) in func.params.iter().enumerate() {
+                        if !pbound[i] && !p.has_default {
+                            return Err(EvalError {
+                                message: format!(
+                                    "missing argument `{}` for function `{}`",
+                                    p.name, func.name
+                                ),
+                                span: Some(span),
+                            });
+                        }
+                    }
+                }
+                // The callee runs at pc 0; the caller resumes just after the call.
+                frames.push(Frame {
+                    func: Some(fi_idx),
+                    pc: 0,
+                    base,
+                    stack_base: stack.len(),
+                    bound: bmask,
+                    persist: std::collections::HashMap::new(),
+                });
+                cur = frames.len() - 1;
+                continue;
+            }
+            Op::Jump => {
+                frames[cur].pc = ins.a as usize;
+                continue;
+            }
+            Op::JumpIfFalse => {
+                let c = pop!(ins);
+                if !c.truthy() {
+                    frames[cur].pc = ins.a as usize;
+                    continue;
+                }
+            }
+            Op::JumpIfTrue => {
+                let c = pop!(ins);
+                if c.truthy() {
+                    frames[cur].pc = ins.a as usize;
+                    continue;
+                }
+            }
+            Op::PersistCheck(a) => {
+                let key = module.spans[a as usize].start;
+                let hit = cx
+                    .env
+                    .session_rc()
+                    .map(|s| s.borrow().persist_get(key).is_some())
+                    .unwrap_or(false);
+                stack.push(Value::Bool(hit));
+            }
+            Op::PersistTake(a) => {
+                let key = module.spans[a as usize].start;
+                let v = cx
+                    .env
+                    .session_rc()
+                    .and_then(|s| s.borrow().persist_get(key))
+                    .unwrap_or(Value::Na);
+                stack.push(v);
+            }
+            Op::PersistDefine => {
+                let key = module.spans[ins.a as usize].start;
+                let local = ins.b & 0x8000_0000 != 0;
+                let idx = (ins.b & 0x7fff_ffff) as u16;
+                let v = if local {
+                    slots[frame_base(frames[cur].base) + idx as usize].clone()
+                } else {
+                    slots[idx as usize].clone()
+                };
+                let snap = crate::eval::scalar_snapshot(&v);
+                if let Some(sess) = cx.env.session_rc() {
+                    sess.borrow_mut().persist_set(key, snap.clone());
+                }
+                // Bind the scalar snapshot, not the series: Pine var semantics
+                // (a `var` never holds a live series).
+                if local {
+                    slots[frame_base(frames[cur].base) + idx as usize] = snap;
+                    frames[cur].persist.insert(idx, key);
+                } else {
+                    slots[idx as usize] = snap;
+                    bound[idx as usize] = true;
+                    frames[0].persist.insert(idx, key);
+                }
+            }
+            Op::BoolChainStart => {
+                bool_chains.push((false, false));
+            }
+            Op::BoolAndJump => {
+                let v = pop!(ins);
+                let is_series = matches!(&v, Value::Series(_));
+                let is_nan = crate::eval::value_is_nan(&v);
+                if let Some(top) = bool_chains.last_mut() {
+                    top.0 |= is_series;
+                    top.1 |= is_nan;
+                }
+                let decisive = if is_series {
+                    !is_nan && !v.truthy()
+                } else {
+                    !v.truthy()
+                };
+                if decisive {
+                    frames[cur].pc = ins.a as usize;
+                    continue;
+                }
+            }
+            Op::BoolOrJump => {
+                let v = pop!(ins);
+                let is_series = matches!(&v, Value::Series(_));
+                let is_nan = crate::eval::value_is_nan(&v);
+                if let Some(top) = bool_chains.last_mut() {
+                    top.0 |= is_series;
+                    top.1 |= is_nan;
+                }
+                if v.truthy() {
+                    frames[cur].pc = ins.a as usize;
+                    continue;
+                }
+            }
+            Op::BoolFold(spec) => {
+                let is_or = spec & 1 != 0;
+                let decided = (spec >> 1) & 0b11; // 0 undecided, 1 decided-true, 2 decided-false
+                let (saw_series, saw_na) = bool_chains.pop().unwrap_or((false, false));
+                let tri: i8 = match decided {
+                    1 => 1,
+                    2 => -1,
+                    _ => {
+                        if saw_na {
+                            0
+                        } else if is_or {
+                            -1
+                        } else {
+                            1
+                        }
+                    }
+                };
+                if saw_series {
+                    let f = match tri {
+                        1 => 1.0,
+                        -1 => 0.0,
+                        _ => f64::NAN,
+                    };
+                    stack.push(crate::eval::make_series(cx.env, (span.start, span.end), f));
+                } else {
+                    stack.push(Value::Bool(tri == 1));
+                }
+            }
+            Op::RecordExport(kind, name_idx) => {
+                if let Some(sess) = cx.env.session_rc() {
+                    let name = module.strings[name_idx as usize].clone();
+                    let kind = match kind {
+                        0 => crate::eval::ExportKind::Function,
+                        1 => crate::eval::ExportKind::Type,
+                        _ => crate::eval::ExportKind::Variable,
+                    };
+                    let mut s = sess.borrow_mut();
+                    if !s.exports.iter().any(|e| e.name == name && e.kind == kind) {
+                        s.exports.push(crate::eval::ExportRecord { name, kind });
+                    }
+                }
+            }
+            Op::Halt => {
+                return_from(&mut frames, &mut stack, &mut slots, module)?;
+                if frames.is_empty() {
+                    return Ok(stack.pop().unwrap_or(Value::Na));
+                }
+                cur = frames.len() - 1;
+                continue;
+            }
+            Op::Pop => {
+                let _ = pop!(ins);
+            }
+            Op::Add
+            | Op::Sub
+            | Op::Mul
+            | Op::Div
+            | Op::Mod
+            | Op::BitAnd
+            | Op::BitOr
+            | Op::BitXor
+            | Op::Shl
+            | Op::Shr => {
+                let r = pop!(ins);
+                let l = pop!(ins);
+                let was_series =
+                    crate::eval::value_is_series(&l) || crate::eval::value_is_series(&r);
+                let op = ins.op.binop_tag().expect("arith");
+                let v = binop(op, &l, &r).map_err(|mut e| {
+                    if e.span.is_none() {
+                        e.span = Some(span);
+                    }
+                    e
+                })?;
+                stack.push(crate::eval::maybe_wrap_series(
+                    cx.env,
+                    (span.start, span.end),
+                    was_series,
+                    v,
+                ));
+            }
+            Op::Neg => {
+                let v = pop!(ins);
+                let ws = crate::eval::value_is_series(&v);
+                let out = unary_op(&UnaryOp::USub, v, span)?;
+                stack.push(crate::eval::maybe_wrap_series(
+                    cx.env,
+                    (span.start, span.end),
+                    ws,
+                    out,
+                ));
+            }
+            Op::Pos => {
+                let v = pop!(ins);
+                let ws = crate::eval::value_is_series(&v);
+                let out = unary_op(&UnaryOp::UAdd, v, span)?;
+                stack.push(crate::eval::maybe_wrap_series(
+                    cx.env,
+                    (span.start, span.end),
+                    ws,
+                    out,
+                ));
+            }
+            Op::Not => {
+                let v = pop!(ins);
+                let ws = crate::eval::value_is_series(&v);
+                let out = unary_op(&UnaryOp::Not, v, span)?;
+                stack.push(crate::eval::maybe_wrap_series(
+                    cx.env,
+                    (span.start, span.end),
+                    ws,
+                    out,
+                ));
+            }
+            Op::Invert => {
+                let v = pop!(ins);
+                let ws = crate::eval::value_is_series(&v);
+                let out = unary_op(&UnaryOp::Invert, v, span)?;
+                stack.push(crate::eval::maybe_wrap_series(
+                    cx.env,
+                    (span.start, span.end),
+                    ws,
+                    out,
+                ));
+            }
+            Op::Cmp(_) => {
+                let r = pop!(ins);
+                let l = pop!(ins);
+                let saw_series =
+                    crate::eval::value_is_series(&l) || crate::eval::value_is_series(&r);
+                let saw_nan = crate::eval::value_is_nan(&l) || crate::eval::value_is_nan(&r);
+                let op = ins.op.cmp_tag().expect("cmp tag");
+                let result = compare(&op, &l, &r);
+                if saw_series {
+                    let f = if saw_nan {
+                        f64::NAN
+                    } else if result {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    stack.push(crate::eval::make_series(cx.env, (span.start, span.end), f));
+                } else {
+                    stack.push(Value::Bool(result));
+                }
+            }
+            Op::AndBool => {
+                let r = pop!(ins);
+                let l = pop!(ins);
+                stack.push(Value::Bool(l.truthy() && r.truthy()));
+            }
+            Op::OrBool => {
+                let r = pop!(ins);
+                let l = pop!(ins);
+                stack.push(Value::Bool(l.truthy() || r.truthy()));
+            }
+            Op::IsNa => {
+                let v = pop!(ins);
+                stack.push(Value::Bool(v.is_na()));
+            }
+            Op::MakeNumber => {
+                let v = pop!(ins);
+                let out = match v {
+                    Value::Float(f) => {
+                        if f.fract() == 0.0 && f.abs() < 9.223372036854776e18 {
+                            Value::Int(f as i64)
+                        } else {
+                            Value::Float(f)
+                        }
+                    }
+                    Value::Int(_) | Value::Bool(_) => v,
+                    _ => Value::Na,
+                };
+                stack.push(out);
+            }
+            Op::Match => {
+                let sbj = pop!(ins);
+                let pat = pop!(ins);
+                let m = match (sbj.is_na(), pat.is_na()) {
+                    (true, true) => true,
+                    (true, false) | (false, true) => false,
+                    (false, false) => sbj == pat,
+                };
+                stack.push(Value::Bool(m));
+            }
+            Op::Dup => {
+                let v = stack.last().cloned();
+                match v {
+                    Some(v) => stack.push(v),
+                    None => {
+                        return Err(EvalError {
+                            message: format!("stack underflow at pc {pc} — verifier bug"),
+                            span: Some(span),
+                        })
+                    }
+                }
+            }
+            Op::MakeArray(n) => {
+                let n = n as usize;
+                let mut items = Vec::with_capacity(n);
+                for _ in 0..n {
+                    items.push(pop!(ins));
+                }
+                items.reverse();
+                stack.push(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+                    items,
+                ))));
+            }
+            Op::ArrayLen(_) => {
+                let v = pop!(ins);
+                stack.push(match v {
+                    Value::Array(a) => Value::Int(a.borrow().len() as i64),
+                    _ => Value::Na,
+                });
+            }
+            Op::ArrayIdx => {
+                let idx_v = pop!(ins);
+                let base = pop!(ins);
+                match base {
+                    Value::Series(sr) => {
+                        // interpreter: `sr[n]` is a fresh series at the sub site
+                        let out = match crate::eval::index_value(&idx_v, "subscript", span)? {
+                            Some(i) if i >= 0 => {
+                                let v = sr.at(i as usize);
+                                crate::eval::make_series(cx.env, (span.start, span.end), v)
+                            }
+                            Some(_) => {
+                                crate::eval::make_series(cx.env, (span.start, span.end), f64::NAN)
+                            }
+                            None => Value::Na,
+                        };
+                        stack.push(out);
+                    }
+                    Value::Array(a) => {
+                        let idx = crate::eval::index_value(&idx_v, "subscript", span)?;
+                        let out = match idx {
+                            Some(i) => {
+                                let elems = a.borrow();
+                                match crate::eval::wrap_index(i, elems.len()) {
+                                    Some(i) => elems[i].clone(),
+                                    None => Value::Na,
+                                }
+                            }
+                            None => Value::Na,
+                        };
+                        stack.push(out);
+                    }
+                    other => {
+                        return Err(EvalError {
+                            message: format!(
+                                "subscripting {} is out of scope (slice 4g)",
+                                crate::eval::type_name(&other)
+                            ),
+                            span: Some(span),
+                        })
+                    }
+                }
+            }
+            Op::ArraySet => {
+                let idx_v = pop!(ins);
+                let arr = pop!(ins);
+                let v = pop!(ins);
+                let a = match arr {
+                    Value::Array(a) => a,
+                    other => {
+                        return Err(EvalError {
+                            message: format!(
+                                "subscript assignment on {} is out of scope",
+                                crate::eval::type_name(&other)
+                            ),
+                            span: Some(span),
+                        })
+                    }
+                };
+                let idx = crate::eval::index_value(&idx_v, "subscript", span)?;
+                if let Some(i) = idx {
+                    let mut elems = a.borrow_mut();
+                    let len = elems.len() as i64;
+                    let j = if i < 0 { i + len } else { i };
+                    if j >= 0 {
+                        if j >= 100_000 {
+                            return Err(EvalError {
+                                message: "subscript index out of range (max 100000)".into(),
+                                span: Some(span),
+                            });
+                        }
+                        let j = j as usize;
+                        if j >= elems.len() {
+                            elems.resize(j + 1, Value::Na);
+                        }
+                        elems[j] = v.clone();
+                    }
+                    // j < 0 (too negative): no-op, like the interpreter (PYNE)
+                }
+                // Statement value is the assigned value (PYNE).
+                stack.push(v);
+            }
+            Op::ForInSnapshot => {
+                let v = pop!(ins);
+                match v {
+                    Value::Array(a) => {
+                        let snap = a.borrow().clone();
+                        stack.push(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+                            snap,
+                        ))));
+                    }
+                    Value::Na => stack.push(Value::Na),
+                    other => {
+                        return Err(EvalError {
+                            message: format!(
+                                "for-in over {} is not supported (expected an array)",
+                                crate::eval::type_name(&other)
+                            ),
+                            span: Some(span),
+                        })
+                    }
+                }
+            }
+            Op::GetAttr(attr_idx) => {
+                let attr = module.strings[attr_idx as usize].as_str();
+                let recv = pop!(ins);
+                match &recv {
+                    Value::Namespace(ns) => {
+                        if *ns == "barstate" {
+                            match attr {
+                                "isfirst" => {
+                                    stack.push(Value::Bool(cx.bar_index == 0));
+                                }
+                                "islast" => {
+                                    stack.push(Value::Bool(cx.bar_index + 1 >= cx.bar_total.max(1) || cx.bar_total == 0));
+                                }
+                                _ => {
+                                    return Err(EvalError {
+                                        message: format!(
+                                            "unknown member `barstate.{attr}` (only `isfirst` and `islast` are supported)"
+                                        ),
+                                        span: Some(span),
+                                    })
+                                }
+                            }
+                        } else {
+                            match crate::eval::namespace_member(ns, attr, span) {
+                                Ok(v) => stack.push(v),
+                                Err(e) => return Err(e),
+                            }
+                        }
+                    }
+                    Value::Array(_) => {
+                        if attr == "copy" {
+                            stack.push(Value::BoundBuiltin(Box::new(recv.clone()), "array.copy"));
+                        } else {
+                            return Err(EvalError {
+                                message: format!(
+                                    "no method or property `{attr}` on array (try array.* functions)"
+                                ),
+                                span: Some(span),
+                            });
+                        }
+                    }
+                    Value::Object(obj) => {
+                        let tname = obj.borrow().type_name.clone();
+                        // Methods win over fields (PYNE order).
+                        if let Some(m) = find_method(module, &tname, attr) {
+                            stack.push(Value::BoundMethod(std::rc::Rc::clone(obj), m));
+                        } else if let Some(v) = obj.borrow().field(attr) {
+                            stack.push(v.clone());
+                        } else if attr == "copy" {
+                            stack.push(Value::BoundBuiltin(Box::new(recv.clone()), "udt.copy"));
+                        } else {
+                            return Err(EvalError {
+                                message: format!("no field or method `{attr}` on type `{tname}`"),
+                                span: Some(span),
+                            });
+                        }
+                    }
+                    Value::Type(td) => {
+                        if attr == "new" {
+                            stack.push(Value::Type(std::rc::Rc::clone(td)));
+                        } else {
+                            return Err(EvalError {
+                                message: format!(
+                                    "unknown member `{attr}` on type `{}` (only `.new` is supported)",
+                                    td.name
+                                ),
+                                span: Some(span),
+                            });
+                        }
+                    }
+                    Value::Builtin("ta.stdev") if attr == "p" => {
+                        stack.push(Value::Builtin("ta.stdev.p"))
+                    }
+                    other => {
+                        return Err(EvalError {
+                            message: format!(
+                                "member access on {} is out of scope",
+                                crate::eval::type_name(other)
+                            ),
+                            span: Some(span),
+                        })
+                    }
+                }
+            }
+            Op::LoadBuiltin(tag_idx) => {
+                let tag = module.strings[tag_idx as usize].as_str();
+                let v = match tag {
+                    "na" => Some(Value::Builtin("na")),
+                    "nz" => Some(Value::Builtin("nz")),
+                    "plot.plot" => Some(Value::Builtin("plot.plot")),
+                    "plot.plotshape" => Some(Value::Builtin("plot.plotshape")),
+                    "plot.plotchar" => Some(Value::Builtin("plot.plotchar")),
+                    "plot.plotcandle" => Some(Value::Builtin("plot.plotcandle")),
+                    "plot.plotbar" => Some(Value::Builtin("plot.plotbar")),
+                    "plot.hline" => Some(Value::Builtin("plot.hline")),
+                    "plot.fill" => Some(Value::Builtin("plot.fill")),
+                    "plot.bgcolor" => Some(Value::Builtin("plot.bgcolor")),
+                    "plot.barcolor" => Some(Value::Builtin("plot.barcolor")),
+                    "library" => Some(Value::Builtin("library")),
+                    _ => None,
+                };
+                match v {
+                    Some(v) => stack.push(v),
+                    None => {
+                        return Err(EvalError {
+                            message: format!("internal error: unknown builtin tag `{tag}`"),
+                            span: Some(span),
+                        })
+                    }
+                }
+            }
+            Op::DestructureCheck(expected) => {
+                let v = pop!(ins);
+                match v {
+                    Value::Array(a) => {
+                        let got = a.borrow().len();
+                        if got != expected as usize {
+                            return Err(EvalError {
+                                message: format!(
+                                    "tuple pattern has {expected} element(s) but the value has {got}"
+                                ),
+                                span: Some(span),
+                            });
+                        }
+                        stack.push(Value::Array(a));
+                    }
+                    other => {
+                        return Err(EvalError {
+                            message: format!(
+                                "cannot destructure {} into a tuple pattern",
+                                crate::eval::type_name(&other)
+                            ),
+                            span: Some(span),
+                        })
+                    }
+                }
+            }
+            Op::Trap => {
+                return Err(EvalError {
+                    message: module.strings[ins.a as usize].clone(),
+                    span: Some(span),
+                });
+            }
+        }
+        frames[cur].pc += 1;
+    }
+}
+
+fn frame_base(b: usize) -> usize {
+    b
+}
+
+fn persist_write(cx: &mut Cx<'_>, key: usize, v: &Value) {
+    if let Some(sess) = cx.env.session_rc() {
+        let snap = crate::eval::scalar_snapshot(v);
+        sess.borrow_mut().persist_set(key, snap);
+    }
+}
+
+fn return_from(
+    frames: &mut Vec<Frame>,
+    stack: &mut Vec<Value>,
+    slots: &mut Vec<Value>,
+    _module: &Module,
+) -> Result<(), EvalError> {
+    let frame = match frames.pop() {
+        Some(f) => f,
+        None => return Ok(()),
+    };
+    let value = if stack.len() > frame.stack_base {
+        stack.pop().unwrap()
+    } else {
+        Value::Na
+    };
+    stack.truncate(frame.stack_base);
+    slots.truncate(frame.base);
+    stack.push(value);
+    Ok(())
+}
+
+/// Resolve a method on `type_name`: typed `self` parameters win over untyped;
+/// last registration wins within a tier (same rule as the interpreter).
+fn find_method(
+    module: &Module,
+    type_name: &str,
+    name: &str,
+) -> Option<std::rc::Rc<crate::ast::FunctionDef>> {
+    let mut best: Option<(u8, std::rc::Rc<crate::ast::FunctionDef>)> = None;
+    for m in &module.methods {
+        if m.name != name {
+            continue;
+        }
+        let tier = match m.args.first().and_then(|p| p.r#type.as_ref()) {
+            Some(crate::ast::Expr::Name(n)) if n.id == type_name => 2,
+            Some(_) => continue, // typed for a different type
+            None => 1,
+        };
+        match &best {
+            Some((t, _)) if *t > tier => {}
+            _ => best = Some((tier, m.clone())),
+        }
+    }
+    best.map(|(_, m)| m)
+}
