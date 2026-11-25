@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Generate / check the builtin golden table (slice 4d).
+
+Cases are evaluated with pynescript.ast.helper.literal_eval. Every case the
+PYNE evaluator cannot handle (e.g. variadic math.sum, math.avg()) is recorded
+as `unsupported_by_pyne` and pinned by unit tests instead.
+
+Usage:
+    python3 scripts/builtin_golden.py --write
+    python3 scripts/builtin_golden.py --check
+"""
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TSV = ROOT / "tests" / "golden" / "eval" / "builtins.tsv"
+
+CASES = [
+    # ---- math: abs
+    ("abs_int", "math.abs(-5)"),
+    ("abs_int_pos", "math.abs(5)"),
+    ("abs_float", "math.abs(-3.5)"),
+    ("abs_na", "math.abs(na)"),
+    ("abs_bool", "math.abs(true)"),
+    ("abs_numeric_str", "math.abs('123')"),
+    # ---- math: min/max
+    ("max_basic", "math.max(1, 2)"),
+    ("max_three", "math.max(1, 2, 3)"),
+    ("max_single", "math.max(5)"),
+    ("max_na", "math.max(1, na)"),
+    ("max_empty", "math.max()"),
+    ("max_mixed_float", "math.max(1, 2.5)"),
+    ("min_basic", "math.min(3, 1, 2)"),
+    ("min_na", "math.min(3, na)"),
+    ("min_empty", "math.min()"),
+    # ---- math: avg/sum
+    ("avg_three", "math.avg(1, 2, 3)"),
+    ("avg_four", "math.avg(1, 2, 3, 4)"),
+    ("avg_single", "math.avg(2.5)"),
+    ("avg_na", "math.avg(1, na, 3)"),
+    ("avg_all_na", "math.avg(na, na)"),
+    ("avg_empty", "math.avg()"),
+    ("sum_variadic", "math.sum(1, 2, 3)"),
+    ("sum_variadic_mixed", "math.sum(1, 2.5, 3)"),
+    # ---- math: round/floor/ceil
+    ("round_1_4", "math.round(1.4)"),
+    ("round_1_5", "math.round(1.5)"),
+    ("round_2_5", "math.round(2.5)"),
+    ("round_3_5", "math.round(3.5)"),
+    ("round_neg_half", "math.round(-1.5)"),
+    ("round_10_5", "math.round(10.5)"),
+    ("round_int_stays_int", "math.round(7)"),
+    ("round_precision", "math.round(2.675, 2)"),
+    ("round_precision_1", "math.round(1.5, 1)"),
+    ("round_10050", "math.round(1.005, 2)"),
+    ("floor_pos", "math.floor(1.9)"),
+    ("floor_neg", "math.floor(-1.5)"),
+    ("ceil_pos", "math.ceil(1.1)"),
+    ("ceil_neg", "math.ceil(-1.5)"),
+    ("sign_neg", "math.sign(-3)"),
+    ("sign_zero", "math.sign(0)"),
+    ("sign_zero_float", "math.sign(0.0)"),
+    ("sign_pos", "math.sign(3.5)"),
+    # ---- math: sqrt/pow/log/exp
+    ("sqrt_perfect", "math.sqrt(4)"),
+    ("sqrt_zero", "math.sqrt(0)"),
+    ("sqrt_negative", "math.sqrt(-1)"),
+    ("sqrt_na", "math.sqrt(na)"),
+    ("pow_2_10", "math.pow(2, 10)"),
+    ("pow_sqrt", "math.pow(4, 0.5)"),
+    ("pow_neg_int", "math.pow(2, -1)"),
+    ("pow_neg_base_even", "math.pow(-2, 2)"),
+    ("pow_zero_zero", "math.pow(0, 0)"),
+    ("pow_neg_half", "math.pow(-1, 0.5)"),
+    ("log_one", "math.log(1)"),
+    ("log_zero", "math.log(0)"),
+    ("log_negative", "math.log(-1)"),
+    ("log_with_base", "math.log(2, 8)"),
+    ("log_base_one", "math.log(2, 1)"),
+    ("log10_of_1000", "math.log10(1000)"),
+    ("log10_zero", "math.log10(0)"),
+    ("exp_zero", "math.exp(0)"),
+    ("exp_one", "math.exp(1)"),
+    ("exp_large", "math.exp(1000)"),
+    ("todegrees", "math.todegrees(3.14159)"),
+    ("toradians", "math.toradians(180)"),
+    # ---- math constants
+    ("const_pi", "math.pi"),
+    ("const_e", "math.e"),
+    ("const_phi", "math.phi"),
+    ("const_rphi", "math.rphi"),
+    # ---- str.tostring
+    ("tostring_int", "str.tostring(42)"),
+    ("tostring_float", "str.tostring(2.0)"),
+    ("tostring_float_compact", "str.tostring(1234.5)"),
+    ("tostring_sci", "str.tostring(1e16)"),
+    ("tostring_bool_true", "str.tostring(true)"),
+    ("tostring_bool_false", "str.tostring(false)"),
+    ("tostring_na", "str.tostring(na)"),
+    ("tostring_color", "str.tostring(#ff0000)"),
+    ("tostring_fmt_2dp", "str.tostring(3.14159, '#.##')"),
+    ("tostring_fmt_precise", "str.tostring(2.675, '#.##')"),
+    ("tostring_fmt_zeros", "str.tostring(2.5, '0.00')"),
+    ("tostring_fmt_grouped", "str.tostring(1234567.891, '#,###.##')"),
+    ("tostring_fmt_percent", "str.tostring(0.125, '#.##%')"),
+    # ---- str.length / case / predicates
+    ("length_abc", "str.length('abc')"),
+    ("length_empty", "str.length('')"),
+    ("length_unicode", "str.length('héllo')"),
+    ("length_cjk", "str.length('日本語')"),
+    ("length_na", "str.length(na)"),
+    ("contains_yes", "str.contains('hello', 'ell')"),
+    ("contains_no", "str.contains('hello', 'xyz')"),
+    ("contains_na", "str.contains(na, 'a')"),
+    ("startswith_yes", "str.startswith('hello', 'he')"),
+    ("startswith_no", "str.startswith('hello', 'lo')"),
+    ("endswith_yes", "str.endswith('hello', 'lo')"),
+    ("endswith_no", "str.endswith('hello', 'he')"),
+    ("upper", "str.upper('aBc')"),
+    ("lower", "str.lower('ABc')"),
+    ("upper_unicode", "str.upper('straße')"),
+    ("upper_na", "str.upper(na)"),
+    # ---- str.substring / replace / format
+    ("substring_basic", "str.substring('hello', 1, 3)"),
+    ("substring_to_end", "str.substring('hello', 3)"),
+    ("substring_end_beyond", "str.substring('hello', 1, 99)"),
+    ("substring_reversed", "str.substring('hello', 5, 3)"),
+    ("substring_negative", "str.substring('hello', -2)"),
+    ("substring_na_index", "str.substring('hello', na)"),
+    ("replace_first", "str.replace('aaa', 'a', 'b')"),
+    ("replace_occurrence", "str.replace('aaa', 'a', 'x', 1)"),
+    ("replace_missing", "str.replace('abc', 'zzz', 'x')"),
+    ("replace_empty_target", "str.replace('abc', '', 'x')"),
+    ("format_two_args", "str.format('{0}-{1}', 'a', 'b')"),
+    ("format_repeat_index", "str.format('{0} + {0}', 'x')"),
+    ("format_int", "str.format('{0}', 42)"),
+    ("format_out_of_range", "str.format('{2}', 'a', 'b')"),
+    ("format_empty_braces", "str.format('{}', 'x')"),
+    ("format_with_spec", "str.format('{0,number}', 1234.5)"),
+    # ---- na / nz
+    ("na_true", "na(na)"),
+    ("na_false_int", "na(1)"),
+    ("na_false_zero", "na(0)"),
+    ("na_false_str", "na('x')"),
+    ("nz_default", "nz(na)"),
+    ("nz_replacement_float", "nz(na, 9.5)"),
+    ("nz_replacement_str", "nz(na, 'str')"),
+    ("nz_replacement_bool", "nz(na, true)"),
+    ("nz_passthrough", "nz(7)"),
+    ("nz_passthrough_float", "nz(7.5)"),
+    ("nz_passthrough_zero", "nz(0)"),
+    ("nz_na_replacement", "nz(na, na)"),
+    # ---- input.* (defaults)
+    ("input_int_basic", "input.int(10)"),
+    ("input_int_integral_float", "input.int(2.0)"),
+    ("input_int_float_passthrough", "input.int(2.5)"),
+    ("input_int_string", "input.int('42')"),
+    ("input_float_int", "input.float(3)"),
+    ("input_float_float", "input.float(1.5)"),
+    ("input_bool_true", "input.bool(true)"),
+    ("input_bool_int", "input.bool(1)"),
+    ("input_string", "input.string('abc')"),
+    ("input_string_number", "input.string(5)"),
+    ("input_string_bool", "input.string(true)"),
+]
+
+def esc(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+def canon(expr: str, value, exc):
+    if exc is not None:
+        return "unsupported_by_pyne"
+    if value is None:
+        return "na"
+    if isinstance(value, bool):
+        return f"bool:{'true' if value else 'false'}"
+    if isinstance(value, int):
+        return f"int:{value}"
+    if isinstance(value, float):
+        return f"float:{value!r}"
+    if isinstance(value, str):
+        import re
+        if re.fullmatch(r"#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?", expr.strip()) or expr.strip().startswith("input.color"):
+            return f"color:{value}"
+        return f"str:{esc(value)}"
+    raise AssertionError(f"unexpected value type for {expr!r}: {type(value)}")
+
+def render() -> str:
+    from pynescript.ast.helper import literal_eval
+    out = [
+        "# builtin evaluator golden cases — do not edit by hand",
+        "# id<TAB>expression<TAB>expected",
+        "# expected: na | int:<i64> | float:<repr> | bool:true|false | str:<escaped> | color:#rrggbb | unsupported_by_pyne",
+    ]
+    for case_id, expr in CASES:
+        try:
+            value = literal_eval(expr)
+            expected = canon(expr, value, None)
+        except Exception:
+            expected = "unsupported_by_pyne"
+        out.append(f"{case_id}\t{expr}\t{expected}")
+    return "\n".join(out) + "\n"
+
+def main() -> int:
+    content = render()
+    if "--write" in sys.argv[1:]:
+        TSV.write_text(content, encoding="utf-8")
+        print(f"wrote {TSV} ({len(CASES)} cases)")
+        return 0
+    if "--check" in sys.argv[1:]:
+        if not TSV.exists():
+            print(f"MISSING {TSV}", file=sys.stderr)
+            return 1
+        current = TSV.read_text(encoding="utf-8")
+        if current != content:
+            import difflib
+            sys.stderr.writelines(difflib.unified_diff(current.splitlines(keepends=True), content.splitlines(keepends=True), fromfile=str(TSV), tofile="regenerated"))
+            print("builtin_golden: builtins.tsv is stale — run with --write", file=sys.stderr)
+            return 1
+        print(f"OK_builtins_goldens cases={len(CASES)}")
+        return 0
+    print(__doc__)
+    return 2
+
+if __name__ == "__main__":
+    sys.exit(main())

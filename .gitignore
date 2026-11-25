@@ -1,0 +1,10 @@
+# OpenOrchestrate runtime state
+# Local only. Never pushed.
+.oo/
+
+# Rust build artifacts
+/target/
+
+# Local agent config (generated, machine-specific)
+.opencode/
+.grok/

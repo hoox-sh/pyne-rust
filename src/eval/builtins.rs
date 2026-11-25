@@ -1,0 +1,824 @@
+//! Pure scalar builtins (slice 4d): `math.*`, `str.*`, `na`, `nz`, `input.*`.
+//!
+//! Semantics follow PYNE's `NodeLiteralEvaluator` (probed via `literal_eval`):
+//!
+//! - Numbers are computed in f64; `na` arguments propagate as `na`.
+//! - Arity violations raise `EvalError` with a span (PYNE raises too).
+//! - A value of the wrong kind where a number is required (e.g. an
+//!   unparseable string) raises `EvalError` too — PYNE absorbs these as `na`,
+//!   a documented divergence (Pine statically rejects the program instead).
+//! - Numeric strings coerce (`math.abs("5") == 5.0`), matching PYNE.
+//! - Domain errors (`log(0)`, `sqrt(-1)`, `pow(0, -1)`…) yield `na`.
+//!   PYNE's `pow` raises instead; we normalize to `na` (documented).
+//! - `input.*` returns the declared default untouched (headless: no UI).
+//!   Extra named args (`title=`, `minval=`, …) are accepted and ignored.
+//! - Nothing here mutates state; these are all pure functions.
+
+use super::{EvalError, Value};
+use crate::lexer::Span;
+
+/// Arity guard. Returns Err with span when the count is off.
+fn arity(name: &str, args: &[Value], min: usize, max: usize, span: Span) -> Result<(), EvalError> {
+    let n = args.len();
+    if n < min || n > max || (min == max && n != min) {
+        let expected = if min == max {
+            format!("exactly {min}")
+        } else {
+            format!("{min}–{max}")
+        };
+        return Err(EvalError::at(
+            span,
+            format!("{name} takes {expected} argument(s), got {n}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Coercion for numeric positions. `Ok(None)` = `na` (propagate);
+/// `Err(_)` = non-coercible value (divergence from PYNE, see module docs).
+fn num_arg(v: &Value, what: &str, span: Span) -> Result<Option<f64>, EvalError> {
+    match v {
+        Value::Na => Ok(None),
+        Value::Int(i) => Ok(Some(*i as f64)),
+        Value::Float(f) => Ok(Some(*f)),
+        Value::Bool(b) => Ok(Some(*b as i64 as f64)),
+        Value::Str(s) => match s.trim().parse::<f64>() {
+            Ok(f) => Ok(Some(f)),
+            Err(_) => Err(EvalError::at(
+                span,
+                format!("{what}: expected a number, got string {s:?}"),
+            )),
+            // numeric strings coerce; anything else is an error (divergence)
+        },
+        other => Err(EvalError::at(
+            span,
+            format!("{what}: expected a number, got {}", super::type_name(other)),
+        )),
+    }
+}
+
+/// Collect all-numeric args; any `na` → `None` (caller returns `na`).
+fn all_nums(name: &str, args: &[Value], span: Span) -> Result<Option<Vec<f64>>, EvalError> {
+    let mut out = Vec::with_capacity(args.len());
+    for v in args {
+        match num_arg(v, name, span)? {
+            None => return Ok(None),
+            Some(n) => out.push(n),
+        }
+    }
+    Ok(Some(out))
+}
+
+fn str_arg(v: &Value, what: &str, span: Span) -> Result<Option<String>, EvalError> {
+    match v {
+        Value::Na => Ok(None),
+        Value::Str(s) => Ok(Some(s.clone())),
+        Value::Color(s) => Ok(Some(s.clone())),
+        Value::Int(i) => Ok(Some(i.to_string())),
+        Value::Float(f) => Ok(Some(crate::ast::py_repr_float(*f))),
+        Value::Bool(b) => Ok(Some(if *b { "true" } else { "false" }.to_string())),
+        other => Err(EvalError::at(
+            span,
+            format!("{what}: expected a string, got {}", super::type_name(other)),
+        )),
+    }
+}
+
+fn int_arg(v: &Value, what: &str, span: Span) -> Result<Option<i64>, EvalError> {
+    match v {
+        Value::Na => Ok(None),
+        Value::Int(i) => Ok(Some(*i)),
+        Value::Bool(b) => Ok(Some(*b as i64)),
+        Value::Float(f) if f.is_nan() => Ok(None), // na propagates (PYNE: int(na) raises → na)
+        Value::Float(f) => Ok(Some(f.trunc() as i64)),
+        other => Err(EvalError::at(
+            span,
+            format!(
+                "{what}: expected an integer, got {}",
+                super::type_name(other)
+            ),
+        )),
+    }
+}
+
+/// Python `round(x, ndigits)` semantics: round-half-to-even applied to the
+/// *exact* binary value (implemented via Rust's correctly-rounded `{:.*}`
+/// formatter, which rounds half-to-even on the exact value). A multiply-then-
+/// round approach is wrong (2.675 * 100 == 267.5 exactly in f64, which would
+/// tie-to-even up to 268).
+fn round_to(x: f64, digits: i64) -> f64 {
+    if digits >= 0 {
+        let s = format!("{:.*}", digits as usize, x);
+        s.parse().unwrap_or(x)
+    } else {
+        // rare path: negative precision rounds to tens/hundreds/...
+        let p = 10f64.powi((-digits) as i32);
+        (x / p).round_ties_even() * p
+    }
+}
+
+/// `str.tostring` without a format argument: Python `str(value)` semantics.
+fn str_of_value(v: &Value) -> String {
+    match v {
+        Value::Na => "NaN".to_string(), // PYNE parity
+        Value::Int(i) => i.to_string(),
+        Value::Float(f) => crate::ast::py_repr_float(*f),
+        Value::Bool(true) => "True".to_string(), // PYNE parity (not "true")
+        Value::Bool(false) => "False".to_string(),
+        Value::Str(s) | Value::Color(s) => s.clone(),
+        Value::Function(f) => format!("<function {}>", f.name),
+        Value::Tuple(items) => {
+            let inner: Vec<String> = items.iter().map(str_of_value).collect();
+            if items.len() == 1 {
+                format!("({},)", inner[0])
+            } else {
+                format!("({})", inner.join(", "))
+            }
+        }
+        Value::Namespace(ns) => format!("<namespace {ns}>"),
+        Value::Builtin(tag) => format!("<builtin {tag}>"),
+    }
+}
+
+/// `str.tostring(value, format)` — Pine pattern subset: `#` optional digit,
+/// `0` required digit, optional `.`, grouping `,`, trailing `%`, and the
+/// keywords `percent`/`mintick`/`price`/`volume`. Anything else falls back to
+/// the unformatted string (documented).
+fn pine_format(value: f64, fmt: &str) -> Option<String> {
+    if value.is_nan() {
+        return Some("NaN".to_string());
+    }
+    let mut pat = fmt.trim().to_string();
+    let lowered = pat.to_lowercase();
+    match lowered.as_str() {
+        "percent" => pat = "0.00%".to_string(),
+        "mintick" | "price" => pat = "#.##########".to_string(),
+        "volume" => pat = "#,###".to_string(),
+        "inherit" => return None,
+        _ => {}
+    }
+    let mut suffix = "";
+    if let Some(p) = pat.strip_suffix('%') {
+        suffix = "%";
+        pat = p.to_string();
+    }
+    if pat.is_empty() || !pat.chars().all(|c| matches!(c, '#' | '0' | '.' | ',')) {
+        return None; // not a Pine number pattern
+    }
+    if pat.matches('.').count() > 1 {
+        return None;
+    }
+    let grouping = pat.contains(',');
+    let pat = pat.replace(',', "");
+    let (int_pat, frac_pat) = match pat.find('.') {
+        Some(i) => (&pat[..i], &pat[i + 1..]),
+        None => (pat.as_str(), ""),
+    };
+    let frac_digits = frac_pat.chars().filter(|c| matches!(c, '#' | '0')).count();
+    let frac_required = frac_pat.chars().filter(|c| *c == '0').count();
+    let int_required = int_pat.chars().filter(|c| *c == '0').count();
+
+    let neg = value.is_sign_negative() && value != 0.0;
+    let abs = value.abs();
+    let rounded = round_to(abs, frac_digits as i64);
+    let neg = neg && rounded != 0.0; // "-0.00" prints as "0.00" (PYNE)
+    let mut body = if frac_digits > 0 {
+        format!("{:.*}", frac_digits, rounded)
+    } else {
+        format!("{}", rounded as i64)
+    };
+    // trim optional trailing fraction digits (keep >= frac_required)
+    if frac_digits > 0 && frac_required < frac_digits {
+        if let Some((int_s, frac_s)) = body.split_once('.') {
+            let trimmed = frac_s.trim_end_matches('0');
+            if trimmed.len() >= frac_required {
+                body = if trimmed.is_empty() {
+                    int_s.to_string()
+                } else {
+                    format!("{int_s}.{trimmed}")
+                };
+            } else {
+                body = format!("{int_s}.{:0<width$}", trimmed, width = frac_required);
+            }
+        }
+    }
+    // integer part: group and pad required leading zeros
+    let (int_s, frac_s) = match body.split_once('.') {
+        Some((i, f)) => (i.to_string(), format!(".{f}")),
+        None => (body.clone(), String::new()),
+    };
+    let stripped = int_s.trim_start_matches('0').to_string();
+    let stripped = if stripped.is_empty() {
+        "0".to_string()
+    } else {
+        stripped
+    };
+    let grouped = if grouping {
+        group_thousands(&stripped)
+    } else {
+        stripped
+    };
+    let pad = int_required.saturating_sub(grouped.replace(',', "").len());
+    let body = format!("{}{}{}", "0".repeat(pad), grouped, frac_s);
+    Some(format!("{}{}{}", if neg { "-" } else { "" }, body, suffix))
+}
+
+fn group_thousands(int_part: &str) -> String {
+    let digits: Vec<char> = int_part.chars().collect();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.iter().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(*c);
+    }
+    if out.is_empty() {
+        "0".to_string()
+    } else {
+        out
+    }
+}
+
+fn replace_nth(haystack: &str, needle: &str, replacement: &str, occurrence: i64) -> String {
+    if needle.is_empty() {
+        // insert at the nth gap (occurrence 0 → at the start); sane, documented
+        let mut s = haystack.to_string();
+        let idx = (occurrence.max(0) as usize).min(s.len());
+        s.insert_str(idx, replacement);
+        return s;
+    }
+    let mut count: i64 = -1;
+    let mut out = String::with_capacity(haystack.len());
+    let mut rest = haystack;
+    while let Some(idx) = rest.find(needle) {
+        count += 1;
+        if count == occurrence {
+            out.push_str(&rest[..idx]);
+            out.push_str(replacement);
+            out.push_str(&rest[idx + needle.len()..]);
+            return out;
+        }
+        out.push_str(&rest[..idx + needle.len()]);
+        rest = &rest[idx + needle.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, EvalError> {
+    const MATH_FNS: &[&str] = &[
+        "abs",
+        "max",
+        "min",
+        "avg",
+        "sum",
+        "round",
+        "floor",
+        "ceil",
+        "sign",
+        "sqrt",
+        "pow",
+        "log",
+        "log10",
+        "exp",
+        "todegrees",
+        "toradians",
+    ];
+    const MATH_CONSTS: &[(&str, f64)] = &[
+        ("pi", std::f64::consts::PI),
+        ("e", std::f64::consts::E),
+        ("phi", 1.618_033_988_749_895),
+        ("rphi", 0.618_033_988_749_894_8),
+    ];
+    const STR_FNS: &[&str] = &[
+        "tostring",
+        "length",
+        "contains",
+        "startswith",
+        "endswith",
+        "upper",
+        "lower",
+        "replace",
+        "substring",
+        "format",
+    ];
+    const INPUT_FNS: &[&str] = &["int", "float", "bool", "string", "color"];
+    match ns {
+        "math" => {
+            if let Some((_, v)) = MATH_CONSTS.iter().find(|(n, _)| *n == member) {
+                return Ok(Value::Float(*v));
+            }
+            if MATH_FNS.contains(&member) {
+                return Ok(Value::Builtin(builtin_tag("math", member)));
+            }
+        }
+        "str" if STR_FNS.contains(&member) => {
+            return Ok(Value::Builtin(builtin_tag("str", member)));
+        }
+        "input" if INPUT_FNS.contains(&member) => {
+            return Ok(Value::Builtin(builtin_tag("input", member)));
+        }
+        _ => {}
+    }
+    Err(EvalError::at(
+        span,
+        format!("unknown member `{ns}.{member}`"),
+    ))
+}
+
+fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
+    // tags are constructed at compile time from the table above
+    match (ns, member) {
+        ("math", "abs") => "math.abs",
+        ("math", "max") => "math.max",
+        ("math", "min") => "math.min",
+        ("math", "avg") => "math.avg",
+        ("math", "sum") => "math.sum",
+        ("math", "round") => "math.round",
+        ("math", "floor") => "math.floor",
+        ("math", "ceil") => "math.ceil",
+        ("math", "sign") => "math.sign",
+        ("math", "sqrt") => "math.sqrt",
+        ("math", "pow") => "math.pow",
+        ("math", "log") => "math.log",
+        ("math", "log10") => "math.log10",
+        ("math", "exp") => "math.exp",
+        ("math", "todegrees") => "math.todegrees",
+        ("math", "toradians") => "math.toradians",
+        ("str", "tostring") => "str.tostring",
+        ("str", "length") => "str.length",
+        ("str", "contains") => "str.contains",
+        ("str", "startswith") => "str.startswith",
+        ("str", "endswith") => "str.endswith",
+        ("str", "upper") => "str.upper",
+        ("str", "lower") => "str.lower",
+        ("str", "replace") => "str.replace",
+        ("str", "substring") => "str.substring",
+        ("str", "format") => "str.format",
+        ("input", "int") => "input.int",
+        ("input", "float") => "input.float",
+        ("input", "bool") => "input.bool",
+        ("input", "string") => "input.string",
+        ("input", "color") => "input.color",
+        _ => unreachable!("builtin_tag called with unknown member"),
+    }
+}
+
+/// Bare-name builtins callable without a namespace qualifier.
+pub fn global_builtin(name: &str) -> Option<&'static str> {
+    match name {
+        "na" => Some("na"),
+        "nz" => Some("nz"),
+        _ => None,
+    }
+}
+
+/// Call a builtin by tag. All builtins are pure; `na` in → `na` out (unless the
+/// doc says otherwise); arity violations are `EvalError`.
+pub fn call_builtin(tag: &str, args: Vec<Value>, span: Span) -> Result<Value, EvalError> {
+    match tag {
+        "na" => {
+            arity("na", &args, 1, 1, span)?;
+            Ok(Value::Bool(args[0].is_na()))
+        }
+        "nz" => {
+            arity("nz", &args, 1, 2, span)?;
+            let x = args[0].clone();
+            if !x.is_na() {
+                return Ok(x);
+            }
+            Ok(args.get(1).cloned().unwrap_or(Value::Int(0)))
+        }
+        // ---------------- math
+        "math.abs" => one_num("math.abs", &args, span, |x| x.abs()),
+        "math.max" => variadic_minmax("math.max", &args, span, true),
+        "math.min" => variadic_minmax("math.min", &args, span, false),
+        "math.avg" => {
+            if args.is_empty() {
+                return Err(EvalError::at(span, "math.avg takes at least one argument"));
+            }
+            match all_nums("math.avg", &args, span)? {
+                None => Ok(Value::Na),
+                Some(ns) => Ok(Value::Float(ns.iter().sum::<f64>() / ns.len() as f64)),
+            }
+        }
+        "math.sum" => {
+            if args.is_empty() {
+                return Err(EvalError::at(span, "math.sum takes at least one argument"));
+            }
+            match all_nums("math.sum", &args, span)? {
+                None => Ok(Value::Na),
+                Some(ns) => {
+                    let ints_only = args
+                        .iter()
+                        .all(|a| matches!(a, Value::Int(_) | Value::Bool(_)));
+                    if ints_only {
+                        Ok(Value::Int(ns.iter().map(|x| *x as i64).sum::<i64>()))
+                    } else {
+                        Ok(Value::Float(ns.iter().sum()))
+                    }
+                }
+            }
+        }
+        "math.round" => {
+            arity("math.round", &args, 1, 2, span)?;
+            let x = match num_arg(&args[0], "math.round", span)? {
+                None => return Ok(Value::Na),
+                Some(x) => x,
+            };
+            match args.get(1) {
+                None => Ok(Value::Int(round_to(x, 0) as i64)),
+                Some(d) => {
+                    let d = int_arg(d, "math.round precision", span)?;
+                    match d {
+                        None => Ok(Value::Na),
+                        Some(d) => Ok(Value::Float(round_to(x, d.clamp(-15, 15)))),
+                    }
+                }
+            }
+        }
+        "math.floor" => one_num("math.floor", &args, span, |x| x.floor()).map(|v| match v {
+            Value::Float(f) => Value::Int(f as i64),
+            other => other,
+        }),
+        "math.ceil" => one_num("math.ceil", &args, span, |x| x.ceil()).map(|v| match v {
+            Value::Float(f) => Value::Int(f as i64),
+            other => other,
+        }),
+        "math.sign" => {
+            arity("math.sign", &args, 1, 1, span)?;
+            match num_arg(&args[0], "math.sign", span)? {
+                None => Ok(Value::Na),
+                Some(x) => Ok(Value::Int(if x > 0.0 {
+                    1
+                } else if x < 0.0 {
+                    -1
+                } else {
+                    0
+                })),
+            }
+        }
+        "math.sqrt" => one_num("math.sqrt", &args, span, |x| {
+            if x < 0.0 {
+                f64::NAN
+            } else {
+                x.sqrt()
+            }
+        }),
+        "math.pow" => {
+            arity("math.pow", &args, 2, 2, span)?;
+            let b = match num_arg(&args[0], "math.pow", span)? {
+                None => return Ok(Value::Na),
+                Some(b) => b,
+            };
+            let e = match num_arg(&args[1], "math.pow", span)? {
+                None => return Ok(Value::Na),
+                Some(e) => e,
+            };
+            let r = b.powf(e);
+            Ok(if r.is_finite() {
+                Value::Float(r)
+            } else {
+                Value::Na
+            })
+        }
+        "math.log" => {
+            arity("math.log", &args, 1, 2, span)?;
+            let n = match num_arg(&args[0], "math.log", span)? {
+                None => return Ok(Value::Na),
+                Some(n) => n,
+            };
+            if n <= 0.0 {
+                return Ok(Value::Na);
+            }
+            match args.get(1) {
+                None => Ok(Value::Float(n.ln())),
+                Some(b) => {
+                    let b = match num_arg(b, "math.log", span)? {
+                        None => return Ok(Value::Na),
+                        Some(b) => b,
+                    };
+                    if b <= 0.0 || b == 1.0 {
+                        return Ok(Value::Na);
+                    }
+                    Ok(Value::Float(n.ln() / b.ln()))
+                }
+            }
+        }
+        "math.log10" => {
+            arity("math.log10", &args, 1, 1, span)?;
+            match num_arg(&args[0], "math.log10", span)? {
+                None => Ok(Value::Na),
+                Some(n) => Ok(if n <= 0.0 {
+                    Value::Na
+                } else {
+                    Value::Float(n.log10())
+                }),
+            }
+        }
+        "math.exp" => one_num("math.exp", &args, span, |x| x.exp()).map(|v| match v {
+            Value::Float(f) if !f.is_finite() => Value::Na,
+            other => other,
+        }),
+        "math.todegrees" => one_num("math.todegrees", &args, span, f64::to_degrees),
+        "math.toradians" => one_num("math.toradians", &args, span, f64::to_radians),
+        // ---------------- str
+        "str.tostring" => {
+            arity("str.tostring", &args, 1, 2, span)?;
+            let s = match args.get(1) {
+                None => str_of_value(&args[0]),
+                Some(fmt_v) => {
+                    if matches!(args[0], Value::Na) {
+                        "NaN".to_string()
+                    } else {
+                        let fmt = str_arg(fmt_v, "str.tostring format", span)?
+                            .expect("na format falls through to NaN branch");
+                        match &args[0] {
+                            Value::Int(i) => match pine_format(*i as f64, &fmt) {
+                                Some(s) => s,
+                                None => {
+                                    return Err(EvalError::at(
+                                        span,
+                                        format!("unsupported str.tostring format {fmt:?}"),
+                                    ))
+                                }
+                            },
+                            Value::Float(f) => match pine_format(*f, &fmt) {
+                                Some(s) => s,
+                                None => {
+                                    return Err(EvalError::at(
+                                        span,
+                                        format!("unsupported str.tostring format {fmt:?}"),
+                                    ))
+                                }
+                            },
+                            Value::Bool(b) => {
+                                if *b {
+                                    "True".into()
+                                } else {
+                                    "False".into()
+                                }
+                            }
+                            other => str_of_value(other),
+                        }
+                    }
+                }
+            };
+            Ok(Value::Str(s))
+        }
+        "str.length" => {
+            arity("str.length", &args, 1, 1, span)?;
+            match &args[0] {
+                Value::Na => Ok(Value::Na),
+                Value::Str(s) | Value::Color(s) => Ok(Value::Int(s.chars().count() as i64)),
+                other => Ok(Value::Int(str_of_value(other).chars().count() as i64)),
+            }
+        }
+        "str.contains" => str_pred2("str.contains", &args, span, |s, sub| s.contains(sub)),
+        "str.startswith" => str_pred2("str.startswith", &args, span, |s, p| s.starts_with(p)),
+        "str.endswith" => str_pred2("str.endswith", &args, span, |s, p| s.ends_with(p)),
+        "str.upper" => map_str1("str.upper", &args, span, |s| s.to_uppercase()),
+        "str.lower" => map_str1("str.lower", &args, span, |s| s.to_lowercase()),
+        "str.replace" => {
+            arity("str.replace", &args, 3, 4, span)?;
+            let source = match str_arg(&args[0], "str.replace", span)? {
+                None => return Ok(Value::Na),
+                Some(s) => s,
+            };
+            let target = match str_arg(&args[1], "str.replace", span)? {
+                None => return Ok(Value::Na),
+                Some(s) => s,
+            };
+            let replacement = match str_arg(&args[2], "str.replace", span)? {
+                None => return Ok(Value::Na),
+                Some(s) => s,
+            };
+            let occurrence = match args.get(3) {
+                None => 0,
+                Some(v) => match int_arg(v, "str.replace occurrence", span)? {
+                    None => 0, // na occurrence → default (documented)
+                    Some(i) if i < 0 => 0,
+                    Some(i) => i,
+                },
+            };
+            Ok(Value::Str(replace_nth(
+                &source,
+                &target,
+                &replacement,
+                occurrence,
+            )))
+        }
+        "str.substring" => {
+            arity("str.substring", &args, 2, 3, span)?;
+            let source = match str_arg(&args[0], "str.substring", span)? {
+                None => return Ok(Value::Na),
+                Some(s) => s,
+            };
+            let chars: Vec<char> = source.chars().collect();
+            let n = chars.len() as i64;
+            let clamp = |i: i64| -> i64 { i.clamp(-n, n) };
+            let begin_raw = match int_arg(&args[1], "str.substring begin", span)? {
+                None => return Ok(Value::Na),
+                Some(i) => clamp(i),
+            };
+            let slice = |b: i64, e: i64| -> String {
+                let b = b.max(0) as usize;
+                let e = e.max(0) as usize;
+                if b >= e {
+                    String::new()
+                } else {
+                    chars[b..e.min(n as usize)].iter().collect()
+                }
+            };
+            // Python-style negative indices wrap from the end
+            let resolve = |i: i64| -> i64 {
+                if i < 0 {
+                    i + n
+                } else {
+                    i
+                }
+            };
+            let b = resolve(begin_raw);
+            match args.get(2) {
+                None => Ok(Value::Str(slice(b, n))),
+                Some(end_v) => {
+                    let e = match int_arg(end_v, "str.substring end", span)? {
+                        None => return Ok(Value::Na),
+                        Some(e) => resolve(clamp(e)),
+                    };
+                    Ok(Value::Str(slice(b, e)))
+                }
+            }
+        }
+        "str.format" => {
+            arity("str.format", &args, 1, 64, span)?;
+            let fmt = str_arg(&args[0], "str.format", span)?.unwrap_or_default();
+            let rest = &args[1..];
+            let mut out = String::with_capacity(fmt.len() + 16);
+            let bytes = fmt.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'{' {
+                    if let Some(close) = fmt[i..].find('}') {
+                        let inner = &fmt[i + 1..i + close];
+                        let idx_str = inner.split(',').next().unwrap_or("").trim();
+                        if let Ok(idx) = idx_str.parse::<usize>() {
+                            // out-of-range placeholder renders empty (PYNE)
+                            if let Some(v) = rest.get(idx) {
+                                out.push_str(&str_of_value(v));
+                            }
+                        } else if !inner.chars().any(|c| c.is_ascii_digit()) {
+                            out.push_str(&fmt[i..i + close + 1]); // not a placeholder: literal
+                        }
+                        i += close + 1;
+                        continue;
+                    }
+                }
+                out.push(bytes[i] as char);
+                i += 1;
+            }
+            Ok(Value::Str(out))
+        }
+        // ---------------- input.* (defaults; headless)
+        "input.int" => input_default(
+            &args,
+            span,
+            || Value::Int(0),
+            |v, _| match v {
+                // PYNE: integral float defaults become int; everything else passes through
+                Value::Float(f) if f.fract() == 0.0 && f.abs() < 9.22e18 => {
+                    Ok(Value::Int(*f as i64))
+                }
+                other => Ok(other.clone()),
+            },
+        ),
+        "input.float" => input_default(
+            &args,
+            span,
+            || Value::Float(0.0),
+            |v, span| match v {
+                Value::Na => Err(EvalError::at(span, "input.float default must not be na")),
+                Value::Int(i) => Ok(Value::Float(*i as f64)),
+                Value::Float(_) => Ok(v.clone()),
+                Value::Bool(b) => Ok(Value::Float(if *b { 1.0 } else { 0.0 })),
+                Value::Str(s) => s.trim().parse::<f64>().map(Value::Float).map_err(|_| {
+                    EvalError::at(span, format!("input.float: default {s:?} is not a float"))
+                }),
+                other => Err(EvalError::at(
+                    span,
+                    format!(
+                        "input.float: unsupported default {}",
+                        super::type_name(other)
+                    ),
+                )),
+            },
+        ),
+        "input.bool" => input_default(
+            &args,
+            span,
+            || Value::Bool(false),
+            |v, _| Ok(Value::Bool(v.truthy())),
+        ),
+        "input.string" => input_default(
+            &args,
+            span,
+            || Value::Str(String::new()),
+            |v, _| {
+                Ok(Value::Str(match v {
+                    Value::Na => "None".to_string(), // PYNE: str(None)
+                    other => str_of_value(other),
+                }))
+            },
+        ),
+        "input.color" => input_default(
+            &args,
+            span,
+            || Value::Str("#000000".to_string()),
+            |v, _| Ok(v.clone()),
+        ),
+        _ => Err(EvalError::at(span, format!("unknown builtin `{tag}`"))),
+    }
+}
+
+fn one_num(
+    name: &str,
+    args: &[Value],
+    span: Span,
+    f: impl FnOnce(f64) -> f64,
+) -> Result<Value, EvalError> {
+    arity(name, args, 1, 1, span)?;
+    match num_arg(&args[0], name, span)? {
+        None => Ok(Value::Na),
+        Some(x) => {
+            let r = f(x);
+            Ok(if r.is_nan() {
+                Value::Na
+            } else {
+                Value::Float(r)
+            })
+        }
+    }
+}
+
+fn variadic_minmax(name: &str, args: &[Value], span: Span, max: bool) -> Result<Value, EvalError> {
+    if args.is_empty() {
+        return Ok(Value::Na); // PYNE: math.max()/math.min() → na
+    }
+    match all_nums(name, args, span)? {
+        None => Ok(Value::Na),
+        Some(ns) => {
+            let mut acc = ns[0];
+            for x in &ns[1..] {
+                acc = if max { acc.max(*x) } else { acc.min(*x) };
+            }
+            Ok(Value::Float(acc))
+        }
+    }
+}
+
+fn str_pred2(
+    name: &str,
+    args: &[Value],
+    span: Span,
+    pred: impl FnOnce(&str, &str) -> bool,
+) -> Result<Value, EvalError> {
+    arity(name, args, 2, 2, span)?;
+    let a = match str_arg(&args[0], name, span)? {
+        None => return Ok(Value::Na),
+        Some(s) => s,
+    };
+    let b = match str_arg(&args[1], name, span)? {
+        None => return Ok(Value::Na),
+        Some(s) => s,
+    };
+    Ok(Value::Bool(pred(&a, &b)))
+}
+
+fn map_str1(
+    name: &str,
+    args: &[Value],
+    span: Span,
+    f: impl FnOnce(&str) -> String,
+) -> Result<Value, EvalError> {
+    arity(name, args, 1, 1, span)?;
+    match str_arg(&args[0], name, span)? {
+        None => Ok(Value::Na),
+        Some(s) => Ok(Value::Str(f(&s))),
+    }
+}
+
+/// PYNE: input.* returns the default (converted), with a per-kind built-in
+/// default when no argument is passed (int→0, float→0.0, bool→false,
+/// string→"", color→"#000000"). Extra positional args (title, minval, …)
+/// are accepted and ignored.
+fn input_default(
+    args: &[Value],
+    span: Span,
+    zero: impl FnOnce() -> Value,
+    convert: impl FnOnce(&Value, Span) -> Result<Value, EvalError>,
+) -> Result<Value, EvalError> {
+    match args.first() {
+        None => Ok(zero()),
+        Some(v) => convert(v, span),
+    }
+}

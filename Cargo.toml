@@ -1,0 +1,8 @@
+[package]
+name = "pyne"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of the PYNE Pine Script v6 toolchain (lexer, parser/AST, type specs and declarations)"
+license = "AGPL-3.0-or-later"
+
+[dependencies]
