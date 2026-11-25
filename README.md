@@ -29,3 +29,9 @@ pre-push hook adds the test suite. Run everything manually with:
 ./scripts/verify.sh
 ```
 <!-- oo:readme:end -->
+
+## License
+
+pyne-rust is dual-licensed: AGPL-3.0-or-later for open source (see
+[`LICENSE`](LICENSE)) and a commercial license for proprietary embedding (see
+[`LICENSING.md`](LICENSING.md)).

@@ -44,6 +44,11 @@ Use these terms exactly; do not substitute near-synonyms.
 - **TA state** — per-call-site mutable state held by `ta.*` builtins (window buffers, seeds, previous values), keyed by call-site span inside the run's `BarSession`; created lazily on first evaluation, freed when the run ends. Bar-keyed memo of the last computed value makes repeat evaluation in one bar free of state drift. _Avoid:_ indicator instance, ta context.
 - **Call site** — the syntactic call expression node a callee resolves to (identified by its span start). Two calls with identical function and arguments at different source positions are distinct call sites with independent TA state. _Avoid:_ invocation counter, call counter (PYNE's per-bar counter scheme we deliberately did not port).
 
+## Licensing vocabulary
+
+- **dual-license** — the repository is offered under two licenses: `AGPL-3.0-or-later` for open-source use, or a commercial license from the copyright holder for proprietary embedding. Declared once in `Cargo.toml` as `AGPL-3.0-or-later OR LicenseRef-Commercial` and explained in [`LICENSING.md`](LICENSING.md). _Avoid:_ multi-license, relicense.
+- **LicenseRef-Commercial** — the SPDX identifier for the commercial license described in [`LICENSING.md`](LICENSING.md). It is a document-local `LicenseRef-` identifier, not a registered SPDX license id, so it only resolves together with that definition. _Avoid:_ proprietary license, commercial license id.
+
 ## Maintaining this file
 
 1. Coin the term in code and here in the same change.

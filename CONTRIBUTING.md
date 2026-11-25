@@ -29,3 +29,8 @@ OO_SKIP="lint,typecheck" git commit ...
 - Add or update tests for behavior changes.
 - Update `okf/` when behavior, commands, or architecture change.
 - Use conventional commit messages.
+
+## Contributor agreement
+
+A signed contributor agreement is required before a pull request is merged. The
+agreement text and the signature process are supplied by the project owner.
