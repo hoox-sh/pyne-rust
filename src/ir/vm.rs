@@ -1097,6 +1097,9 @@ fn run_impl(
                     "plot.bgcolor" => Some(Value::Builtin("plot.bgcolor")),
                     "plot.barcolor" => Some(Value::Builtin("plot.barcolor")),
                     "library" => Some(Value::Builtin("library")),
+                    "indicator" => Some(Value::Builtin("indicator")),
+                    "study" => Some(Value::Builtin("study")),
+                    "strategy" => Some(Value::Builtin("strategy")),
                     _ => None,
                 };
                 match v {

@@ -312,9 +312,14 @@ fn library_conflicting_second_declaration_errors() {
 }
 
 #[test]
-fn library_requires_string_name() {
-    expect_err("library(42)\n", "name");
-    expect_err("library()\n", "missing required argument");
+fn library_pyne_parity_title_coercion() {
+    // PYNE accepts any positional title (str() of it); a missing title is
+    // legal and records an empty title. Declaration builtins never error on
+    // argument shape — only on a conflicting second declaration per run.
+    let out = run_full("library(42)\n");
+    assert_eq!(out.library.as_ref().unwrap().name, "42");
+    let out = run_full("library()\n");
+    assert_eq!(out.library.as_ref().unwrap().name, "");
 }
 
 #[test]

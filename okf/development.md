@@ -33,10 +33,14 @@ cargo run --release --bin pyne-bench -- \
 
 Parity tests (stub/echo and wrong baselines) live in `tests/bench_harness.rs`;
 `tests/fixtures/bench/wrong_baseline.sh` is the deliberately-wrong baseline.
-The engine's declaration builtins (`indicator`, `study`, `strategy`) are not
-implemented yet, so real-world set01 scripts currently fail with
-`unknown function \`indicator\`` at their header — the harness reports them
-per script without aborting the run.
+The engine's declaration builtins (`indicator`, `study`, `strategy`,
+`library`) are implemented with PYNE parity: the declaration records once
+per run in `EvalOutput::library` (field kept for back-compat; it carries any
+script declaration — see GLOSSARY "Script declaration"). Unknown kwargs are
+accepted and stored, never rejected; overlay defaults follow PYNE
+(`strategy` → `true`, otherwise `false`; `force_overlay` wins; an explicit
+kwarg wins overall); missing title is legal (records `""`). Declaration
+results bind to `na`.
 
 `./scripts/verify.sh` runs format, lint, typecheck, OKF validation, and tests.
 Pass `pre-commit` or `pre-push` to match the hooks.

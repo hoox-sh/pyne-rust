@@ -395,7 +395,9 @@ pub(crate) struct BarSession {
     series_sites: std::collections::HashMap<(usize, usize), SeriesSite>,
     /// Recorded plot-family calls, in execution order (one per call).
     pub(crate) plots: Vec<plots::PlotRecord>,
-    /// `library("name", ...)` declaration, at most one per run.
+    /// The script declaration (`indicator`/`study`/`strategy`/`library`), at
+    /// most one per run. Field name is historical — it carries any script
+    /// declaration, not just `library`. See [`plots::LibraryInfo`].
     pub(crate) library: Option<plots::LibraryInfo>,
     /// `export` declarations, in source order.
     pub(crate) exports: Vec<plots::ExportRecord>,
@@ -2578,7 +2580,9 @@ impl Bar {
 /// Output of a full bar-loop run: per-bar output values plus everything a
 /// host needs to consume the run: recorded plot calls (`plots`, one record
 /// per call site execution, in execution order, each with its bar index), the
-/// `library(...)` declaration if present, and the `export`ed names.
+/// script declaration if present (`indicator`/`study`/`strategy`/`library`;
+/// the field is named `library` for historical reasons and carries any of
+/// them, see [`plots::LibraryInfo`]), and the `export`ed names.
 #[derive(Debug)]
 pub struct EvalOutput {
     pub values: Vec<Value>,
