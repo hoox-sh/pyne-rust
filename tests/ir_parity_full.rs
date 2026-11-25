@@ -550,6 +550,58 @@ array.sum(a) == array.sum(b)
 "#,
     r#"ta.wma(close)
 "#,
+    r#"ta.stoch(3)
+"#,
+    r#"ta.stoch(2, 5)
+"#,
+    r#"ta.stoch(close, high, low, 3)
+"#,
+    r#"ta.dmi(2, 2)
+"#,
+    r#"[p, m, a] = ta.dmi(2, 2)
+p + m + a
+"#,
+    r#"ta.dmi(high, low, close, 3)
+"#,
+    r#"ta.supertrend(1.5, 3)
+"#,
+    r#"[s, d] = ta.supertrend(1.5, 3)
+s + d
+"#,
+    r#"ta.kc(close, 3, 1.5)
+"#,
+    r#"[m, u, l] = ta.kc(close, 3, 1.5)
+u - l
+"#,
+    r#"ta.kcw(close, 3, 1.5)
+"#,
+    r#"ta.kc(high, low, close, 3, 2.0)
+"#,
+    r#"ta.linreg(close, 3)
+"#,
+    r#"ta.linreg(close, 3, 2)
+"#,
+    r#"ta.vwma(close, 3)
+"#,
+    r#"ta.vwma(3)
+"#,
+    r#"ta.vwma(close, volume, 3)
+"#,
+    r#"ta.alma(close, 4)
+"#,
+    r#"ta.alma(close, 3, 0.5, 2.0)
+"#,
+    r#"ta.swma(close)
+"#,
+    r#"x = bar_index == 4 ? na : close
+ta.linreg(x, 3)
+"#,
+    r#"x = bar_index == 4 ? na : close
+ta.swma(x)
+"#,
+    r#"x = bar_index == 4 ? na : close
+ta.kc(x, 3, 1.5)
+"#,
     r#"ta.bb(close, 3)
 "#,
     r#"ta.bb(close, 3, "x")
@@ -571,6 +623,20 @@ array.sum(a) == array.sum(b)
     r#"ta.highestbars(close, 3, 4)
 "#,
     r#"ta.wma(close, -1)
+"#,
+    r#"ta.stoch(close, 3)
+"#,
+    r#"ta.supertrend(1.5, 0)
+"#,
+    r#"ta.kc(close, 3, "x")
+"#,
+    r#"ta.linreg(close)
+"#,
+    r#"ta.vwma(close, 2.5)
+"#,
+    r#"ta.alma(close)
+"#,
+    r#"ta.swma(close, 2)
 "#,
 ];
 

@@ -80,6 +80,123 @@ pub(crate) enum TaState {
         slow: EmaSeed,
         signal: EmaSeed,
     },
+    /// `ta.stoch` window of highs/lows (current bar's source is used as-is).
+    Stoch {
+        h: VecDeque<f64>,
+        l: VecDeque<f64>,
+    },
+    /// `ta.dmi`: split DI leg (+DI/-DI) and ADX leg, each with its own
+    /// previous-bar and RMA seed state (PYNE `_dmi_inc_update` keeps two
+    /// independent legs; bar 0 uses 0.0 DM in the DI leg, na in the ADX leg).
+    Dmi {
+        di: Box<DmiLeg>,
+        adx: Box<AdxLeg>,
+    },
+    /// `ta.supertrend`: ATR (Wilder RMA of TR) plus previous close.
+    Supertrend {
+        seen: bool,
+        prev_c: Option<f64>,
+        atr: RmaSeed,
+    },
+    /// `ta.kc` / `ta.kcw` Keltner state; middle = EMA(source) (hold-on-na),
+    /// band width from TR via Wilder RMA. `kcw` uses its own call-site state.
+    Kc {
+        ema: RmaSeed,
+        atr: RmaSeed,
+        seen: bool,
+        prev_c: Option<f64>,
+    },
+    /// `ta.linreg` raw window (skip-na OLS on read).
+    Linreg {
+        buf: VecDeque<f64>,
+    },
+    /// `ta.alma` raw window (weights rebuilt per bar, O(length)).
+    Alma {
+        buf: VecDeque<f64>,
+    },
+    /// `ta.vwma` window with running sums (na-tainted pairs excluded).
+    Vwma {
+        src: VecDeque<f64>,
+        vol: VecDeque<f64>,
+        sum_pv: f64,
+        sum_vol: f64,
+        na_count: usize,
+    },
+    /// `ta.swma` fixed 4-bar window.
+    Swma {
+        buf: VecDeque<f64>,
+    },
+}
+
+/// PYNE `_rma_state_step` kernel: SMA-seeded RMA where an `na` sample before
+/// seeding is skipped (seed never progresses on `na`), and an `na` sample
+/// after seeding returns the previous value (holds, does not advance).
+/// Distinct from [`rma_seed`], which returns `na` on `na` input at any stage.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RmaSeed {
+    prev: Option<f64>,
+    seed: Vec<f64>,
+}
+
+impl RmaSeed {
+    fn seeded(&self) -> bool {
+        self.prev.is_some()
+    }
+
+    /// Step, but a NaN sample yields `None` without touching state — the
+    /// `_atr_inc_update` behavior (the whole bar returns na, the RMA does
+    /// not advance). Used for the TR input of kc/supertrend.
+    fn step_skip_nan(&mut self, x: f64, len: usize, alpha: f64) -> Option<f64> {
+        if x.is_nan() {
+            return None;
+        }
+        self.step(x, len, alpha)
+    }
+
+    /// Step the kernel; `None` means "not seeded yet" (na out).
+    fn step(&mut self, x: f64, len: usize, alpha: f64) -> Option<f64> {
+        if x.is_nan() {
+            return self.prev;
+        }
+        match self.prev {
+            Some(p) => {
+                let v = x * alpha + p * (1.0 - alpha);
+                self.prev = Some(v);
+                Some(v)
+            }
+            None => {
+                self.seed.push(x);
+                if self.seed.len() < len {
+                    return None;
+                }
+                let m = self.seed.iter().sum::<f64>() / len as f64;
+                self.prev = Some(m);
+                Some(m)
+            }
+        }
+    }
+}
+
+/// One DI leg of `ta.dmi`: previous bar + three SMA-seeded RMAs.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DmiLeg {
+    prev: Option<(f64, f64, f64)>,
+    atr: RmaSeed,
+    plus_dm: RmaSeed,
+    minus_dm: RmaSeed,
+}
+
+/// The ADX leg of `ta.dmi`: same previous-bar and RMA shape, plus a bar
+/// counter for the ADX warm-up gate and a fourth RMA for DX.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AdxLeg {
+    prev: Option<(f64, f64, f64)>,
+    /// Bar counter (1-based) for the ADX leg warm-up gate.
+    n: u64,
+    atr: RmaSeed,
+    plus_dm: RmaSeed,
+    minus_dm: RmaSeed,
+    dx: RmaSeed,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -121,6 +238,15 @@ pub(crate) const TA_MEMBERS: &[&str] = &[
     "bb",
     "bbw",
     "macd",
+    "stoch",
+    "dmi",
+    "supertrend",
+    "kc",
+    "kcw",
+    "linreg",
+    "vwma",
+    "alma",
+    "swma",
 ];
 
 /// Entry point. `tag` is the member name without the `ta.` prefix.
@@ -578,6 +704,474 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
             }
             unreachable!()
         }
+        "stoch" => {
+            // ta.stoch(length) | ta.stoch(kLength, dPeriod) | ta.stoch(source, high, low, length)
+            let (src, high, low, len) = match args.len() {
+                1 | 2 => {
+                    let len = match args.len() {
+                        1 => integral_arg(&args[0]),
+                        2 => {
+                            // PYNE: both args must be period-like; dPeriod is
+                            // accepted and ignored (returns %K only).
+                            if is_period_like(&args[0]) && is_period_like(&args[1]) {
+                                integral_arg(&args[0])
+                            } else {
+                                return Err(EvalError::at(
+                                    span,
+                                    "ta.stoch expects (length), (kLength, dPeriod) or (source, high, low, length)",
+                                ));
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    let len = match len {
+                        Some(l) => l,
+                        None => {
+                            return Err(EvalError::at(span, "ta.stoch length must be an integer"))
+                        }
+                    };
+                    let c = context_series_value(env, "close", "ta.stoch", span)?;
+                    let h = context_series_value(env, "high", "ta.stoch", span)?;
+                    let l = context_series_value(env, "low", "ta.stoch", span)?;
+                    (c, h, l, len)
+                }
+                4 => {
+                    let len = match integral_arg(&args[3]) {
+                        Some(l) => l,
+                        None => {
+                            return Err(EvalError::at(span, "ta.stoch length must be an integer"))
+                        }
+                    };
+                    (src_val(&args[0]), src_val(&args[1]), src_val(&args[2]), len)
+                }
+                _ => return Err(EvalError::at(
+                    span,
+                    "ta.stoch expects (length), (kLength, dPeriod) or (source, high, low, length)",
+                )),
+            };
+            if len < 1 {
+                // PYNE: non-positive length yields na, not an error.
+                return Ok(Value::Na);
+            }
+            let len = len as usize;
+            let mut st = env.ta_state(key, || TaState::Stoch {
+                h: VecDeque::with_capacity(len),
+                l: VecDeque::with_capacity(len),
+            });
+            let out = {
+                let TaState::Stoch { h, l } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(h, high, len);
+                push_window(l, low, len);
+                if h.len() < len
+                    || l.len() < len
+                    || h.iter().any(|v| v.is_nan())
+                    || l.iter().any(|v| v.is_nan())
+                    || src.is_nan()
+                {
+                    f64::NAN
+                } else {
+                    let hh = h.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    let ll = l.iter().copied().fold(f64::INFINITY, f64::min);
+                    if hh == ll {
+                        50.0
+                    } else {
+                        100.0 * (src - ll) / (hh - ll)
+                    }
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "dmi" => {
+            // ta.dmi(diLength, adxSmoothing) — legacy 4-arg (high, low, close, length)
+            let (h, l, c, di_len, adx_len) = match args.len() {
+                2 => {
+                    // PYNE soft-na: any non-integral / < 1 period → [na, na, na]
+                    let soft = |v: &Value| integral_arg(v).filter(|&i| i >= 1).map(|i| i as usize);
+                    match (soft(&args[0]), soft(&args[1])) {
+                        (Some(di), Some(adx)) => {
+                            let h = context_series_value(env, "high", "ta.dmi", span)?;
+                            let l = context_series_value(env, "low", "ta.dmi", span)?;
+                            let c = context_series_value(env, "close", "ta.dmi", span)?;
+                            (h, l, c, di, adx)
+                        }
+                        _ => {
+                            return Ok(triple(f64::NAN, f64::NAN, f64::NAN));
+                        }
+                    }
+                }
+                4 => {
+                    let di_len = match integral_arg(&args[3]) {
+                        Some(i) if i >= 1 => i as usize,
+                        _ => return Ok(triple(f64::NAN, f64::NAN, f64::NAN)),
+                    };
+                    // na legs are handled inside the DMI legs (PYNE semantics):
+                    // DI leg coerces na OHLC to 0.0 for the current bar;
+                    // ADX leg keeps na. Only a fully-unusable bar (prev na) skips.
+                    let h = src_val(&args[0]);
+                    let l = src_val(&args[1]);
+                    let c = src_val(&args[2]);
+                    (h, l, c, di_len, di_len)
+                }
+                _ => {
+                    return Err(EvalError::at(
+                        span,
+                        format!(
+                            "ta.dmi takes (diLength, adxSmoothing) or (high, low, close, length), got {} arguments",
+                            args.len()
+                        ),
+                    ))
+                }
+            };
+            let mut st = env.ta_state(key, || TaState::Dmi {
+                di: Box::new(DmiLeg::default()),
+                adx: Box::new(AdxLeg::default()),
+            });
+            let TaState::Dmi { di, adx } = &mut *st else {
+                unreachable!()
+            };
+            let di_alpha = 1.0 / di_len as f64;
+            let adx_alpha = 1.0 / adx_len as f64;
+            // DI leg: bar 0 / na bars contribute 0.0 DM, na TR.
+            let prev_di = di.prev;
+            let (tr_di, pdm, mdm) = dm_step(h, l, prev_di, true);
+            di.prev = Some((h, l, c));
+            let atr = di.atr.step(tr_di, di_len, di_alpha);
+            let psd = di.plus_dm.step(pdm, di_len, di_alpha);
+            let msd = di.minus_dm.step(mdm, di_len, di_alpha);
+            let (plus_di, minus_di) = match atr {
+                None => (f64::NAN, f64::NAN),
+                Some(0.0) => (0.0, 0.0),
+                Some(a) => (
+                    100.0 * psd.unwrap_or(0.0) / a,
+                    100.0 * msd.unwrap_or(0.0) / a,
+                ),
+            };
+            // ADX leg: bar 0 / na bars contribute na DM, na TR; ADX reports
+            // 0.0 until the leg is warm (n >= adx len and its TR RMA seeded).
+            adx.n += 1;
+            let prev_adx = adx.prev;
+            let (tr_adx, pdm_a, mdm_a) = dm_step(h, l, prev_adx, false);
+            adx.prev = Some((h, l, c));
+            let atr_a = adx.atr.step(tr_adx, adx_len, adx_alpha);
+            let psd_a = adx.plus_dm.step(pdm_a, adx_len, adx_alpha);
+            let msd_a = adx.minus_dm.step(mdm_a, adx_len, adx_alpha);
+            let adx_val = if adx.n < adx_len as u64 || !adx.atr.seeded() {
+                0.0
+            } else {
+                let dx = match (atr_a, psd_a, msd_a) {
+                    (Some(a), Some(p), Some(m)) if a != 0.0 => {
+                        let dp = 100.0 * p / a;
+                        let dn = 100.0 * m / a;
+                        let denom = dp + dn;
+                        if denom == 0.0 {
+                            0.0
+                        } else {
+                            100.0 * (dp - dn).abs() / denom
+                        }
+                    }
+                    (Some(0.0), _, _) => 0.0,
+                    _ => f64::NAN,
+                };
+                adx.dx.step(dx, adx_len, adx_alpha).unwrap_or(0.0)
+            };
+            drop(st);
+            Ok(triple(plus_di, minus_di, adx_val))
+        }
+        "supertrend" => {
+            let (h, l, c, factor, atr_len) = supertrend_args(args, env, span)?;
+            let mut st = env.ta_state(key, || TaState::Supertrend {
+                seen: false,
+                prev_c: None,
+                atr: RmaSeed::default(),
+            });
+            let out = {
+                let TaState::Supertrend { seen, prev_c, atr } = &mut *st else {
+                    unreachable!()
+                };
+                let tr = tr_step(h, l, c, seen, prev_c);
+                let atr_v = atr.step_skip_nan(tr, atr_len, 1.0 / atr_len as f64);
+                // PYNE: na ATR collapses the band onto the mid line.
+                let atr_f = atr_v.unwrap_or(0.0);
+                let h2 = if h.is_finite() { h } else { 0.0 };
+                let l2 = if l.is_finite() { l } else { 0.0 };
+                let c2 = if c.is_finite() { c } else { h2 };
+                let mid = (h2 + l2) / 2.0;
+                let direction: i64 = if c2 >= mid { -1 } else { 1 };
+                let value = if direction < 0 {
+                    mid - factor * atr_f
+                } else {
+                    mid + factor * atr_f
+                };
+                (value, direction)
+            };
+            drop(st);
+            Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+                vec![mk_num(out.0), Value::Int(out.1)],
+            ))))
+        }
+        "kc" | "kcw" => {
+            let name = if tag == "kc" { "ta.kc" } else { "ta.kcw" };
+            let (src, h, l, c, len, mult) = kc_args(args, env, span, name)?;
+            let mut st = env.ta_state(key, || TaState::Kc {
+                ema: RmaSeed::default(),
+                atr: RmaSeed::default(),
+                seen: false,
+                prev_c: None,
+            });
+            let (middle, upper, lower) = kc_core(&mut st, src, h, l, c, len, mult);
+            drop(st);
+            if tag == "kcw" {
+                if middle.is_nan() || upper.is_nan() || lower.is_nan() {
+                    return Ok(Value::Na);
+                }
+                return Ok(Value::Float(upper - lower));
+            }
+            Ok(triple(middle, upper, lower))
+        }
+        "linreg" => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "ta.linreg takes (source, length) or (source, length, offset), got {} arguments",
+                        args.len()
+                    ),
+                ));
+            }
+            let length = match integral_arg(&args[1]) {
+                Some(i) => i,
+                None => return Err(EvalError::at(span, "ta.linreg length must be an integer")),
+            };
+            let offset = match args.get(2) {
+                None => 0.0,
+                Some(Value::Int(i)) => *i as f64,
+                Some(Value::Float(f)) => f.trunc(),
+                Some(Value::Bool(b)) => *b as i64 as f64,
+                Some(Value::Na) => 0.0,
+                Some(_) => return Err(EvalError::at(span, "ta.linreg offset must be an integer")),
+            };
+            if length < 2 {
+                // PYNE: length < 2 → na (not an error).
+                return Ok(Value::Na);
+            }
+            let length = length as usize;
+            let src = src_val(&args[0]);
+            let mut st = env.ta_state(key, || TaState::Linreg {
+                buf: VecDeque::with_capacity(length),
+            });
+            let out = {
+                let TaState::Linreg { buf } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(buf, src, length);
+                if buf.len() < length {
+                    f64::NAN
+                } else {
+                    // Skip-na OLS over the valid samples, x = 0..n-1 (PYNE).
+                    let valid: Vec<f64> = buf.iter().copied().filter(|v| !v.is_nan()).collect();
+                    let n = valid.len();
+                    if n < 2 {
+                        f64::NAN
+                    } else {
+                        let nf = n as f64;
+                        let mean_x = (nf - 1.0) / 2.0;
+                        let mean_y = valid.iter().sum::<f64>() / nf;
+                        let mut sxx = 0.0;
+                        let mut sxy = 0.0;
+                        for (i, y) in valid.iter().enumerate() {
+                            let dx = i as f64 - mean_x;
+                            sxx += dx * dx;
+                            sxy += dx * (y - mean_y);
+                        }
+                        let slope = if sxx == 0.0 { 0.0 } else { sxy / sxx };
+                        mean_y + slope * ((nf - 1.0 - offset) - mean_x)
+                    }
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "vwma" => {
+            let (src, vol, len) = match args.len() {
+                1 => {
+                    if !is_period_like(&args[0]) {
+                        return Err(EvalError::at(
+                            span,
+                            "ta.vwma takes (source, length), (length) or (source, volume, length)",
+                        ));
+                    }
+                    let len = match integral_arg(&args[0]) {
+                        Some(i) if i >= 1 => i as usize,
+                        _ => {
+                            return Err(EvalError::at(
+                                span,
+                                "ta.vwma length must be a positive integer",
+                            ))
+                        }
+                    };
+                    let src = context_series_value(env, "close", "ta.vwma", span)?;
+                    let vol = context_series_value(env, "volume", "ta.vwma", span)?;
+                    (src, vol, len)
+                }
+                2 => {
+                    let len = required_positive(args, 1, "ta.vwma", span)?;
+                    let src = src_val(&args[0]);
+                    let vol = context_series_value(env, "volume", "ta.vwma", span)?;
+                    (src, vol, len)
+                }
+                3 => {
+                    let src = src_val(&args[0]);
+                    // A period-like 2nd argument means "use context volume".
+                    let vol = if is_period_like(&args[1]) {
+                        context_series_value(env, "volume", "ta.vwma", span)?
+                    } else {
+                        src_val(&args[1])
+                    };
+                    let len = required_positive(args, 2, "ta.vwma", span)?;
+                    (src, vol, len)
+                }
+                _ => {
+                    return Err(EvalError::at(
+                        span,
+                        "ta.vwma takes (source, length), (length) or (source, volume, length)",
+                    ))
+                }
+            };
+            let mut st = env.ta_state(key, || TaState::Vwma {
+                src: VecDeque::with_capacity(len),
+                vol: VecDeque::with_capacity(len),
+                sum_pv: 0.0,
+                sum_vol: 0.0,
+                na_count: 0,
+            });
+            let out = {
+                let TaState::Vwma {
+                    src: sbuf,
+                    vol: vbuf,
+                    sum_pv,
+                    sum_vol,
+                    na_count,
+                } = &mut *st
+                else {
+                    unreachable!()
+                };
+                let pair_na = src.is_nan() || vol.is_nan();
+                sbuf.push_back(src);
+                vbuf.push_back(vol);
+                if !pair_na {
+                    *sum_pv += src * vol;
+                    *sum_vol += vol;
+                } else {
+                    *na_count += 1;
+                }
+                if sbuf.len() > len {
+                    let so = sbuf.pop_front().expect("non-empty");
+                    let vo = vbuf.pop_front().expect("non-empty");
+                    if so.is_nan() || vo.is_nan() {
+                        *na_count -= 1;
+                    } else {
+                        *sum_pv -= so * vo;
+                        *sum_vol -= vo;
+                    }
+                }
+                if sbuf.len() < len || *na_count > 0 || *sum_vol == 0.0 {
+                    f64::NAN
+                } else {
+                    *sum_pv / *sum_vol
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "alma" => {
+            if args.len() < 2 || args.len() > 4 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "ta.alma takes (source, length) optionally with offset and sigma, got {} arguments",
+                        args.len()
+                    ),
+                ));
+            }
+            let length = match integral_arg(&args[1]) {
+                Some(i) => i,
+                None => return Err(EvalError::at(span, "ta.alma length must be an integer")),
+            };
+            if length < 1 {
+                // PYNE: non-positive length → na, not an error.
+                return Ok(Value::Na);
+            }
+            let length = length as usize;
+            let offset = alma_param(args.get(2), 0.85);
+            let sigma = alma_param(args.get(3), 6.0);
+            let src = src_val(&args[0]);
+            let mut st = env.ta_state(key, || TaState::Alma {
+                buf: VecDeque::with_capacity(length),
+            });
+            let out = {
+                let TaState::Alma { buf } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(buf, src, length);
+                if buf.len() < length || buf.iter().any(|v| v.is_nan()) {
+                    f64::NAN
+                } else {
+                    let m = offset * (length as f64 - 1.0);
+                    let weights: Vec<f64> = if sigma == 0.0 {
+                        // PYNE incremental path: sigma == 0 → equal weights.
+                        vec![1.0; length]
+                    } else {
+                        let s = length as f64 / sigma;
+                        (0..length)
+                            .map(|i| {
+                                let d = i as f64 - m;
+                                (-(d * d) / (2.0 * s * s)).exp()
+                            })
+                            .collect()
+                    };
+                    let wsum: f64 = weights.iter().sum();
+                    if wsum == 0.0 {
+                        f64::NAN
+                    } else {
+                        buf.iter()
+                            .zip(weights.iter())
+                            .map(|(v, w)| v * w)
+                            .sum::<f64>()
+                            / wsum
+                    }
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "swma" => {
+            if args.len() != 1 {
+                return Err(EvalError::at(
+                    span,
+                    format!("ta.swma takes 1 argument, got {}", args.len()),
+                ));
+            }
+            let src = src_val(&args[0]);
+            let mut st = env.ta_state(key, || TaState::Swma {
+                buf: VecDeque::with_capacity(4),
+            });
+            let out = {
+                let TaState::Swma { buf } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(buf, src, 4);
+                if buf.len() < 4 || buf.iter().any(|v| v.is_nan()) {
+                    f64::NAN
+                } else {
+                    (buf[0] + 2.0 * buf[1] + 2.0 * buf[2] + buf[3]) / 6.0
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
         "tr" => {
             if !args.is_empty() {
                 return Err(EvalError::at(span, "ta.tr takes no arguments"));
@@ -932,5 +1526,312 @@ fn bars_args(
                 args.len()
             ),
         )),
+    }
+}
+
+// ──────────────────────────── slice 4l helpers ────────────────────────────
+
+/// Integral argument as `i64` (no range policy); bool counts as non-integral.
+fn integral_arg(v: &Value) -> Option<i64> {
+    match v {
+        Value::Int(i) => Some(*i),
+        Value::Float(f) if f.fract() == 0.0 && f.abs() <= i64::MAX as f64 => Some(*f as i64),
+        _ => None,
+    }
+}
+
+/// PYNE `_is_period_like`: integral number (bool excluded), any sign.
+fn is_period_like(v: &Value) -> bool {
+    integral_arg(v).is_some()
+}
+
+/// Integral argument that must be >= 1; span error otherwise.
+fn required_positive(
+    args: &[Value],
+    idx: usize,
+    name: &str,
+    span: Span,
+) -> Result<usize, EvalError> {
+    match integral_arg(&args[idx]) {
+        Some(i) if i >= 1 => Ok(i as usize),
+        Some(_) => Err(EvalError::at(
+            span,
+            format!("`{name}` argument #{} must be a positive integer", idx + 1),
+        )),
+        None => Err(EvalError::at(
+            span,
+            format!("`{name}` argument #{} must be an integer", idx + 1),
+        )),
+    }
+}
+
+/// Context series current value (e.g. `high`/`low`/`close`/`volume`).
+/// Missing context (no `eval_bars`) is a span error, like `highestbars(3)`.
+fn context_series_value(
+    env: &Env,
+    name: &str,
+    fn_name: &str,
+    span: Span,
+) -> Result<f64, EvalError> {
+    match env.get(name) {
+        Some(Value::Series(s)) => Ok(s.current()),
+        Some(Value::Int(i)) => Ok(*i as f64),
+        Some(Value::Float(f)) => Ok(*f),
+        Some(Value::Na) => Ok(f64::NAN),
+        Some(_) => Err(EvalError::at(
+            span,
+            format!("`{fn_name}`: `{name}` must be a series"),
+        )),
+        None => Err(EvalError::at(
+            span,
+            format!("`{fn_name}` requires the `{name}` series (only available under eval_bars)"),
+        )),
+    }
+}
+
+/// Wilder TR for one bar (bar 0 uses `h - l`; later bars need the previous
+/// close). `None` prev means "first bar or previous bar was na".
+/// Returns NaN when this bar's OHLC is na or the previous close is unknown.
+fn tr_of(h: f64, l: f64, c: f64, prev_c: Option<f64>, seen: bool) -> f64 {
+    let finite = h.is_finite() && l.is_finite() && c.is_finite();
+    if !finite {
+        return f64::NAN;
+    }
+    match prev_c {
+        Some(pc) if pc.is_finite() => (h - l).max((h - pc).abs()).max((l - pc).abs()),
+        Some(_) => f64::NAN,
+        None if !seen => h - l,
+        None => f64::NAN,
+    }
+}
+
+/// Advance `prev_c` bookkeeping for TR consumers; returns the TR for this bar.
+fn tr_step(h: f64, l: f64, c: f64, seen: &mut bool, prev_c: &mut Option<f64>) -> f64 {
+    let c_ok = c.is_finite();
+    let tr = tr_of(h, l, c, *prev_c, *seen);
+    *seen = true;
+    *prev_c = if c_ok { Some(c) } else { None };
+    tr
+}
+
+/// Wilder DM step for one bar. `zero_dm` selects the DI leg (`true`) vs the
+/// ADX leg (`false`) — they differ on bars with na OHLC, exactly as PYNE does:
+///
+/// - If the *previous* bar is na (bar 0 or after an na bar): `tr` is na and
+///   `+DM`/`-DM` are `0.0` (DI leg) or `na` (ADX leg). The bar contributes
+///   nothing to the RMAs.
+/// - If the *current* bar's high/low is na but the previous bar is finite:
+///   the DI leg coerces na → 0.0 and computes a real TR/DM; the ADX leg
+///   keeps na (TR/DM are na; the RMAs hold their previous values).
+/// - The current bar's close is stored (PYNE stores raw values) and only
+///   affects the *next* bar's TR.
+///
+/// `tr` is NaN whenever this bar feeds nothing to the RMA.
+fn dm_step(h: f64, l: f64, prev: Option<(f64, f64, f64)>, zero_dm: bool) -> (f64, f64, f64) {
+    let dm = if zero_dm { 0.0 } else { f64::NAN };
+    let (ph, pl, pc) = match prev {
+        Some(p) if p.0.is_finite() && p.1.is_finite() && p.2.is_finite() => p,
+        _ => return (f64::NAN, dm, dm),
+    };
+    // A na current-bar high/low poisons the ADX leg but is coerced to 0.0 by
+    // the DI leg (PYNE `_dmi_inc_update` vs `_adx_inc_update`).
+    let (hf, lf) = if zero_dm {
+        (
+            if h.is_nan() { 0.0 } else { h },
+            if l.is_nan() { 0.0 } else { l },
+        )
+    } else if h.is_nan() || l.is_nan() {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    } else {
+        (h, l)
+    };
+    let tr = (hf - lf).max((hf - pc).abs()).max((lf - pc).abs());
+    let hd = hf - ph;
+    let ld = pl - lf;
+    let pdm = if hd > ld && hd > 0.0 { hd } else { 0.0 };
+    let mdm = if ld > hd && ld > 0.0 { ld } else { 0.0 };
+    (tr, pdm, mdm)
+}
+
+fn mk_num(v: f64) -> Value {
+    if v.is_nan() {
+        Value::Na
+    } else {
+        Value::Float(v)
+    }
+}
+
+fn triple(a: f64, b: f64, c: f64) -> Value {
+    Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vec![
+        mk_num(a),
+        mk_num(b),
+        mk_num(c),
+    ])))
+}
+
+/// KC core shared by `ta.kc` and `ta.kcw`. `ema_src` is the EMA source (the
+/// `source` argument); `(h, l, c)` feed the ATR (context OHLC for the
+/// reference 3-arg form, the passed series for the legacy 4-arg form).
+/// Returns `(middle, upper, lower)`; all three are NaN until the EMA seeds.
+fn kc_core(
+    st: &mut TaState,
+    ema_src: f64,
+    h: f64,
+    l: f64,
+    c: f64,
+    len: usize,
+    mult: f64,
+) -> (f64, f64, f64) {
+    let TaState::Kc {
+        ema,
+        atr: atr_state,
+        seen,
+        prev_c,
+    } = st
+    else {
+        unreachable!()
+    };
+    let middle = ema.step(ema_src, len, 2.0 / (len as f64 + 1.0));
+    let tr = tr_step(h, l, c, seen, prev_c);
+    let atr = atr_state.step_skip_nan(tr, len, 1.0 / len as f64);
+    match middle {
+        None => (f64::NAN, f64::NAN, f64::NAN),
+        Some(m) => {
+            // PYNE: atr still warming up (None) → zero-width channel around
+            // the mid line; a finite ATR widens it; NaN ATR poisons the bands.
+            let width = match atr {
+                None => 0.0,
+                Some(a) => a * mult,
+            };
+            (m, m + width, m - width)
+        }
+    }
+}
+
+/// Parse the KC argument list. Returns `(ema_src, atr_h, atr_l, atr_c, len, mult)`.
+fn kc_args(
+    args: &[Value],
+    env: &Env,
+    span: Span,
+    name: &str,
+) -> Result<(f64, f64, f64, f64, usize, f64), EvalError> {
+    let err = || {
+        EvalError::at(
+            span,
+            format!("`{name}` takes (source, length, mult) or (high, low, close, length[, mult])"),
+        )
+    };
+    let parse_mult = |v: Option<&Value>| -> Result<f64, EvalError> {
+        match v {
+            None => Ok(1.0),
+            Some(Value::Int(i)) => Ok(*i as f64),
+            Some(Value::Float(f)) => Ok(*f),
+            Some(Value::Na) => Ok(f64::NAN),
+            Some(_) => Err(EvalError::at(
+                span,
+                format!("`{name}` mult must be a number"),
+            )),
+        }
+    };
+    match args.len() {
+        3 => {
+            if !is_period_like(&args[1]) {
+                return Err(err());
+            }
+            let len = required_positive(args, 1, name, span)?;
+            let src = src_val(&args[0]);
+            let mult = parse_mult(Some(&args[2]))?;
+            let h = context_series_value(env, "high", name, span)?;
+            let l = context_series_value(env, "low", name, span)?;
+            // PYNE `_kc_inc_update` feeds the ATR the *source* as its close
+            // leg (context high/low only), not the context close.
+            Ok((src, h, l, src, len, mult))
+        }
+        4 | 5 => {
+            let h = src_val(&args[0]);
+            let l = src_val(&args[1]);
+            let c = src_val(&args[2]);
+            let len = required_positive(args, 3, name, span)?;
+            let mult = parse_mult(args.get(4))?;
+            Ok((c, h, l, c, len, mult))
+        }
+        _ => Err(err()),
+    }
+}
+
+/// Parse `supertrend` arguments → `(high, low, close, factor, atr_period)`.
+fn supertrend_args(
+    args: &[Value],
+    env: &Env,
+    span: Span,
+) -> Result<(f64, f64, f64, f64, usize), EvalError> {
+    let name = "ta.supertrend";
+    match args.len() {
+        2 => {
+            let factor = match &args[0] {
+                Value::Int(i) => *i as f64,
+                Value::Float(f) => *f,
+                _ => {
+                    return Err(EvalError::at(
+                        span,
+                        "`ta.supertrend` takes (factor, atrPeriod); factor must be a number",
+                    ))
+                }
+            };
+            let atr_len = match integral_arg(&args[1]) {
+                Some(i) if i >= 1 => i as usize,
+                _ => {
+                    return Err(EvalError::at(
+                        span,
+                        "`ta.supertrend` atrPeriod must be a positive integer",
+                    ))
+                }
+            };
+            let h = context_series_value(env, "high", name, span)?;
+            let l = context_series_value(env, "low", name, span)?;
+            let c = context_series_value(env, "close", name, span)?;
+            Ok((h, l, c, factor, atr_len))
+        }
+        n if n >= 4 => {
+            let h = src_val(&args[0]);
+            let l = src_val(&args[1]);
+            let atr_len = match integral_arg(&args[2]) {
+                Some(i) if i >= 1 => i as usize,
+                _ => {
+                    return Err(EvalError::at(
+                        span,
+                        "`ta.supertrend` length must be a positive integer",
+                    ))
+                }
+            };
+            let factor = match args.get(3) {
+                Some(Value::Int(i)) => *i as f64,
+                Some(Value::Float(f)) => *f,
+                _ => 3.0,
+            };
+            // Legacy form closes on the context close when available.
+            let c = match env.get("close") {
+                Some(Value::Series(s)) => s.current(),
+                Some(Value::Int(i)) => *i as f64,
+                Some(Value::Float(f)) => *f,
+                _ => h,
+            };
+            Ok((h, l, c, factor, atr_len))
+        }
+        _ => Err(EvalError::at(
+            span,
+            "`ta.supertrend` takes (factor, atrPeriod) or (high, low, length, multiplier)",
+        )),
+    }
+}
+
+/// Parse alma's offset/sigma: int/float/bool honored; na or anything else
+/// falls back to the PYNE default (0.85 / 6.0).
+fn alma_param(v: Option<&Value>, default: f64) -> f64 {
+    match v {
+        Some(Value::Int(i)) => *i as f64,
+        Some(Value::Float(f)) => *f,
+        Some(Value::Bool(b)) => *b as i64 as f64,
+        _ => default,
     }
 }
