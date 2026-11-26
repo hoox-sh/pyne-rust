@@ -146,9 +146,12 @@ fn unknown_member_errors_with_span() {
 }
 
 #[test]
-fn namespace_shadowing_user_binding_wins() {
-    // user binding named `math` shadows the builtin namespace
-    let err = run_err("math = 3\nmath.abs(1)\n");
+fn namespace_member_wins_over_shadowing_binding() {
+    // Slice 15a / PYNE qualified-path rule: a known `ns.member` resolves
+    // against the built-in namespace even when a local shadows `ns`.
+    assert_eq!(run("math = 3\nmath.abs(-1)\n"), Value::Float(1.0));
+    // Unknown members fall back to the user binding (member-access error).
+    let err = run_err("math = 3\nmath.bogus\n");
     assert!(err.message.contains("member access"), "{err}");
 }
 

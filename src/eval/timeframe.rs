@@ -461,6 +461,30 @@ fn int_seconds_arg(v: &Value, span: Span) -> Result<i64, EvalError> {
 
 const SUPPORTED: &str = "`period`, `main_period`, `multiplier`, `isintraday`, `isdaily`, `isweekly`, `ismonthly`, `isseconds`, `isinseconds`, `isminutes`, `ishours`, `isdwm`, `in_seconds`, `from_seconds`, `change`";
 
+/// Member probe for the PYNE qualified-path rule (`timeframe.<attr>` known
+/// to the built-in namespace, regardless of any local shadowing). Pure;
+/// must stay in sync with `member` above.
+pub(crate) fn member_known(attr: &str) -> bool {
+    matches!(
+        attr,
+        "period"
+            | "main_period"
+            | "multiplier"
+            | "isintraday"
+            | "isdaily"
+            | "isweekly"
+            | "ismonthly"
+            | "isseconds"
+            | "isinseconds"
+            | "isminutes"
+            | "ishours"
+            | "isdwm"
+            | "in_seconds"
+            | "from_seconds"
+            | "change"
+    )
+}
+
 /// Resolve `timeframe.<attr>` against the chart timeframe in `meta`.
 pub(crate) fn member(meta: &BarMeta, attr: &str, span: Span) -> Result<Value, EvalError> {
     let f = period_flags(&meta.timeframe);

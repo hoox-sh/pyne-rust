@@ -1291,6 +1291,115 @@ macro_rules! ev {
     };
 }
 
+/// `span` for a synthetic member probe; the span only reaches error
+/// values that are discarded by the membership probe.
+const ZERO_SPAN: Span = Span {
+    start: 0,
+    end: 0,
+    line: 0,
+    column: 0,
+};
+
+/// Pure probe: is `attr` a known member of built-in namespace `ns`?
+///
+/// PYNE's qualified-path rule resolves `ns.member` against the built-in
+/// namespace registry *before* looking at any local binding of `ns`; this
+/// predicate is the membership question behind that rule. It never errors
+/// and never touches the environment. Keep in sync with
+/// [`resolve_namespace_member`] — a member accepted here must resolve there.
+pub(crate) fn namespace_member_known(ns: &str, attr: &str) -> bool {
+    match ns {
+        "barstate" => matches!(
+            attr,
+            "isfirst"
+                | "islast"
+                | "isnew"
+                | "ishistory"
+                | "isconfirmed"
+                | "isrealtime"
+                | "islastconfirmedhistory"
+        ),
+        "timeframe" => timeframe::member_known(attr),
+        "strategy" => strategy::member_known(attr),
+        _ => builtins::namespace_member(ns, attr, ZERO_SPAN).is_ok(),
+    }
+}
+
+/// Resolve `ns.member` against the built-in namespace `ns`.
+/// Shared by the interpreter's normal attribute path (receiver is the
+/// `Value::Namespace`) and the qualified-path shortcut for shadowed bases.
+fn resolve_namespace_member(
+    ns: &str,
+    attr: &str,
+    env: &Env,
+    span: Span,
+) -> Result<Value, EvalError> {
+    match ns {
+        "barstate" => {
+            // PYNE host (host.py, historical replay): isnew/ishistory/
+            // isconfirmed are true, isrealtime is false, and
+            // islastconfirmedhistory == islast.
+            let meta = env.bar_meta_cloned();
+            let is_last = meta.index + 1 >= meta.total;
+            let v = match attr {
+                "isfirst" => Value::Bool(meta.index == 0),
+                "islast" => Value::Bool(is_last),
+                "isnew" => Value::Bool(true),
+                "ishistory" => Value::Bool(true),
+                "isconfirmed" => Value::Bool(true),
+                "isrealtime" => Value::Bool(false),
+                "islastconfirmedhistory" => Value::Bool(is_last),
+                _ => {
+                    return Err(EvalError::at(
+                        span,
+                        format!(
+                            "unknown member `barstate.{attr}` (supported: `isfirst`, `islast`, `isnew`, `ishistory`, `isconfirmed`, `isrealtime`, `islastconfirmedhistory`)"
+                        ),
+                    ))
+                }
+            };
+            Ok(v)
+        }
+        "timeframe" => {
+            // PYNE host parity: flat `timeframe.*` context keys derived
+            // from the chart timeframe (`_period_flags`).
+            let meta = env.bar_meta_cloned();
+            timeframe::member(&meta, attr, span)
+        }
+        "strategy" => {
+            // Strategy state reads (per-bar series) and the
+            // strategy.entry/close/close_all builtin handles.
+            strategy::member(env, attr, span)
+        }
+        _ => builtins::namespace_member(ns, attr, span),
+    }
+}
+
+/// PYNE qualified-path rule (slice 15a): when the attribute's base is a bare
+/// name that is a built-in namespace and `ns.member` is a known member, the
+/// namespace member wins over any same-named local/parameter binding —
+/// PYNE resolves the qualified path against its builtin registry/context
+/// before ever evaluating the base expression.
+///
+/// Returns `None` when the member is not a known member of the namespace;
+/// the caller then falls back to evaluating the base (the user binding
+/// governs: user field access, or a member-access error).
+fn qualified_namespace_member(
+    value: &Expr,
+    attr: &str,
+    env: &Env,
+    span: Span,
+) -> Option<Result<Value, EvalError>> {
+    let Expr::Name(n) = value else {
+        return None;
+    };
+    let ns = n.id.as_str();
+    if !namespace_member_known(ns, attr) {
+        return None;
+    }
+    Some(resolve_namespace_member(ns, attr, env, span))
+}
+
 fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
     match expr {
         Expr::Constant(c) => Ok(Flow::Value(Some(const_value(c)))),
@@ -1645,47 +1754,18 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
             }
         }
         Expr::Attribute(a) => {
+            // PYNE qualified-path rule (slice 15a): a known `ns.member`
+            // resolves against the built-in namespace even when a
+            // local/parameter shadows `ns`. Only an unknown member falls back
+            // to evaluating the base (user binding wins: field access, or a
+            // member-access error for non-object bindings).
+            if let Some(res) = qualified_namespace_member(&a.value, &a.attr, env, a.span) {
+                return res.map(|v| Flow::Value(Some(v)));
+            }
             let base = ev!(env, &a.value);
             match base {
-                Value::Namespace("barstate") => {
-                    let meta = env.bar_meta_cloned();
-                    // PYNE host (host.py, historical replay): isnew/ishistory/
-                    // isconfirmed are true, isrealtime is false, and
-                    // islastconfirmedhistory == islast.
-                    let is_last = meta.index + 1 >= meta.total;
-                    let v = match a.attr.as_str() {
-                        "isfirst" => Value::Bool(meta.index == 0),
-                        "islast" => Value::Bool(is_last),
-                        "isnew" => Value::Bool(true),
-                        "ishistory" => Value::Bool(true),
-                        "isconfirmed" => Value::Bool(true),
-                        "isrealtime" => Value::Bool(false),
-                        "islastconfirmedhistory" => Value::Bool(is_last),
-                        _ => {
-                            return Err(EvalError::at(
-                                a.span,
-                                format!(
-                                    "unknown member `barstate.{}` (supported: `isfirst`, `islast`, `isnew`, `ishistory`, `isconfirmed`, `isrealtime`, `islastconfirmedhistory`)",
-                                    a.attr
-                                ),
-                            ))
-                        }
-                    };
-                    Ok(Flow::Value(Some(v)))
-                }
-                Value::Namespace("timeframe") => {
-                    // PYNE host parity: flat `timeframe.*` context keys derived
-                    // from the chart timeframe (`_period_flags`).
-                    let meta = env.bar_meta_cloned();
-                    timeframe::member(&meta, &a.attr, a.span).map(|v| Flow::Value(Some(v)))
-                }
-                Value::Namespace("strategy") => {
-                    // Strategy state reads (per-bar series) and the
-                    // strategy.entry/close/close_all builtin handles.
-                    strategy::member(env, &a.attr, a.span).map(|v| Flow::Value(Some(v)))
-                }
                 Value::Namespace(ns) => {
-                    builtins::namespace_member(ns, &a.attr, a.span).map(|v| Flow::Value(Some(v)))
+                    resolve_namespace_member(ns, &a.attr, env, a.span).map(|v| Flow::Value(Some(v)))
                 }
                 Value::Library(lib) => crate::library::library_member(&lib, &a.attr, a.span)
                     .map(|v| Flow::Value(Some(v))),

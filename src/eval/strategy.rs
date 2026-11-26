@@ -781,6 +781,50 @@ fn value_to_string(v: &Value) -> String {
 const SUPPORTED_MEMBERS: &str = "position_size, position_avg_price, equity, netprofit, openprofit, closedtrades, opentrades, wintrades, losstrades, initial_capital, account_currency";
 const SUPPORTED_CALLS: &str = "entry, close, close_all, exit";
 
+/// Member probe for the PYNE qualified-path rule (`strategy.<attr>` known to
+/// the built-in namespace, regardless of any local shadowing). Includes the
+/// declared-but-unimplemented calls (`order`, `cancel`, `cancel_all`): they
+/// are registered builtins in PYNE, so they resolve (and error) as the
+/// namespace, never as the shadowing local. Must stay in sync with
+/// [`member`].
+pub(crate) fn member_known(attr: &str) -> bool {
+    const KNOWN: &[&str] = &[
+        "entry",
+        "close",
+        "close_all",
+        "exit",
+        "order",
+        "cancel",
+        "cancel_all",
+        "position_size",
+        "position_avg_price",
+        "equity",
+        "netprofit",
+        "openprofit",
+        "closedtrades",
+        "opentrades",
+        "wintrades",
+        "losstrades",
+        "initial_capital",
+        "account_currency",
+    ];
+    if KNOWN.contains(&attr) {
+        return true;
+    }
+    // Declaration-time constants and nested namespaces (strategy.oca, .direction, .commission).
+    super::builtins::namespace_member(
+        "strategy",
+        attr,
+        crate::lexer::Span {
+            start: 0,
+            end: 0,
+            line: 0,
+            column: 0,
+        },
+    )
+    .is_ok()
+}
+
 /// Resolve `strategy.<attr>`. Function members come back as `Value::Builtin`
 /// (the call path dispatches on the tag); state reads come back as per-bar
 /// `Series` (numeric) or scalar constants (`initial_capital`/`account_currency`).

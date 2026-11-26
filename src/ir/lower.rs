@@ -67,6 +67,15 @@ pub(crate) const BAR_SEED_NAMES: &[&str] = &[
     "open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "hlcc4",
 ];
 
+/// Built-in namespace seed name → its `&'static str`, or `None` for
+/// non-namespace seeds. Used by the qualified-path rule in `expr()`.
+fn seed_namespace(name: &str) -> Option<&'static str> {
+    GLOBAL_SEEDS.iter().find_map(|(n, v)| match v {
+        Value::Namespace(ns) if *n == name => Some(*ns),
+        _ => None,
+    })
+}
+
 const MAX_LOOP_ITERS: u64 = 1_000_000;
 
 pub fn lower_script(script: &Script) -> Result<Module, IrError> {
@@ -149,6 +158,7 @@ enum ConstKey {
     Float(u64),
     Str(String),
     Color(String),
+    Namespace(&'static str),
 }
 
 impl ConstKey {
@@ -160,6 +170,7 @@ impl ConstKey {
             Value::Float(f) => ConstKey::Float(f.to_bits()),
             Value::Str(s) => ConstKey::Str(s.clone()),
             Value::Color(c) => ConstKey::Color(c.clone()),
+            Value::Namespace(ns) => ConstKey::Namespace(ns),
             _ => return None,
         })
     }
@@ -1255,6 +1266,21 @@ impl Lowerer {
                 Ok(())
             }
             Expr::Attribute(a) => {
+                // PYNE qualified-path rule (slice 15a): a known
+                // `ns.member` resolves against the built-in namespace even
+                // when a local shadows `ns`. Push the namespace value
+                // directly instead of evaluating the (shadowed) base.
+                if let Expr::Name(n) = a.value.as_ref() {
+                    if let Some(ns) = seed_namespace(&n.id) {
+                        if crate::eval::namespace_member_known(ns, &a.attr) {
+                            let k = self.intern_const(Value::Namespace(ns))?;
+                            self.emit(Op::Const(k), k, a.span);
+                            let idx = self.intern_string(&a.attr);
+                            self.emit(Op::GetAttr(idx), idx, a.span);
+                            return Ok(());
+                        }
+                    }
+                }
                 self.expr(&a.value)?;
                 let idx = self.intern_string(&a.attr);
                 self.emit(Op::GetAttr(idx), idx, a.span);
