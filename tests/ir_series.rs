@@ -497,3 +497,74 @@ fn empty_tuple_and_array_roundtrip_per_bar() {
     let t = bars3();
     assert_parity("x = array.from(close)\narray.size(x)\n", &t);
 }
+
+#[test]
+fn derived_source_series_values() {
+    let bars = bars3();
+    let cases: &[(&str, [f64; 3])] = &[
+        ("hl2\n", [10.5, 13.0, 14.5]),
+        (
+            "hlc3\n",
+            [
+                (12.0 + 9.0 + 11.0) / 3.0,
+                (15.0 + 11.0 + 14.0) / 3.0,
+                (16.0 + 13.0 + 13.0) / 3.0,
+            ],
+        ),
+        (
+            "ohlc4\n",
+            [
+                (10.0 + 12.0 + 9.0 + 11.0) / 4.0,
+                (12.0 + 15.0 + 11.0 + 14.0) / 4.0,
+                (14.0 + 16.0 + 13.0 + 13.0) / 4.0,
+            ],
+        ),
+        (
+            "hlcc4\n",
+            [
+                (12.0 + 9.0 + 11.0 + 11.0) / 4.0,
+                (15.0 + 11.0 + 14.0 + 14.0) / 4.0,
+                (16.0 + 13.0 + 13.0 + 13.0) / 4.0,
+            ],
+        ),
+    ];
+    for (src, expected) in cases {
+        let script = parse(src).unwrap();
+        let out = eval_bars_full(&script, &bars).unwrap();
+        for (bar, (v, want)) in out.values.iter().zip(expected.iter()).enumerate() {
+            assert_eq!(*v, Value::Float(*want), "bar {bar} of {src:?}");
+        }
+    }
+}
+
+#[test]
+fn derived_source_series_history() {
+    let bars = bars3();
+    let script = parse("hl2[1]\n").unwrap();
+    let out = eval_bars_full(&script, &bars).unwrap();
+    assert!(matches!(out.values[0], Value::Na));
+    assert_eq!(out.values[1], Value::Float(10.5));
+    assert_eq!(out.values[2], Value::Float(13.0));
+
+    let script = parse("ohlc4[1]\n").unwrap();
+    let out = eval_bars_full(&script, &bars).unwrap();
+    assert!(matches!(out.values[0], Value::Na));
+    assert_eq!(out.values[1], Value::Float(10.5));
+    assert_eq!(out.values[2], Value::Float(13.0));
+}
+
+#[test]
+fn derived_source_series_ir_parity() {
+    let t = bars3();
+    battery(&[
+        ("hl2\n", &t),
+        ("hlc3\n", &t),
+        ("ohlc4\n", &t),
+        ("hlcc4\n", &t),
+        ("hl2[1]\n", &t),
+        ("hlc3[1] + hl2[1]\n", &t),
+        ("ta.sma(hl2, 2)\n", &t),
+        ("ohlc4 - ohlc4[1]\n", &t),
+        ("hlcc4 > open\n", &t),
+    ]);
+}

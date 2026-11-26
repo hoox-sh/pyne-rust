@@ -462,6 +462,10 @@ impl Env {
         global.insert("timeframe".to_string(), Value::Namespace("timeframe"));
         global.insert("ta".to_string(), Value::Namespace("ta"));
         global.insert("request".to_string(), Value::Namespace("request"));
+        global.insert("color".to_string(), Value::Namespace("color"));
+        global.insert("format".to_string(), Value::Namespace("format"));
+        global.insert("currency".to_string(), Value::Namespace("currency"));
+        global.insert("strategy".to_string(), Value::Namespace("strategy"));
         global.insert("time".to_string(), Value::Int(0));
         global.insert("bar_index".to_string(), Value::Int(0));
         Env {
@@ -2652,6 +2656,39 @@ pub fn eval_bars_full_with_timeframe(
     let volumes: Vec<f64> = bars.iter().map(|b| b.volume).collect();
 
     let session = std::rc::Rc::new(std::cell::RefCell::new(BarSession::default()));
+    // Pine derived source series (hl2/hlc3/ohlc4/hlcc4), per-bar OHLCV combos.
+    let derived_cols: Vec<(&str, Vec<f64>)> = vec![
+        ("hl2", bars.iter().map(|b| (b.high + b.low) / 2.0).collect()),
+        (
+            "hlc3",
+            bars.iter()
+                .map(|b| (b.high + b.low + b.close) / 3.0)
+                .collect(),
+        ),
+        (
+            "ohlc4",
+            bars.iter()
+                .map(|b| (b.open + b.high + b.low + b.close) / 4.0)
+                .collect(),
+        ),
+        (
+            "hlcc4",
+            bars.iter()
+                .map(|b| (b.high + b.low + b.close + b.close) / 4.0)
+                .collect(),
+        ),
+    ];
+    type SeriesBuf = std::rc::Rc<std::cell::RefCell<Vec<f64>>>;
+    let derived: Vec<(&str, SeriesBuf, Vec<f64>)> = derived_cols
+        .into_iter()
+        .map(|(n, col)| {
+            (
+                n,
+                std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len()))),
+                col,
+            )
+        })
+        .collect();
     // OHLCV buffers are shared with the `close`-family series values so
     // `close[1]` and derived series all index absolute bars.
     let mut ohlcv: Vec<(&str, std::rc::Rc<std::cell::RefCell<Vec<f64>>>)> = [
@@ -2696,6 +2733,13 @@ pub fn eval_bars_full_with_timeframe(
             .iter_mut()
             .zip([&opens, &highs, &lows, &closes, &volumes])
         {
+            buf.borrow_mut().push(column[i]);
+            env.define(
+                name,
+                Value::Series(Series::from_buf(std::rc::Rc::clone(buf))),
+            );
+        }
+        for (name, buf, column) in &derived {
             buf.borrow_mut().push(column[i]);
             env.define(
                 name,

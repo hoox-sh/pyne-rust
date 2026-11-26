@@ -18,6 +18,29 @@
 //!   `_merge_via_kwarg_order`. Non-`defval` slots are UI metadata and are
 //!   accepted but ignored (headless). A missing `defval` yields the built-in
 //!   per-kind default.
+//! - Constant namespaces (slice 7c): `format.*`, `currency.*`, `color.*` and
+//!   `strategy.*` (declaration kwargs / enum sentinels; no order API).
+//!   - `format` is a closed set: `mintick`, `price`, `volume`, `percent`,
+//!     `inherit`, each evaluating to its own name (PYNE `_MATH_CONSTANTS`;
+//!     `inherit` is a compiler-only fold in PYNE, kept for corpus parity).
+//!     Anything else is an error.
+//!   - `currency.*` is an OPEN set: `currency.<name>` → `"<name>"` for any
+//!     member name (PYNE's compiler folds `currency.X` to `"X"` via `_STUB_NS`;
+//!     its evaluator leaves it `na`). We follow the compiler arm so
+//!     declaration kwargs round-trip (`currency=currency.USD` → `"USD"`).
+//!     PYNE defines no closed currency list; none was invented here.
+//!   - `color` holds the Pine v6 named colors (`_NAMED_COLORS`, lowercase
+//!     hex) plus the `color.new` / `color.rgb` builders. Opaque colors
+//!     print as `#rrggbb`, translucent ones as `#rrggbbaa` (8-digit);
+//!     PYNE always prints 8. Comparisons are byte-wise in this engine.
+//!   - `strategy.*` holds declaration sentinels as strings (`long`/`short`,
+//!     `fixed`, `percent_of_equity`, `oca.*`, `direction.*`,
+//!     `commission.percent|cash_per_order|cash_per_contract`,
+//!     `avg_price_*`). `strategy.cash` is the sentinel string `"cash"` here;
+//!     PYNE returns a `_pine_qty_type`-tagged free-cash float, but there is
+//!     no strategy runtime in this engine, so a string sentinel is recorded.
+//!     PYNE's `strategy.commission.cash` does not exist (only
+//!     `cash_per_order`/`cash_per_contract` are defined).
 //! - Nothing here mutates state; these are all pure functions.
 
 use super::{EvalError, Value};
@@ -340,6 +363,113 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             return Ok(Value::Builtin(Box::leak(
                 format!("ta.{member}").into_boxed_str(),
             )));
+        }
+        // ── constant namespaces (slice 7c) ──
+        // PYNE `_MATH_CONSTANTS`: format.* map to their member name as a
+        // string. `inherit` has no evaluator constant (compiler-only) but the
+        // corpus uses it; the compiler folds it to "inherit", so we do too.
+        "format" => match member {
+            "mintick" | "price" | "volume" | "percent" | "inherit" => {
+                return Ok(Value::Str(member.to_string()));
+            }
+            _ => {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "unknown member `format.{member}` (supported: mintick, price, volume, percent, inherit)"
+                    ),
+                ))
+            }
+        },
+        // PYNE defines no closed currency set: the compiler folds
+        // `currency.X` to the string "X" (`_STUB_NS` in compiler.py), and the
+        // evaluator leaves it na. We follow the compiler arm (values like
+        // "USD" survive intact into declaration kwargs). Open set on purpose —
+        // no invented list.
+        "currency" => return Ok(Value::Str(member.to_string())),
+        // PYNE `_NAMED_COLORS` (Pine v6 named colors) + color.new/color.rgb.
+        "color" => {
+            if let Some((_, hex)) = NAMED_COLORS.iter().find(|(n, _)| *n == member) {
+                return Ok(Value::Color((*hex).to_string()));
+            }
+            return match member {
+                "new" => Ok(Value::Builtin("color.new")),
+                "rgb" => Ok(Value::Builtin("color.rgb")),
+                _ => Err(EvalError::at(
+                    span,
+                    format!(
+                        "unknown member `color.{member}` (supported: {}, new, rgb)",
+                        NAMED_COLORS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
+                    ),
+                )),
+            };
+        }
+        // PYNE `strategy_constants.py`: declaration-kwarg sentinels. No
+        // strategy order/close/entry API here — constants only.
+        "strategy" => {
+            return match member {
+                "long" => Ok(Value::Str("long".to_string())),
+                "short" => Ok(Value::Str("short".to_string())),
+                // PYNE registers `strategy.cash` as the free-cash series
+                // (dual-tagged for default_qty_type matching); with no
+                // strategy runtime in this engine we surface the sentinel
+                // string the strategy normalizer stores. Documented.
+                "cash" => Ok(Value::Str("cash".to_string())),
+                "fixed" => Ok(Value::Str("fixed".to_string())),
+                "percent_of_equity" => Ok(Value::Str("percent_of_equity".to_string())),
+                "avg_price_stock" => Ok(Value::Str("stock".to_string())),
+                "avg_price_futures" => Ok(Value::Str("futures".to_string())),
+                "avg_price_inverse" => Ok(Value::Str("inverse".to_string())),
+                "oca" => Ok(Value::Namespace("strategy.oca")),
+                "direction" => Ok(Value::Namespace("strategy.direction")),
+                "commission" => Ok(Value::Namespace("strategy.commission")),
+                _ => Err(EvalError::at(
+                    span,
+                    format!(
+                        "unknown member `strategy.{member}` (supported: long, short, cash, fixed, percent_of_equity, avg_price_stock, avg_price_futures, avg_price_inverse, oca.*, direction.*, commission.*)"
+                    ),
+                )),
+            };
+        }
+        "strategy.oca" => {
+            return match member {
+                "none" => Ok(Value::Str("none".to_string())),
+                "cancel" => Ok(Value::Str("cancel".to_string())),
+                "reduce" => Ok(Value::Str("reduce".to_string())),
+                _ => Err(EvalError::at(
+                    span,
+                    format!(
+                        "unknown member `strategy.oca.{member}` (supported: none, cancel, reduce)"
+                    ),
+                )),
+            };
+        }
+        "strategy.direction" => {
+            return match member {
+                "long" => Ok(Value::Str("long".to_string())),
+                "short" => Ok(Value::Str("short".to_string())),
+                "all" => Ok(Value::Str("all".to_string())),
+                _ => Err(EvalError::at(
+                    span,
+                    format!(
+                        "unknown member `strategy.direction.{member}` (supported: long, short, all)"
+                    ),
+                )),
+            };
+        }
+        "strategy.commission" => {
+            // PYNE has cash_per_order / cash_per_contract (no `.cash`).
+            return match member {
+                "percent" => Ok(Value::Str("percent".to_string())),
+                "cash_per_order" => Ok(Value::Str("cash_per_order".to_string())),
+                "cash_per_contract" => Ok(Value::Str("cash_per_contract".to_string())),
+                _ => Err(EvalError::at(
+                    span,
+                    format!(
+                        "unknown member `strategy.commission.{member}` (supported: percent, cash_per_order, cash_per_contract)"
+                    ),
+                )),
+            };
         }
         "ta" => {}
         "request" => {
@@ -919,6 +1049,8 @@ pub fn call_builtin(tag: &str, args: Vec<Value>, span: Span) -> Result<Value, Ev
         // Named args for input.* are merged by `call_input`; a bare
         // positional-only call reaches here with args == positional.
         _ if tag.starts_with("input.") => input_typed(tag, &args, span),
+        "color.new" => color_new(&args, span),
+        "color.rgb" => color_rgb(&args, span),
         _ => Err(EvalError::at(span, format!("unknown builtin `{tag}`"))),
     }
 }
@@ -1069,6 +1201,204 @@ pub(crate) fn call_input(
             input_typed(tag, args, span)
         }
     }
+}
+
+// ───────────────────────────── color constants (PYNE _NAMED_COLORS) ─────────────────────────────
+// Lowercase hex: this engine compares `Value::Color` strings byte-wise, so all
+// colors produced here are lowercase (PYNE compares colors byte-wise too, after
+// normalizing through `Color`). `grey` is PYNE's alias of `gray`.
+const NAMED_COLORS: &[(&str, &str)] = &[
+    ("red", "#f23645"),
+    ("green", "#22ab94"),
+    ("blue", "#2962ff"),
+    ("black", "#000000"),
+    ("white", "#ffffff"),
+    ("gray", "#787b86"),
+    ("grey", "#787b86"),
+    ("orange", "#ff6d00"),
+    ("purple", "#7b1fa2"),
+    ("yellow", "#fdd835"),
+    ("aqua", "#00bcd4"),
+    ("fuchsia", "#e040fb"),
+    ("lime", "#00e676"),
+    ("maroon", "#880e4f"),
+    ("navy", "#311b92"),
+    ("olive", "#808000"),
+    ("silver", "#b2b5be"),
+    ("teal", "#089981"),
+];
+
+fn hex_byte(s: &str) -> Option<i64> {
+    i64::from_str_radix(s, 16).ok()
+}
+
+fn parse_hex_color(hex: &str) -> Option<(i64, i64, i64, i64)> {
+    match hex.len() {
+        6 => Some((
+            hex_byte(hex.get(0..2)?)?,
+            hex_byte(hex.get(2..4)?)?,
+            hex_byte(hex.get(4..6)?)?,
+            255,
+        )),
+        8 => Some((
+            hex_byte(hex.get(0..2)?)?,
+            hex_byte(hex.get(2..4)?)?,
+            hex_byte(hex.get(4..6)?)?,
+            hex_byte(hex.get(6..8)?)?,
+        )),
+        _ => None,
+    }
+}
+
+/// PYNE `_parse_color_string`: `rgb()`/`rgba()` strings, named colors
+/// (optionally `color.`-prefixed), or hex with optional leading `#`.
+/// Case-insensitive. Alpha in `rgba()` may be 0–1 (fraction of 255, rounded)
+/// or 0–255.
+fn parse_color_str(s: &str) -> Option<(i64, i64, i64, i64)> {
+    let raw = s.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if let Some(inner) = lower
+        .strip_prefix("rgba(")
+        .or_else(|| lower.strip_prefix("rgb("))
+        .and_then(|r| r.strip_suffix(')'))
+    {
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if parts.len() != 3 && parts.len() != 4 {
+            return None;
+        }
+        let channel = |i: usize| -> Option<i64> {
+            let v: f64 = parts[i].parse().ok()?;
+            if !v.is_finite() {
+                return None;
+            }
+            Some(v.trunc().clamp(0.0, 255.0) as i64)
+        };
+        let (r, g, b) = (channel(0)?, channel(1)?, channel(2)?);
+        let a = match parts.get(3) {
+            None => 255,
+            Some(p) => {
+                let v: f64 = p.parse().ok()?;
+                if !v.is_finite() {
+                    return None;
+                }
+                if (0.0..=1.0).contains(&v) {
+                    (v * 255.0).round() as i64
+                } else {
+                    v.round().clamp(0.0, 255.0) as i64
+                }
+            }
+        };
+        return Some((r, g, b, a));
+    }
+    let name = lower
+        .strip_prefix("color.")
+        .unwrap_or(lower.as_str())
+        .trim();
+    if let Some((_, hex)) = NAMED_COLORS.iter().find(|(n, _)| *n == name) {
+        return parse_hex_color(hex.trim_start_matches('#'));
+    }
+    let hex = lower.strip_prefix('#').unwrap_or(lower.as_str());
+    parse_hex_color(hex)
+}
+
+/// PYNE renders 8-digit hex always; this engine renders 6-digit when opaque
+/// (`#rrggbb`) and 8-digit (`#rrggbbaa`) otherwise — matching the golden
+/// `color:#rrggbb` convention.
+fn fmt_color(r: i64, g: i64, b: i64, a: i64) -> String {
+    if a >= 255 {
+        format!("#{r:02x}{g:02x}{b:02x}")
+    } else {
+        format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+    }
+}
+
+fn packed_rgba(v: f64) -> (i64, i64, i64, i64) {
+    let v = v as i128;
+    (
+        ((v >> 24) & 0xff) as i64,
+        ((v >> 16) & 0xff) as i64,
+        ((v >> 8) & 0xff) as i64,
+        (v & 0xff) as i64,
+    )
+}
+
+/// Alpha from a Pine transparency percentage (0 = opaque … 100 = invisible).
+/// `round` matches PYNE `color.rgb`; `apply_transp_new` truncates like
+/// PYNE `color.new` does (`int(255 * (1 - t / 100))`).
+fn alpha_from_transp(t: f64, round_instead_of_trunc: bool) -> i64 {
+    let t = t.trunc().clamp(0.0, 100.0);
+    let a = 255.0 * (1.0 - t / 100.0);
+    let a = if round_instead_of_trunc {
+        a.round()
+    } else {
+        a.trunc()
+    };
+    (a as i64).clamp(0, 255)
+}
+
+/// `color.new(color, transp?)` — PYNE `color_new`: na color → na; transp na →
+/// left unchanged; other non-numeric transp is ignored (PYNE swallows it).
+fn color_new(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    arity("color.new", args, 1, 2, span)?;
+    let (r, g, b, a0) = match &args[0] {
+        Value::Na => return Ok(Value::Na),
+        Value::Str(s) | Value::Color(s) => parse_color_str(s)
+            .ok_or_else(|| EvalError::at(span, format!("color.new: invalid color {s:?}")))?,
+        other => match coerce_num(other) {
+            Some(v) => packed_rgba(v),
+            None => {
+                return Err(EvalError::at(
+                    span,
+                    format!("color.new: unsupported color {}", super::type_name(other)),
+                ))
+            }
+        },
+    };
+    let a = match args.get(1) {
+        None | Some(Value::Na) => a0,
+        Some(t) => match coerce_num(t) {
+            Some(tv) if tv.is_finite() => alpha_from_transp(tv, false),
+            _ => a0, // PYNE ignores a non-numeric transp
+        },
+    };
+    Ok(Value::Color(fmt_color(r, g, b, a)))
+}
+
+/// `color.rgb(r, g, b, transp?, a?)` — PYNE `color_rgb`: `transp` is 0–100
+/// (rounded), `a` (0–255, truncated) wins over `transp` when both are given.
+/// na in r/g/b propagates na; na transp leaves alpha at 255.
+fn color_rgb(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    arity("color.rgb", args, 3, 5, span)?;
+    let mut chans = [0i64; 3];
+    for (i, slot) in chans.iter_mut().enumerate() {
+        match num_arg(&args[i], "color.rgb", span)? {
+            None => return Ok(Value::Na),
+            Some(v) => *slot = v.trunc().clamp(0.0, 255.0) as i64,
+        }
+    }
+    let mut a: i64 = match args.get(3) {
+        None | Some(Value::Na) => 255,
+        Some(t) => match coerce_num(t) {
+            Some(tv) if tv.is_finite() => alpha_from_transp(tv, true),
+            _ => 255,
+        },
+    };
+    if let Some(av) = args.get(4) {
+        match av {
+            Value::Na => {}
+            _ => {
+                if let Some(v) = coerce_num(av) {
+                    if v.is_finite() {
+                        a = v.trunc().clamp(0.0, 255.0) as i64;
+                    }
+                }
+            }
+        }
+    }
+    Ok(Value::Color(fmt_color(chans[0], chans[1], chans[2], a)))
 }
 
 fn one_num(

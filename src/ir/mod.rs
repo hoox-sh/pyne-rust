@@ -661,8 +661,40 @@ pub fn eval_bars_ir_with_timeframe(
 
     let session = std::rc::Rc::new(std::cell::RefCell::new(crate::eval::BarSession::default()));
 
-    // OHLCV buffers shared with the per-bar `Value::Series` seeds.
+    // OHLCV + derived (hl2/hlc3/ohlc4/hlcc4) buffers shared with the per-bar
+    // `Value::Series` seeds.
     type Buf = std::rc::Rc<std::cell::RefCell<Vec<f64>>>;
+    let derived_cols: Vec<(&str, Vec<f64>)> = vec![
+        ("hl2", bars.iter().map(|b| (b.high + b.low) / 2.0).collect()),
+        (
+            "hlc3",
+            bars.iter()
+                .map(|b| (b.high + b.low + b.close) / 3.0)
+                .collect(),
+        ),
+        (
+            "ohlc4",
+            bars.iter()
+                .map(|b| (b.open + b.high + b.low + b.close) / 4.0)
+                .collect(),
+        ),
+        (
+            "hlcc4",
+            bars.iter()
+                .map(|b| (b.high + b.low + b.close + b.close) / 4.0)
+                .collect(),
+        ),
+    ];
+    let derived: Vec<(&str, Buf, Vec<f64>)> = derived_cols
+        .into_iter()
+        .map(|(n, col)| {
+            (
+                n,
+                std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len()))),
+                col,
+            )
+        })
+        .collect();
     let mut ohlcv: Vec<(&str, Buf, &[f64])> = vec![
         (
             "open",
@@ -691,7 +723,7 @@ pub fn eval_bars_ir_with_timeframe(
         ),
     ];
 
-    // Slot indices of the OHLCV seeds in this module (bar mode: 10..=14).
+    // Slot indices of the bar seeds in this module.
     let seed_slot = |name: &str| -> u16 {
         module
             .globals
@@ -709,6 +741,9 @@ pub fn eval_bars_ir_with_timeframe(
         for (_, buf, column) in ohlcv.iter_mut() {
             buf.borrow_mut().push(column[i]);
         }
+        for (_, buf, column) in derived.iter() {
+            buf.borrow_mut().push(column[i]);
+        }
 
         let mut env = crate::eval::Env::new();
         env.set_session(std::rc::Rc::clone(&session));
@@ -719,6 +754,12 @@ pub fn eval_bars_ir_with_timeframe(
             if i > 0 { Some(bars[i - 1].time) } else { None },
         ));
         for (name, buf, _) in &ohlcv {
+            env.define(
+                name,
+                crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(buf))),
+            );
+        }
+        for (name, buf, _) in &derived {
             env.define(
                 name,
                 crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(buf))),
@@ -737,6 +778,14 @@ pub fn eval_bars_ir_with_timeframe(
                     ))),
                 )
             })
+            .chain(derived.iter().map(|(name, buf, _)| {
+                (
+                    seed_slot(name),
+                    crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(
+                        buf,
+                    ))),
+                )
+            }))
             .chain([
                 (seed_slot("time"), crate::eval::Value::Int(bars[i].time)),
                 (seed_slot("bar_index"), crate::eval::Value::Int(i as i64)),

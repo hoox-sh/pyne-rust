@@ -352,3 +352,40 @@ fn set01_style_script_runs() {
     let ir = eval_bars_ir(&script, &bars()).expect("eval_bars_ir failed");
     assert_eq!(norm_out(&full), norm_out(&ir));
 }
+
+// ─────────────────── namespace constants in declaration kwargs (slice 7c) ───────────────────
+
+#[test]
+fn declaration_kwargs_resolve_namespace_constants() {
+    let out = run_full(
+        "strategy(\"S\", currency=currency.USD, format=format.price, color=color.red, \
+default_qty_type=strategy.percent_of_equity, commission_type=strategy.commission.percent, \
+oca_type=strategy.oca.cancel)\n",
+    );
+    let d = out.library.as_ref().expect("declaration recorded");
+    let get = |k: &str| {
+        d.options
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(get("currency"), Some(Value::Str("USD".into())));
+    assert_eq!(get("format"), Some(Value::Str("price".into())));
+    assert_eq!(get("color"), Some(Value::Color("#f23645".into())));
+    assert_eq!(
+        get("default_qty_type"),
+        Some(Value::Str("percent_of_equity".into()))
+    );
+    assert_eq!(get("commission_type"), Some(Value::Str("percent".into())));
+    assert_eq!(get("oca_type"), Some(Value::Str("cancel".into())));
+}
+
+#[test]
+fn declaration_with_constants_evaluates_in_ir() {
+    assert_ir_parity(
+        "strategy(\"S\", currency=currency.EUR, format=format.mintick, default_qty_type=strategy.percent_of_equity)\n",
+    );
+    assert_ir_parity(
+        "indicator(\"I\", currency=currency.JPY, format=format.inherit, color=color.rgb(240, 54, 69, 20))\n",
+    );
+}

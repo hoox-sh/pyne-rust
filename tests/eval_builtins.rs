@@ -526,3 +526,194 @@ fn nz_named_args_rejected_other_builtins_too() {
         "{err}"
     );
 }
+
+// ─────────────────────── constant namespaces (slice 7c) ─────────────────────
+// PYNE `_MATH_CONSTANTS` (format.*), `_NAMED_COLORS` (Pine v6 named colors),
+// compiler `currency.*` fold, and `strategy_constants` sentinels. Values are
+// strings except color.*, which are Color values (lowercase hex).
+
+#[test]
+fn format_constants_resolve() {
+    assert_eq!(run("format.mintick\n"), Value::Str("mintick".into()));
+    assert_eq!(run("format.price\n"), Value::Str("price".into()));
+    assert_eq!(run("format.volume\n"), Value::Str("volume".into()));
+    assert_eq!(run("format.percent\n"), Value::Str("percent".into()));
+    assert_eq!(run("format.inherit\n"), Value::Str("inherit".into()));
+    let err = run_err("format.bogus\n");
+    assert!(err.message.contains("format.bogus"), "{err}");
+}
+
+#[test]
+fn currency_constants_resolve_to_member_name() {
+    assert_eq!(run("currency.USD\n"), Value::Str("USD".into()));
+    assert_eq!(run("currency.EUR\n"), Value::Str("EUR".into()));
+    assert_eq!(run("currency.GBP\n"), Value::Str("GBP".into()));
+    assert_eq!(run("currency.JPY\n"), Value::Str("JPY".into()));
+    assert_eq!(run("currency.NONE\n"), Value::Str("NONE".into()));
+    assert_eq!(run("currency.USDT\n"), Value::Str("USDT".into()));
+}
+
+#[test]
+fn strategy_declaration_constants_resolve() {
+    assert_eq!(
+        run("strategy.percent_of_equity\n"),
+        Value::Str("percent_of_equity".into())
+    );
+    assert_eq!(run("strategy.fixed\n"), Value::Str("fixed".into()));
+    assert_eq!(run("strategy.cash\n"), Value::Str("cash".into()));
+    assert_eq!(run("strategy.long\n"), Value::Str("long".into()));
+    assert_eq!(run("strategy.short\n"), Value::Str("short".into()));
+    assert_eq!(
+        run("strategy.commission.percent\n"),
+        Value::Str("percent".into())
+    );
+    assert_eq!(
+        run("strategy.commission.cash_per_order\n"),
+        Value::Str("cash_per_order".into())
+    );
+    assert_eq!(
+        run("strategy.commission.cash_per_contract\n"),
+        Value::Str("cash_per_contract".into())
+    );
+    assert_eq!(run("strategy.oca.none\n"), Value::Str("none".into()));
+    assert_eq!(run("strategy.oca.cancel\n"), Value::Str("cancel".into()));
+    assert_eq!(run("strategy.oca.reduce\n"), Value::Str("reduce".into()));
+    assert_eq!(run("strategy.direction.long\n"), Value::Str("long".into()));
+    assert_eq!(
+        run("strategy.direction.short\n"),
+        Value::Str("short".into())
+    );
+    assert_eq!(run("strategy.direction.all\n"), Value::Str("all".into()));
+    assert_eq!(
+        run("strategy.avg_price_stock\n"),
+        Value::Str("stock".into())
+    );
+    assert_eq!(
+        run("strategy.avg_price_futures\n"),
+        Value::Str("futures".into())
+    );
+    assert_eq!(
+        run("strategy.avg_price_inverse\n"),
+        Value::Str("inverse".into())
+    );
+}
+
+#[test]
+fn strategy_unknown_members_error() {
+    for src in [
+        "strategy.bogus\n",
+        "strategy.oca.bogus\n",
+        "strategy.direction.sideways\n",
+        "strategy.commission.cash\n",
+        "strategy.commission.bogus\n",
+        // order/entry/exit API is explicitly out of scope
+        "strategy.entry\n",
+        "strategy.order\n",
+    ] {
+        let err = run_err(src);
+        assert!(err.message.contains("unknown member"), "{src:?} -> {err}");
+    }
+}
+
+#[test]
+fn color_named_constants_resolve() {
+    let cases = [
+        ("color.red", "#f23645"),
+        ("color.green", "#22ab94"),
+        ("color.blue", "#2962ff"),
+        ("color.black", "#000000"),
+        ("color.white", "#ffffff"),
+        ("color.gray", "#787b86"),
+        ("color.grey", "#787b86"),
+        ("color.orange", "#ff6d00"),
+        ("color.purple", "#7b1fa2"),
+        ("color.yellow", "#fdd835"),
+        ("color.aqua", "#00bcd4"),
+        ("color.fuchsia", "#e040fb"),
+        ("color.lime", "#00e676"),
+        ("color.maroon", "#880e4f"),
+        ("color.navy", "#311b92"),
+        ("color.olive", "#808000"),
+        ("color.silver", "#b2b5be"),
+        ("color.teal", "#089981"),
+    ];
+    for (expr, hex) in cases {
+        assert_eq!(
+            run(&format!("{expr}\n")),
+            Value::Color(hex.to_string()),
+            "{expr}"
+        );
+    }
+    let err = run_err("color.bogus\n");
+    assert!(err.message.contains("color.bogus"), "{err}");
+}
+
+#[test]
+fn color_rgb_builds_colors() {
+    assert_eq!(
+        run("color.rgb(255, 0, 0)\n"),
+        Value::Color("#ff0000".into())
+    );
+    assert_eq!(
+        run("color.rgb(242, 54, 69)\n"),
+        Value::Color("#f23645".into())
+    );
+    // transp: 100 → alpha 0 (8-digit hex), 50 → alpha round(255 * 0.5) = 128 = 0x80
+    assert_eq!(
+        run("color.rgb(255, 0, 0, 100)\n"),
+        Value::Color("#ff000000".into())
+    );
+    assert_eq!(
+        run("color.rgb(255, 0, 0, 50)\n"),
+        Value::Color("#ff000080".into())
+    );
+    // out-of-range channels clamp
+    assert_eq!(
+        run("color.rgb(300, -5, 0)\n"),
+        Value::Color("#ff0000".into())
+    );
+    // explicit alpha (a) wins over transp
+    assert_eq!(
+        run("color.rgb(255, 0, 0, 100, 255)\n"),
+        Value::Color("#ff0000".into())
+    );
+    // na channel propagates na
+    assert_na(run("color.rgb(na, 0, 0)\n"));
+    // compares equal to a color literal
+    assert_eq!(run("color.rgb(255, 0, 0) == #ff0000\n"), Value::Bool(true));
+}
+
+#[test]
+fn color_new_applies_transp() {
+    assert_eq!(
+        run("color.new(#ff0000, 0)\n"),
+        Value::Color("#ff0000".into())
+    );
+    // PYNE color.new truncates: 255 * (1 - 75/100) = 63.75 → 63 = 0x3f
+    assert_eq!(
+        run("color.new(#ff0000, 75)\n"),
+        Value::Color("#ff00003f".into())
+    );
+    assert_eq!(
+        run("color.new(color.red, 100)\n"),
+        Value::Color("#f2364500".into())
+    );
+    // na color → na
+    assert_na(run("color.new(na, 50)\n"));
+    // named color as string
+    assert_eq!(run("color.new('red', 0)\n"), Value::Color("#f23645".into()));
+    // named constant as value
+    assert_eq!(
+        run("color.new(color.teal, 0)\n"),
+        Value::Color("#089981".into())
+    );
+    // na transp keeps the source alpha
+    assert_eq!(
+        run("color.new(#ff0000, na)\n"),
+        Value::Color("#ff0000".into())
+    );
+    // invalid color string errors
+    assert!(run_err("color.new('notacolor')\n")
+        .message
+        .contains("color.new"));
+}

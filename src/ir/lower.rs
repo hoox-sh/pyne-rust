@@ -37,12 +37,19 @@ pub(crate) const GLOBAL_SEEDS: &[(&str, Value)] = &[
     ("request", Value::Namespace("request")),
     ("time", Value::Int(0)),
     ("bar_index", Value::Int(0)),
+    ("color", Value::Namespace("color")),
+    ("format", Value::Namespace("format")),
+    ("currency", Value::Namespace("currency")),
+    ("strategy", Value::Namespace("strategy")),
 ];
 
 /// Extra seed names for bar mode (slots right after `GLOBAL_SEEDS`).
 /// Values are placeholders; the bar driver overwrites these slots with the
-/// per-bar OHLCV series before every bar runs.
-pub(crate) const BAR_SEED_NAMES: &[&str] = &["open", "high", "low", "close", "volume"];
+/// per-bar OHLCV series before every bar runs. `hl2`/`hlc3`/`ohlc4`/`hlcc4`
+/// are derived per bar from the raw OHLCV columns.
+pub(crate) const BAR_SEED_NAMES: &[&str] = &[
+    "open", "high", "low", "close", "volume", "hl2", "hlc3", "ohlc4", "hlcc4",
+];
 
 const MAX_LOOP_ITERS: u64 = 1_000_000;
 
@@ -50,7 +57,7 @@ pub fn lower_script(script: &Script) -> Result<Module, IrError> {
     lower_impl(script, false)
 }
 
-/// Lower with the OHLCV bar globals seeded (slots 10..=14) — used by
+/// Lower with the OHLCV+derived bar globals seeded (slots `GLOBAL_SEEDS.len()..`) — used by
 /// `eval_bars_ir`. The bar driver overwrites these slots with per-bar series.
 pub(crate) fn lower_script_bars(script: &Script) -> Result<Module, IrError> {
     lower_impl(script, true)
