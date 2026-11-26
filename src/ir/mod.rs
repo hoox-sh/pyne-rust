@@ -766,6 +766,13 @@ pub fn eval_bars_ir_with_timeframe(
             buf.borrow_mut().push(crate::eval::Slot::Float(column[i]));
         }
 
+        // Strategy: fill pending market orders at this bar's open, then
+        // push the per-bar strategy series before the body runs.
+        {
+            let mut sess = session.borrow_mut();
+            sess.strategy
+                .begin_bar(i, bars[i].time, bars[i].open, bars[i].close);
+        }
         let mut env = crate::eval::Env::new();
         env.set_session(std::rc::Rc::clone(&session));
         env.set_bar_meta(crate::eval::BarMeta::new(
@@ -819,15 +826,22 @@ pub fn eval_bars_ir_with_timeframe(
                 span: e.span,
             }
         })?;
+        {
+            let mut sess = session.borrow_mut();
+            sess.strategy.end_bar(bars[i].close);
+        }
         values.push(crate::eval::unbox_series(v));
     }
 
     let sess = std::mem::take(&mut *session.borrow_mut());
+    let strategy = matches!(&sess.library, Some(info) if info.script_type == "strategy")
+        .then(|| sess.strategy.into_result());
     Ok(crate::eval::EvalOutput {
         values,
         plots: sess.plots,
         library: sess.library,
         exports: sess.exports,
         alerts: sess.alerts,
+        strategy,
     })
 }

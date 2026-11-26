@@ -606,12 +606,19 @@ fn strategy_unknown_members_error() {
         "strategy.direction.sideways\n",
         "strategy.commission.cash\n",
         "strategy.commission.bogus\n",
-        // order/entry/exit API is explicitly out of scope
-        "strategy.entry\n",
-        "strategy.order\n",
     ] {
         let err = run_err(src);
         assert!(err.message.contains("unknown member"), "{src:?} -> {err}");
+    }
+}
+
+#[test]
+fn strategy_unsupported_calls_error_clearly() {
+    // Slice 8a: exit/order/cancel are recognized but explicitly not
+    // implemented; entry/close/close_all are implemented.
+    for src in ["strategy.exit\n", "strategy.order\n", "strategy.cancel\n"] {
+        let err = run_err(src);
+        assert!(err.message.contains("not implemented"), "{src:?} -> {err}");
     }
 }
 

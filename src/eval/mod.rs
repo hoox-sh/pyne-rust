@@ -45,11 +45,13 @@ mod builtins;
 pub(crate) use builtins::{call_builtin, call_input, global_builtin, namespace_member};
 mod alerts;
 mod plots;
+mod strategy;
 mod ta;
 pub(crate) mod timeframe;
 
 pub use alerts::AlertConditionRecord;
 pub use plots::{ExportKind, ExportRecord, LibraryInfo, PlotKind, PlotRecord};
+pub use strategy::{StrategyResult, StrategyTrade};
 
 /// One bar of series history. Ints stay ints and bools stay bools all the
 /// way through the buffer, so `x[1]` on an int/bool series reads back the
@@ -474,6 +476,8 @@ pub(crate) struct BarSession {
     /// Recorded `alertcondition(...)` calls, in execution order (one record
     /// per call, per bar). No alert runtime — hosts consume the records.
     pub(crate) alerts: Vec<alerts::AlertConditionRecord>,
+    /// Strategy runtime state (orders, legs, stats, per-bar series buffers).
+    pub(crate) strategy: strategy::StrategyState,
 }
 
 impl BarSession {
@@ -1336,6 +1340,10 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     Ok(Flow::Value(Some(value)))
                 }
                 Value::Builtin(tag) => {
+                    if tag.starts_with("strategy.") {
+                        let v = strategy::call(tag, positional, named, call.span, env)?;
+                        return Ok(Flow::Value(Some(v)));
+                    }
                     if plots::tag_is_plot(tag) {
                         let v = plots::call(tag, positional, named, call.span, env)?;
                         return Ok(Flow::Value(Some(v)));
@@ -1454,6 +1462,11 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     // from the chart timeframe (`_period_flags`).
                     let meta = env.bar_meta_cloned();
                     timeframe::member(&meta, &a.attr, a.span).map(|v| Flow::Value(Some(v)))
+                }
+                Value::Namespace("strategy") => {
+                    // Strategy state reads (per-bar series) and the
+                    // strategy.entry/close/close_all builtin handles.
+                    strategy::member(env, &a.attr, a.span).map(|v| Flow::Value(Some(v)))
                 }
                 Value::Namespace(ns) => {
                     builtins::namespace_member(ns, &a.attr, a.span).map(|v| Flow::Value(Some(v)))
@@ -2726,6 +2739,9 @@ pub struct EvalOutput {
     pub library: Option<plots::LibraryInfo>,
     pub exports: Vec<plots::ExportRecord>,
     pub alerts: Vec<alerts::AlertConditionRecord>,
+    /// Strategy ledger for the run — present iff the script declared
+    /// `strategy(...)`. See [`StrategyResult`].
+    pub strategy: Option<StrategyResult>,
 }
 
 /// Run a script once per bar and return only the per-bar output values.
@@ -2842,6 +2858,12 @@ pub fn eval_bars_full_with_timeframe(
                 }
             }
         }
+        // Strategy: fill pending market orders at this bar's open, then
+        // push the per-bar strategy series before the body runs.
+        {
+            let mut sess = session.borrow_mut();
+            sess.strategy.begin_bar(i, bar.time, bar.open, bar.close);
+        }
         let mut env = Env::new();
         env.session = Some(std::rc::Rc::clone(&session));
         env.bar_meta = Some(BarMeta::new(
@@ -2898,18 +2920,26 @@ pub fn eval_bars_full_with_timeframe(
                 }
             }
         }
+        {
+            let mut sess = session.borrow_mut();
+            sess.strategy.end_bar(bar.close);
+        }
         out.push(unbox_series(last));
     }
     let sess = std::mem::take(&mut *session.borrow_mut());
+    let strategy = matches!(&sess.library, Some(info) if info.script_type == "strategy")
+        .then(|| sess.strategy.into_result());
     Ok(EvalOutput {
         values: out,
         plots: sess.plots,
         library: sess.library,
         exports: sess.exports,
         alerts: sess.alerts,
+        strategy,
     })
 }
 
 pub(crate) use alerts::call as alerts_call;
 pub(crate) use plots::{call as plots_call, plot_tag, request_security, tag_is_plot};
+pub(crate) use strategy::{call as strategy_call, member as strategy_member};
 pub(crate) use ta::call as ta_call;

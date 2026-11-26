@@ -270,6 +270,11 @@ fn script_declaration(
     };
     let sess = ensure_session(env);
     let mut s = sess.borrow_mut();
+    // Feed strategy() kwargs into the run's strategy state (idempotent;
+    // re-declared every bar like the declaration itself).
+    if script_type == "strategy" {
+        crate::eval::strategy::apply_declaration(&mut s.strategy, &info.options, span)?;
+    }
     if let Some(existing) = &s.library {
         if *existing == info {
             // Same declaration re-executed on a later bar: keep the first.

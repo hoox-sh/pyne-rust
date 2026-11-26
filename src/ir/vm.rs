@@ -293,6 +293,12 @@ fn run_impl(
                     Value::Builtin(tag) => {
                         // Plot-family and request.security take named args;
                         // everything outside input.* rejects them.
+                        if tag.starts_with("strategy.") {
+                            let v =
+                                crate::eval::strategy_call(tag, positional, named, span, cx.env)?;
+                            stack.push(v);
+                            continue;
+                        }
                         if crate::eval::tag_is_plot(tag) {
                             let v = crate::eval::plots_call(tag, positional, named, span, cx.env)?;
                             stack.push(v);
@@ -1032,7 +1038,12 @@ fn run_impl(
                 let recv = pop!(ins);
                 match &recv {
                     Value::Namespace(ns) => {
-                        if *ns == "timeframe" {
+                        if *ns == "strategy" {
+                            match crate::eval::strategy_member(cx.env, attr, span) {
+                                Ok(v) => stack.push(v),
+                                Err(e) => return Err(e),
+                            }
+                        } else if *ns == "timeframe" {
                             let meta = cx.env.bar_meta_cloned();
                             match crate::eval::timeframe::member(&meta, attr, span) {
                                 Ok(v) => stack.push(v),

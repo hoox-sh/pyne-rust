@@ -25,6 +25,12 @@ Terms for the pyne-rust port. Use these exactly.
 - **Parity stream** — the full ordered token stream — all channels, hidden and comment included, EOF included — compared element-for-element between PYNE and the Rust lexer. _Avoid:_ token list, token dump.
 - **AST dump (golden)** — the single-line `pynescript.ast.helper.dump()` output for a fixture; the Rust parser must reproduce it byte-for-byte. Regenerated only via `scripts/ast_dump.py --write`. _Avoid:_ snapshot, tree print.
 
+## Strategy vocabulary
+
+- **Strategy result** — the `StrategyResult` attached as `EvalOutput.strategy` when a script declares `strategy(...)`: closed trades, per-bar equity curve, and final aggregates. `None` for indicators/libraries. _Avoid:_ backtest report, broker state.
+- **Trade record** — one closed (or partially closed) leg: entry/exit bar, time, price, signed profit, ids. Market orders fill at the **next** bar's open (PYNE). _Avoid:_ fill, execution record.
+- **Equity curve** — one mark-to-market point per bar (`initial_capital + netprofit + openprofit`, mark = bar close). _Avoid:_ net curve, balance history.
+
 ## Benchmarking vocabulary
 
 Terms for the benchmark harness. Use these exactly.
