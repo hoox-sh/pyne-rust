@@ -595,6 +595,29 @@ fn run_impl(
                     continue;
                 }
             }
+            Op::MarkedJumpIfFalse => {
+                // Pine: a conditional whose test is a series is a series —
+                // leave a mark on the stack for `Op::SeriesWrap` at the join.
+                let c = pop!(ins);
+                let mark = Value::Bool(crate::eval::value_is_series(&c));
+                stack.push(mark);
+                if !c.truthy() {
+                    frames[cur].pc = ins.a as usize;
+                    continue;
+                }
+            }
+            Op::SeriesWrap => {
+                // [mark, branch-value] -> wrapped branch value.
+                let v = pop!(ins);
+                let mark = pop!(ins);
+                let was_series = matches!(mark, Value::Bool(true));
+                let wrapped = if was_series && !crate::eval::value_is_series(&v) {
+                    crate::eval::make_series_typed(cx.env, (span.start, span.end), v)
+                } else {
+                    v
+                };
+                stack.push(wrapped);
+            }
             Op::JumpIfTrue => {
                 let c = pop!(ins);
                 if c.truthy() {
@@ -898,15 +921,18 @@ fn run_impl(
                 let base = pop!(ins);
                 match base {
                     Value::Series(sr) => {
-                        // interpreter: `sr[n]` is a fresh series at the sub site
+                        // interpreter: `sr[n]` is a fresh series at the sub site,
+                        // element type preserved (int/bool stay int/bool)
                         let out = match crate::eval::index_value(&idx_v, "subscript", span)? {
                             Some(i) if i >= 0 => {
-                                let v = sr.at(i as usize);
-                                crate::eval::make_series(cx.env, (span.start, span.end), v)
+                                let v = sr.value_at(i as usize);
+                                crate::eval::make_series_typed(cx.env, (span.start, span.end), v)
                             }
-                            Some(_) => {
-                                crate::eval::make_series(cx.env, (span.start, span.end), f64::NAN)
-                            }
+                            Some(_) => crate::eval::make_series_typed(
+                                cx.env,
+                                (span.start, span.end),
+                                Value::Na,
+                            ),
                             None => Value::Na,
                         };
                         stack.push(out);

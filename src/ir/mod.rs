@@ -129,6 +129,16 @@ pub enum Op {
     /// `a` bits 1..=2: 0 = no operand was decisive, 1 = decisive-true, 2 = decisive-false.
     /// Pushes the folded value: a series when any operand was one, else a Bool.
     BoolFold(u8),
+    /// Ternary conditional jump that keeps the operand's series-ness on the
+    /// stack as a mark slot (`Bool(true)` when the test was a series): pop the
+    /// test `v`, push the mark, jump to `a` when `v` is falsy. Balanced against
+    /// [`Op::SeriesWrap`], which is emitted at the join point.
+    MarkedJumpIfFalse,
+    /// Pop the branch value, then pop the mark pushed by [`Op::MarkedJumpIfFalse`].
+    /// If the mark says the test was a series and the branch value is not a
+    /// series, wrap it in a fresh series at this site (Pine: a conditional
+    /// with a series test is a series). Pushes the (possibly wrapped) value.
+    SeriesWrap,
     /// Record an `export` declaration (`a` = kind: 0=function, 1=type, 2=variable;
     /// `b` indexes the name in strings). De-duplicates like the interpreter.
     RecordExport(u8, u32),
@@ -211,6 +221,8 @@ impl Op {
             Op::BoolChainStart | Op::RecordExport(_, _) => 0,
             Op::BoolFold(_) => 1,
             Op::BoolAndJump | Op::BoolOrJump => -1,
+            Op::MarkedJumpIfFalse => 0,
+            Op::SeriesWrap => -1,
             Op::GetAttr(_) => 0,
             Op::ArraySet => -2,
             Op::ForInSnapshot => 0,
@@ -420,7 +432,12 @@ fn verify_fragment(
                     format!("string index {s} out of range"),
                 ));
             }
-            Op::Jump | Op::JumpIfFalse | Op::JumpIfTrue | Op::BoolAndJump | Op::BoolOrJump => {
+            Op::Jump
+            | Op::JumpIfFalse
+            | Op::JumpIfTrue
+            | Op::BoolAndJump
+            | Op::BoolOrJump
+            | Op::MarkedJumpIfFalse => {
                 let t = ins.a as usize;
                 if t > n {
                     return Err(IrError::new(
@@ -567,7 +584,11 @@ fn verify_fragment(
                 nsucc = 1;
             }
             Op::Trap => {}
-            Op::JumpIfFalse | Op::JumpIfTrue | Op::BoolAndJump | Op::BoolOrJump => {
+            Op::JumpIfFalse
+            | Op::JumpIfTrue
+            | Op::BoolAndJump
+            | Op::BoolOrJump
+            | Op::MarkedJumpIfFalse => {
                 succ[0] = ins.a as usize;
                 if pc + 1 < n {
                     succ[1] = pc + 1;
@@ -663,7 +684,7 @@ pub fn eval_bars_ir_with_timeframe(
 
     // OHLCV + derived (hl2/hlc3/ohlc4/hlcc4) buffers shared with the per-bar
     // `Value::Series` seeds.
-    type Buf = std::rc::Rc<std::cell::RefCell<Vec<f64>>>;
+    type Buf = std::rc::Rc<std::cell::RefCell<Vec<crate::eval::Slot>>>;
     let derived_cols: Vec<(&str, Vec<f64>)> = vec![
         ("hl2", bars.iter().map(|b| (b.high + b.low) / 2.0).collect()),
         (
@@ -739,10 +760,10 @@ pub fn eval_bars_ir_with_timeframe(
         session.borrow_mut().pad_series_sites(i);
 
         for (_, buf, column) in ohlcv.iter_mut() {
-            buf.borrow_mut().push(column[i]);
+            buf.borrow_mut().push(crate::eval::Slot::Float(column[i]));
         }
         for (_, buf, column) in derived.iter() {
-            buf.borrow_mut().push(column[i]);
+            buf.borrow_mut().push(crate::eval::Slot::Float(column[i]));
         }
 
         let mut env = crate::eval::Env::new();

@@ -49,36 +49,107 @@ pub(crate) mod timeframe;
 
 pub use plots::{ExportKind, ExportRecord, LibraryInfo, PlotKind, PlotRecord};
 
+/// One bar of series history. Ints stay ints and bools stay bools all the
+/// way through the buffer, so `x[1]` on an int/bool series reads back the
+/// same type — mirroring PYNE, where `dir[1]` is an int/bool series, never a
+/// float. `Na` is Pine's `na` (out-of-range slots, skipped bars, NaN floats).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Slot {
+    Na,
+    Int(i64),
+    Bool(bool),
+    Float(f64),
+}
+
+impl Slot {
+    fn as_f64(self) -> f64 {
+        match self {
+            Slot::Na => f64::NAN,
+            Slot::Int(i) => i as f64,
+            Slot::Bool(b) => b as i64 as f64,
+            Slot::Float(f) => f,
+        }
+    }
+    pub(crate) fn is_nan(self) -> bool {
+        match self {
+            Slot::Na => true,
+            Slot::Float(f) => f.is_nan(),
+            _ => false,
+        }
+    }
+    fn to_value(self) -> Value {
+        match self {
+            Slot::Na => Value::Na,
+            Slot::Int(i) => Value::Int(i),
+            Slot::Bool(b) => Value::Bool(b),
+            Slot::Float(f) if f.is_nan() => Value::Na,
+            Slot::Float(f) => Value::Float(f),
+        }
+    }
+    /// Slots that cannot be stored as a series slot (strings, arrays, …) —
+    /// the caller leaves the value unwrapped, like `maybe_wrap_series`.
+    fn from_value(v: &Value) -> Option<Slot> {
+        match v {
+            Value::Int(i) => Some(Slot::Int(*i)),
+            Value::Bool(b) => Some(Slot::Bool(*b)),
+            Value::Float(f) => Some(if f.is_nan() {
+                Slot::Na
+            } else {
+                Slot::Float(*f)
+            }),
+            Value::Na => Some(Slot::Na),
+            _ => None,
+        }
+    }
+}
+
 /// A scalar runtime value. `Na` is Pine's `na` (not a float NaN).
 /// A bar series: every bar's value, indexed by absolute bar index
-/// (`NaN` = `na` / not computed that bar). Clones share the buffer, so
-/// `x = close * 2` followed by `x[1]` reads one bar back from the same
-/// underlying buffer; aliases, aliased `var` bindings, and returned values
-/// all observe the same history.
+/// (slots before bar 0 / on skipped bars read as `na`). Clones share the
+/// buffer, so `x = close * 2` followed by `x[1]` reads one bar back from the
+/// same underlying buffer; aliases, aliased `var` bindings, and returned
+/// values all observe the same history.
 #[derive(Clone)]
 pub struct Series {
-    /// Shared buffer indexed by absolute bar index (`NaN` = `na`). Buffers are
-    /// padded with `NaN` up to the current bar at every bar boundary, so
+    /// Shared buffer indexed by absolute bar index. Buffers are padded with
+    /// `Slot::Na` up to the current bar at every bar boundary, so
     /// `len - 1` is always the current bar, even for views stored earlier.
-    buf: std::rc::Rc<std::cell::RefCell<Vec<f64>>>,
+    buf: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
 }
 
 impl Series {
-    pub(crate) fn from_buf(buf: std::rc::Rc<std::cell::RefCell<Vec<f64>>>) -> std::rc::Rc<Series> {
+    pub(crate) fn from_buf(buf: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>) -> std::rc::Rc<Series> {
         std::rc::Rc::new(Series { buf })
     }
-    /// This bar's value (NaN if `na` or if the producing expression was
-    /// skipped this bar).
-    pub fn current(&self) -> f64 {
-        self.buf.borrow().last().copied().unwrap_or(f64::NAN)
+    /// This bar's raw slot (`Slot::Na` if `na` or skipped this bar).
+    pub(crate) fn current_slot(&self) -> Slot {
+        self.buf.borrow().last().copied().unwrap_or(Slot::Na)
     }
-    /// The value `back` bars ago (NaN if before bar 0 or never computed).
-    pub fn at(&self, back: usize) -> f64 {
+    /// The value `back` bars ago as a slot (`Slot::Na` when out of range).
+    pub(crate) fn slot_at(&self, back: usize) -> Slot {
         let b = self.buf.borrow();
         match b.len().checked_sub(1 + back) {
             Some(i) => b[i],
-            None => f64::NAN,
+            None => Slot::Na,
         }
+    }
+    /// This bar's value with ints/bools preserved (`Na` when `na`).
+    pub fn current_value(&self) -> Value {
+        self.current_slot().to_value()
+    }
+    /// The value `back` bars ago with ints/bools preserved
+    /// (`na` when before bar 0 or never computed).
+    pub fn value_at(&self, back: usize) -> Value {
+        self.slot_at(back).to_value()
+    }
+    /// This bar's value as `f64` (NaN if `na` or if the producing expression
+    /// was skipped this bar).
+    pub fn current(&self) -> f64 {
+        self.current_slot().as_f64()
+    }
+    /// The value `back` bars ago as `f64` (NaN if before bar 0 or never computed).
+    pub fn at(&self, back: usize) -> f64 {
+        self.slot_at(back).as_f64()
     }
 }
 
@@ -209,15 +280,7 @@ impl fmt::Display for Value {
             Value::Str(s) | Value::Color(s) => write!(f, "{s}"),
             Value::Function(func) => write!(f, "<function {}>", func.name),
             Value::Namespace(ns) => write!(f, "<namespace {ns}>"),
-            Value::Series(sr) => write!(
-                f,
-                "series({})",
-                if sr.current().is_nan() {
-                    "na".to_string()
-                } else {
-                    crate::ast::py_repr_float(sr.current())
-                }
-            ),
+            Value::Series(sr) => write!(f, "series({})", sr.current_value()),
             Value::Builtin(tag) => write!(f, "<builtin {tag}>"),
             Value::BoundBuiltin(_, tag) => write!(f, "<builtin {tag}>"),
             Value::Type(t) => write!(f, "<type {}>", t.name),
@@ -275,7 +338,12 @@ fn as_num(v: &Value) -> Option<Num> {
         Value::Int(i) => Some(Num::I(*i)),
         Value::Bool(b) => Some(Num::I(*b as i64)),
         Value::Float(x) => Some(Num::F(*x)),
-        Value::Series(sr) => Some(Num::F(sr.current())),
+        Value::Series(sr) => match sr.current_slot() {
+            Slot::Int(i) => Some(Num::I(i)),
+            Slot::Bool(b) => Some(Num::I(b as i64)),
+            Slot::Float(f) => Some(Num::F(f)),
+            Slot::Na => Some(Num::F(f64::NAN)),
+        },
         _ => None,
     }
 }
@@ -378,7 +446,7 @@ pub(crate) fn normalize_timeframe(timeframe: &str) -> String {
 /// more than once (loops) — last write wins, like an ordinary variable.
 #[derive(Debug)]
 pub(crate) struct SeriesSite {
-    pub buf: std::rc::Rc<std::cell::RefCell<Vec<f64>>>,
+    pub buf: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
 }
 
 #[derive(Debug, Default)]
@@ -409,7 +477,7 @@ impl BarSession {
         for site in self.series_sites.values_mut() {
             let mut b = site.buf.borrow_mut();
             if b.len() < bar + 1 {
-                b.resize(bar + 1, f64::NAN);
+                b.resize(bar + 1, Slot::Na);
             }
         }
     }
@@ -875,7 +943,15 @@ pub(crate) fn unary_op(op: &UnaryOp, v: Value, span: Span) -> Result<Value, Eval
                 .map(Value::Int)
                 .ok_or_else(|| EvalError::at(span, "integer overflow in unary `-`")),
             Value::Float(f) => Ok(Value::Float(-f)),
-            Value::Series(sr) => Ok(Value::Float(-sr.current())),
+            Value::Series(sr) => match sr.current_slot() {
+                Slot::Na => Ok(Value::Na),
+                Slot::Int(i) => i
+                    .checked_neg()
+                    .map(Value::Int)
+                    .ok_or_else(|| EvalError::at(span, "integer overflow in unary `-`")),
+                Slot::Bool(b) => Ok(Value::Int(-(b as i64))),
+                Slot::Float(f) => Ok(Value::Float(-f)),
+            },
             Value::Bool(b) => Ok(Value::Int(-(b as i64))),
             other => Err(EvalError::at(
                 span,
@@ -886,7 +962,12 @@ pub(crate) fn unary_op(op: &UnaryOp, v: Value, span: Span) -> Result<Value, Eval
             Value::Na => Ok(Value::Na),
             Value::Int(i) => Ok(Value::Int(i)),
             Value::Float(f) => Ok(Value::Float(f)),
-            Value::Series(sr) => Ok(Value::Float(sr.current())),
+            Value::Series(sr) => match sr.current_slot() {
+                Slot::Na => Ok(Value::Na),
+                Slot::Int(i) => Ok(Value::Int(i)),
+                Slot::Bool(b) => Ok(Value::Int(b as i64)),
+                Slot::Float(f) => Ok(Value::Float(f)),
+            },
             Value::Bool(b) => Ok(Value::Int(b as i64)),
             other => Err(EvalError::at(
                 span,
@@ -909,10 +990,10 @@ fn cmp_ord(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     if a.is_na() || b.is_na() {
         return None;
     }
-    // numerics (a series compares by its current value)
+    // numerics (a series compares by its current value, type preserved)
     let unbox = |v: &Value| -> Value {
         match v {
-            Value::Series(s) => Value::Float(s.current()),
+            Value::Series(s) => s.current_value(),
             other => other.clone(),
         }
     };
@@ -1140,10 +1221,26 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
         }
         Expr::Conditional(c) => {
             let test = ev!(env, &c.test);
-            if test.truthy() {
-                eval_expr_flow(&c.body, env)
+            // Pine: a conditional whose test is a series is itself a series
+            // (`dir = cond ? 1 : -1` is an int series). Wrap the taken branch
+            // so `x[1]` works and the value keeps its own type. A branch that
+            // is already a series passes through untouched.
+            let test_is_series = value_is_series(&test);
+            let out = if test.truthy() {
+                eval_expr_flow(&c.body, env)?
             } else {
-                eval_expr_flow(&c.orelse, env)
+                eval_expr_flow(&c.orelse, env)?
+            };
+            if !test_is_series {
+                return Ok(out);
+            }
+            match out {
+                Flow::Value(Some(v)) => Ok(Flow::Value(Some(if matches!(v, Value::Series(_)) {
+                    v
+                } else {
+                    make_series_typed(env, (c.span.start, c.span.end), v)
+                }))),
+                other => Ok(other),
             }
         }
         Expr::If(i) => {
@@ -1428,13 +1525,14 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                 Value::Series(sr) => {
                     // close[n]: 0 = current bar, n > 0 = n bars ago; else na.
                     // The result is itself a series (Pine): one site buffer
-                    // per subscript site, holding the shifted values.
+                    // per subscript site, holding the shifted values, with the
+                    // base series' element type (int/bool stay int/bool).
                     let v = if idx < 0 {
-                        f64::NAN
+                        Value::Na // negative offsets are na (PYNE)
                     } else {
-                        sr.at(idx as usize)
+                        sr.value_at(idx as usize)
                     };
-                    Ok(Flow::Value(Some(make_series(
+                    Ok(Flow::Value(Some(make_series_typed(
                         env,
                         (sub.span.start, sub.span.end),
                         v,
@@ -2248,17 +2346,10 @@ fn is_type_annotation(e: &Expr) -> bool {
 }
 
 /// Convert output values for script consumers: series unbox to their current
-/// float (`NaN` -> `na`); tuples unbox element-wise.
+/// value, ints/bools preserved, `na` for missing bars; tuples unbox element-wise.
 pub(crate) fn unbox_series(v: Value) -> Value {
     match v {
-        Value::Series(s) => {
-            let c = s.current();
-            if c.is_nan() {
-                Value::Na
-            } else {
-                Value::Float(c)
-            }
-        }
+        Value::Series(s) => s.current_value(),
         Value::Array(items) => {
             let u: Vec<Value> = items.borrow().iter().cloned().map(unbox_series).collect();
             Value::Array(std::rc::Rc::new(std::cell::RefCell::new(u)))
@@ -2282,14 +2373,7 @@ fn record_export(env: &mut Env, name: String, kind: plots::ExportKind) {
 /// (`na` when the series is `na`), anything else unchanged.
 pub(crate) fn scalar_snapshot(v: &Value) -> Value {
     match v {
-        Value::Series(s) => {
-            let c = s.current();
-            if c.is_nan() {
-                Value::Na
-            } else {
-                Value::Float(c)
-            }
-        }
+        Value::Series(s) => s.current_value(),
         other => other.clone(),
     }
 }
@@ -2304,38 +2388,58 @@ pub(crate) fn value_is_nan(v: &Value) -> bool {
     match v {
         Value::Na => true,
         Value::Float(f) => f.is_nan(),
-        Value::Series(s) => s.current().is_nan(),
+        Value::Series(s) => s.current_slot().is_nan(),
         _ => false,
     }
 }
 
 /// If `site` already produced a series this bar, reuse it; otherwise write
-/// `value` into the site buffer (padding with NaN bars first) and return a
+/// `value` into the site buffer (padding with na slots first) and return a
 /// Series view onto it. Outside `eval_bars` (no session) returns a detached
 /// single-bar series.
 pub(crate) fn make_series(env: &mut Env, site: (usize, usize), value: f64) -> Value {
+    make_series_slot(env, site, Slot::Float(value))
+}
+
+/// Typed sibling of [`make_series`]: stores ints/bools as-is so the result
+/// series carries the value's type through history reads. Values that carry
+/// no scalar bar payload (strings, arrays, …) are returned unwrapped —
+/// series of non-numeric scalars are out of scope (same rule as
+/// [`maybe_wrap_series`]).
+pub(crate) fn make_series_typed(env: &mut Env, site: (usize, usize), value: Value) -> Value {
+    match Slot::from_value(&value) {
+        Some(slot) => make_series_slot(env, site, slot),
+        None => value,
+    }
+}
+
+fn make_series_slot(env: &mut Env, site: (usize, usize), slot: Slot) -> Value {
     let bar = env.bar_index() as u64;
     match env.session.as_ref().map(std::rc::Rc::clone) {
         Some(sess) => {
             let mut sess = sess.borrow_mut();
             let bar = bar as usize;
             let entry = sess.series_sites.entry(site).or_insert_with(|| SeriesSite {
-                buf: std::rc::Rc::new(std::cell::RefCell::new(vec![f64::NAN; bar + 1])),
+                buf: std::rc::Rc::new(std::cell::RefCell::new(vec![Slot::Na; bar + 1])),
             });
             let mut b = entry.buf.borrow_mut();
             if b.len() <= bar {
-                b.resize(bar + 1, f64::NAN);
+                b.resize(bar + 1, Slot::Na);
             }
-            b[bar] = value; // last write wins within the bar (loops)
+            b[bar] = slot; // last write wins within the bar (loops)
             Value::Series(Series::from_buf(std::rc::Rc::clone(&entry.buf)))
         }
         None => Value::Series(Series::from_buf(std::rc::Rc::new(std::cell::RefCell::new(
-            vec![value],
+            vec![slot],
         )))),
     }
 }
 
 /// Wrap a numeric-ish result as a series when any operand was a series.
+/// Int/Float/na keep their own slot kind; Bool results keep the historic
+/// float (0.0/1.0) representation so existing float-typed bool series are
+/// unchanged. Int/bool series also enter through `Expr::Conditional` and the
+/// subscript site, which wrap typed values directly.
 pub(crate) fn maybe_wrap_series(
     env: &mut Env,
     site: (usize, usize),
@@ -2345,12 +2449,9 @@ pub(crate) fn maybe_wrap_series(
     if !any_series {
         return v;
     }
-    match &v {
-        Value::Int(i) => make_series(env, site, *i as f64),
-        Value::Float(f) => make_series(env, site, *f),
-        Value::Bool(b) => make_series(env, site, *b as i64 as f64),
-        Value::Na => make_series(env, site, f64::NAN),
-        _ => v,
+    match v {
+        Value::Bool(b) => make_series(env, site, if b { 1.0 } else { 0.0 }),
+        other => make_series_typed(env, site, other),
     }
 }
 
@@ -2685,7 +2786,7 @@ pub fn eval_bars_full_with_timeframe(
                 .collect(),
         ),
     ];
-    type SeriesBuf = std::rc::Rc<std::cell::RefCell<Vec<f64>>>;
+    type SeriesBuf = std::rc::Rc<std::cell::RefCell<Vec<Slot>>>;
     let derived: Vec<(&str, SeriesBuf, Vec<f64>)> = derived_cols
         .into_iter()
         .map(|(n, col)| {
@@ -2698,7 +2799,7 @@ pub fn eval_bars_full_with_timeframe(
         .collect();
     // OHLCV buffers are shared with the `close`-family series values so
     // `close[1]` and derived series all index absolute bars.
-    let mut ohlcv: Vec<(&str, std::rc::Rc<std::cell::RefCell<Vec<f64>>>)> = [
+    let mut ohlcv: Vec<(&str, std::rc::Rc<std::cell::RefCell<Vec<Slot>>>)> = [
         ("open", &opens),
         ("high", &highs),
         ("low", &lows),
@@ -2724,7 +2825,7 @@ pub fn eval_bars_full_with_timeframe(
             for site in sess.series_sites.values_mut() {
                 let mut b = site.buf.borrow_mut();
                 if b.len() < i + 1 {
-                    b.resize(i + 1, f64::NAN);
+                    b.resize(i + 1, Slot::Na);
                 }
             }
         }
@@ -2740,14 +2841,14 @@ pub fn eval_bars_full_with_timeframe(
             .iter_mut()
             .zip([&opens, &highs, &lows, &closes, &volumes])
         {
-            buf.borrow_mut().push(column[i]);
+            buf.borrow_mut().push(Slot::Float(column[i]));
             env.define(
                 name,
                 Value::Series(Series::from_buf(std::rc::Rc::clone(buf))),
             );
         }
         for (name, buf, column) in &derived {
-            buf.borrow_mut().push(column[i]);
+            buf.borrow_mut().push(Slot::Float(column[i]));
             env.define(
                 name,
                 Value::Series(Series::from_buf(std::rc::Rc::clone(buf))),

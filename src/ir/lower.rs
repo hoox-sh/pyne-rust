@@ -310,9 +310,12 @@ impl Lowerer {
 
     fn patch(&mut self, at: usize, target: u32) {
         match &mut self.code[at].op {
-            Op::Jump | Op::JumpIfFalse | Op::JumpIfTrue | Op::BoolAndJump | Op::BoolOrJump => {
-                self.code[at].a = target
-            }
+            Op::Jump
+            | Op::JumpIfFalse
+            | Op::JumpIfTrue
+            | Op::BoolAndJump
+            | Op::BoolOrJump
+            | Op::MarkedJumpIfFalse => self.code[at].a = target,
             _ => unreachable!("patch on non-jump"),
         }
     }
@@ -1173,7 +1176,10 @@ impl Lowerer {
             }
             Expr::Conditional(c) => {
                 self.expr(&c.test)?;
-                let jf = self.emit(Op::JumpIfFalse, u32::MAX, c.span);
+                // The mark op leaves the test's series-ness on the stack for
+                // SeriesWrap at the join point (Pine: a conditional with a
+                // series test is a series).
+                let jf = self.emit(Op::MarkedJumpIfFalse, u32::MAX, c.span);
                 self.expr(&c.body)?;
                 let j_end = self.emit(Op::Jump, u32::MAX, c.span);
                 let else_ip = self.code.len() as u32;
@@ -1181,6 +1187,7 @@ impl Lowerer {
                 self.expr(&c.orelse)?;
                 let end_ip = self.code.len() as u32;
                 self.patch(j_end, end_ip);
+                self.emit(Op::SeriesWrap, 0, c.span);
                 Ok(())
             }
             Expr::If(i) => self.if_expr(&i.test, &i.body, &i.orelse, i.span),

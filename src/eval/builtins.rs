@@ -884,7 +884,21 @@ pub fn call_builtin(tag: &str, args: Vec<Value>, span: Span) -> Result<Value, Ev
             if !is_na_value(&x) {
                 return Ok(x);
             }
-            Ok(args.get(1).cloned().unwrap_or(Value::Int(0)))
+            let rep = args.get(1).cloned().unwrap_or(Value::Int(0));
+            // PYNE/Pine widen an int replacement to float when the source is a
+            // float (or as-yet-untyped/na) series, so `nz(float_series, 0)`
+            // stays a float series. Int/bool-typed sources keep their type.
+            let src_is_float = matches!(
+                &x,
+                Value::Series(s)
+                    if matches!(s.current_slot(), super::Slot::Na | super::Slot::Float(_))
+            );
+            if src_is_float {
+                if let Value::Int(i) = &rep {
+                    return Ok(Value::Float(*i as f64));
+                }
+            }
+            Ok(rep)
         }
         // ---------------- math
         "math.abs" => one_num("math.abs", &args, span, |x| x.abs()),
