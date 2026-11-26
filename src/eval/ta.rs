@@ -12,7 +12,12 @@
 //! `na` only when the window is entirely na. `ema`/`rma` seed from an SMA of
 //! the first `length` non-na samples; `rsi` seeds from the SMA of the first
 //! `length` gains/losses. `ta.tr` is stateless (prev close comes from the
-//! OHLCV series history; bar 0 uses `high - low`).
+//! OHLCV series history; bar 0 uses `high - low`). `ta.sar` holds the
+//! Wilder acceleration state per call site (seed on the first bar, emit the
+//! seed on the second, flip against the unclamped sar thereafter).
+//! `ta.pivotlow`/`ta.pivothigh` hold a `left + right + 1` sample window;
+//! na samples count towards the warm-up, na neighbours are skipped in the
+//! confirmation scan, na center yields na.
 
 use super::{Env, EvalError, Value};
 use crate::lexer::Span;
@@ -126,6 +131,37 @@ pub(crate) enum TaState {
     /// `ta.swma` fixed 4-bar window.
     Swma {
         buf: VecDeque<f64>,
+    },
+    /// `ta.sar` — Parabolic SAR, PYNE `_sar_inc_update` bar role: first
+    /// valid bar seeds (`sar = low`, `ep = high`, trend long) and returns
+    /// na; the second bar emits the seed value; from bar 3, Wilder's step
+    /// with EP/AF updated before the reversal check, the reversal against
+    /// the unclamped sar, clamp to the previous two bars on non-reversal.
+    /// na high/low on/after seeding holds the previous sar.
+    Sar {
+        started: bool,
+        emitted: bool,
+        sar: f64,
+        ep: f64,
+        trend: i8,
+        af: f64,
+        l1: f64,
+        l2: f64,
+        h1: f64,
+        h2: f64,
+    },
+    /// `ta.pivotlow` / `ta.pivothigh` — left+right confirmation window,
+    /// PYNE `_pivotlow_inc_update` / `_pivothigh_inc_update`. `n` counts
+    /// every bar (na samples included) for the warm-up gate; `window` holds
+    /// the last `left + right + 1` samples; the center is `window[left]`.
+    /// Left neighbours may tie (left-side reject is strict `<`/`>`), right
+    /// neighbours may not (right-side reject is `<=`/`>=`); na neighbours
+    /// are skipped; a na center yields na.
+    Pivot {
+        window: VecDeque<f64>,
+        n: u64,
+        left: i64,
+        right: i64,
     },
 }
 
@@ -248,6 +284,9 @@ pub(crate) const TA_MEMBERS: &[&str] = &[
     "vwma",
     "alma",
     "swma",
+    "sar",
+    "pivotlow",
+    "pivothigh",
 ];
 
 /// Entry point. `tag` is the member name without the `ta.` prefix.
@@ -1173,6 +1212,44 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
             drop(st);
             Ok(to_value(out))
         }
+        "sar" => {
+            let (high, low, start, increment, maximum) = sar_args(args, env, span)?;
+            let mut st = env.ta_state(key, || TaState::Sar {
+                started: false,
+                emitted: false,
+                sar: 0.0,
+                ep: 0.0,
+                trend: 1,
+                af: start,
+                l1: 0.0,
+                l2: 0.0,
+                h1: 0.0,
+                h2: 0.0,
+            });
+            let out = sar_step(&mut st, high, low, start, increment, maximum);
+            Ok(out)
+        }
+        "pivotlow" | "pivothigh" => {
+            let is_high = tag == "pivothigh";
+            let name = if is_high {
+                "ta.pivothigh"
+            } else {
+                "ta.pivotlow"
+            };
+            let (src, left, right) = pivot_args(args, is_high, name, span, env)?;
+            if left < 0 || right < 0 {
+                // PYNE: negative offsets yield na (no error, no state).
+                return Ok(Value::Na);
+            }
+            let mut st = env.ta_state(key, || TaState::Pivot {
+                window: VecDeque::new(),
+                n: 0,
+                left,
+                right,
+            });
+            let out = pivot_step(&mut st, src, is_high);
+            Ok(out)
+        }
         "tr" => {
             if !args.is_empty() {
                 return Err(EvalError::at(span, "ta.tr takes no arguments"));
@@ -1528,6 +1605,266 @@ fn bars_args(
             ),
         )),
     }
+}
+
+// ────────────── slice 7e helpers (ta.sar / ta.pivotlow / ta.pivothigh) ──────────────
+
+/// Python-semantics min: keeps `a` when `b < a` is false (a NaN `a` wins).
+/// PYNE clamps SAR with `min(sar, l1, l2)` / `max(...)` over possibly-NaN f64.
+fn py_min(a: f64, b: f64) -> f64 {
+    if b < a {
+        b
+    } else {
+        a
+    }
+}
+
+/// Python-semantics max: keeps `a` when `b > a` is false (a NaN `a` wins).
+fn py_max(a: f64, b: f64) -> f64 {
+    if b > a {
+        b
+    } else {
+        a
+    }
+}
+
+/// `ta.sar` arguments. PYNE accepts `ta.sar(start, increment, maximum)` when
+/// all three are numbers (an na literal counts as a number there, so it is
+/// accepted here too; a bool poisons the form, as in PYNE), reading the
+/// context `high`/`low`; otherwise the legacy
+/// `ta.sar(high, low, start, increment, maximum)` form.
+fn sar_args(args: &[Value], env: &Env, span: Span) -> Result<(f64, f64, f64, f64, f64), EvalError> {
+    let name = "ta.sar";
+    let numeric = |v: &Value| matches!(v, Value::Int(_) | Value::Float(_) | Value::Na);
+    if args.len() == 3 && args.iter().all(numeric) {
+        let high = context_series_value(env, "high", name, span)?;
+        let low = context_series_value(env, "low", name, span)?;
+        return Ok((
+            high,
+            low,
+            src_val(&args[0]),
+            src_val(&args[1]),
+            src_val(&args[2]),
+        ));
+    }
+    if args.len() == 5 {
+        let high = src_val(&args[0]);
+        let low = src_val(&args[1]);
+        let start = num_arg_at(args, 2, name, span)?;
+        let increment = num_arg_at(args, 3, name, span)?;
+        let maximum = num_arg_at(args, 4, name, span)?;
+        return Ok((high, low, start, increment, maximum));
+    }
+    Err(EvalError::at(
+        span,
+        format!(
+            "ta.sar expects start, increment, max (or high, low, start, increment, max), got {} arguments",
+            args.len()
+        ),
+    ))
+}
+
+/// `ta.pivotlow` / `ta.pivothigh` arguments.
+///
+/// 2-arg: both operands integral (bool excluded, like PYNE `_is_period_like`)
+/// → source is the context `low`/`high`. 3-arg: `(source, leftbars,
+/// rightbars)`; the bars must be integral (bool rejected); na → error,
+/// mirroring PYNE `pine_expect_int`. Negative bars are accepted here and
+/// mapped to na by the caller (PYNE returns na, not an error).
+fn pivot_args(
+    args: &[Value],
+    is_high: bool,
+    name: &str,
+    span: Span,
+    env: &Env,
+) -> Result<(f64, i64, i64), EvalError> {
+    let arity_err = || {
+        EvalError::at(
+            span,
+            format!(
+                "{name} requires 2 or 3 arguments: [source,] leftbars, rightbars, got {}",
+                args.len()
+            ),
+        )
+    };
+    match args.len() {
+        2 => match (integral_arg(&args[0]), integral_arg(&args[1])) {
+            (Some(l), Some(r)) => {
+                let ctx = if is_high { "high" } else { "low" };
+                let src = context_series_value(env, ctx, name, span)?;
+                Ok((src, l, r))
+            }
+            // PYNE: non-period-like 2-arg falls through to the arity error.
+            _ => Err(arity_err()),
+        },
+        3 => {
+            let src = src_val(&args[0]);
+            let l = pivot_bars_arg(&args[1], name, span, "leftbars")?;
+            let r = pivot_bars_arg(&args[2], name, span, "rightbars")?;
+            Ok((src, l, r))
+        }
+        _ => Err(arity_err()),
+    }
+}
+
+fn pivot_bars_arg(v: &Value, name: &str, span: Span, which: &str) -> Result<i64, EvalError> {
+    match integral_arg(v) {
+        Some(i) => Ok(i),
+        None => Err(EvalError::at(
+            span,
+            format!("{name}: {which} must be an integer"),
+        )),
+    }
+}
+
+/// `ta.sar` kernel — mirrors PYNE `_sar_inc_update` bar for bar. `h`/`l`
+/// NaN is a na bar. See the `Sar` variant docs for the state machine.
+#[allow(clippy::too_many_arguments)]
+fn sar_step(st: &mut TaState, h: f64, l: f64, start: f64, increment: f64, maximum: f64) -> Value {
+    let TaState::Sar {
+        started,
+        emitted,
+        sar,
+        ep,
+        trend,
+        af,
+        l1,
+        l2,
+        h1,
+        h2,
+    } = st
+    else {
+        unreachable!()
+    };
+    if !*started {
+        if h.is_nan() || l.is_nan() {
+            return Value::Na;
+        }
+        *sar = l;
+        *ep = h;
+        *trend = 1;
+        *af = start;
+        *l1 = l;
+        *l2 = l;
+        *h1 = h;
+        *h2 = h;
+        *started = true;
+        return Value::Na;
+    }
+    if !*emitted {
+        // PYNE quirk: an na sample on the second bar still emits the seed
+        // value, and the clamp window records 0.0 for BOTH extremes —
+        // PYNE wraps `float(h), float(l)` in one try, so an na on either
+        // side lands both in the except branch.
+        let (emit_h, emit_l) = if h.is_nan() || l.is_nan() {
+            (0.0, 0.0)
+        } else {
+            (h, l)
+        };
+        *l2 = *l1;
+        *l1 = emit_l;
+        *h2 = *h1;
+        *h1 = emit_h;
+        *emitted = true;
+        return to_value(*sar);
+    }
+    if h.is_nan() || l.is_nan() {
+        // na bar: hold the previous sar; the clamp window is not rolled.
+        return to_value(*sar);
+    }
+    let prev = *sar;
+    let mut s = prev + *af * (*ep - prev);
+    let mut new_ep = *ep;
+    let mut new_af = *af;
+    let mut new_trend = *trend;
+    if *trend == 1 {
+        if h > new_ep {
+            new_ep = h;
+            new_af = py_min(new_af + increment, maximum);
+        }
+        if l < s {
+            new_trend = -1;
+            s = new_ep;
+            new_ep = l;
+            new_af = start;
+        } else {
+            s = py_min(py_min(s, *l1), *l2);
+        }
+    } else {
+        if l < new_ep {
+            new_ep = l;
+            new_af = py_min(new_af + increment, maximum);
+        }
+        if h > s {
+            new_trend = 1;
+            s = new_ep;
+            new_ep = h;
+            new_af = start;
+        } else {
+            s = py_max(py_max(s, *h1), *h2);
+        }
+    }
+    *l2 = *l1;
+    *l1 = l;
+    *h2 = *h1;
+    *h1 = h;
+    *sar = s;
+    *ep = new_ep;
+    *trend = new_trend;
+    *af = new_af;
+    to_value(s)
+}
+
+/// `ta.pivotlow` / `ta.pivothigh` confirmation kernel (PYNE
+/// `_pivot_confirm_window`): once more than `left + right` bars have been
+/// fed, the center of the `left + right + 1` window is a pivot when the
+/// left neighbours strictly exceed/are-below it (ties allowed on the left)
+/// and the right neighbours strictly clear it (ties rejected on the right).
+/// na neighbours are skipped; a na center yields na.
+fn pivot_step(st: &mut TaState, sample: f64, is_high: bool) -> Value {
+    let TaState::Pivot {
+        window,
+        n,
+        left,
+        right,
+    } = st
+    else {
+        unreachable!()
+    };
+    window.push_back(sample);
+    let (l, r) = (*left as i128, *right as i128);
+    while (window.len() as i128) > l + r + 1 {
+        window.pop_front();
+    }
+    *n += 1;
+    if (*n as i128) <= l + r {
+        return Value::Na;
+    }
+    let center = *left as usize;
+    let val = window[center];
+    if val.is_nan() {
+        return Value::Na;
+    }
+    for (j, &other) in window.iter().enumerate() {
+        if j == center || other.is_nan() {
+            continue;
+        }
+        let reject = if j < center {
+            if is_high {
+                other > val
+            } else {
+                other < val
+            }
+        } else if is_high {
+            other >= val
+        } else {
+            other <= val
+        };
+        if reject {
+            return Value::Na;
+        }
+    }
+    to_value(val)
 }
 
 // ──────────────────────────── slice 4l helpers ────────────────────────────
