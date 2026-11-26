@@ -311,9 +311,10 @@ fn run_impl(
                     });
                 }
                 // Builtins execute inline (no frame). `input.*` tolerates
-                // (and drops) named args; everything else rejects them,
-                // mirroring the interpreter. `ta.*` / `request.*` are not in
-                // this IR — they need series state (slice 5g).
+                // (and drops) named args; `array.*` binds them via its spec
+                // table; everything else rejects them, mirroring the
+                // interpreter. `ta.*` / `request.*` are not in this IR — they
+                // need series state (slice 5g).
                 // Split written-order args into positional / named once.
                 let mut positional: Vec<Value> = Vec::with_capacity(argc);
                 let mut named: Vec<(String, Value)> = Vec::new();
@@ -367,13 +368,10 @@ fn run_impl(
                             stack.push(v);
                             continue;
                         }
-                        if !tag.starts_with("input.") && has_named {
-                            return Err(EvalError {
-                                message: format!("builtin `{tag}` does not accept named arguments"),
-                                span: Some(span),
-                            });
-                        }
-                        // `input.*` accepts named args (merged PYNE-style by call_input).
+                        // `input.*` accepts named args (merged PYNE-style by
+                        // call_input); `array.*` maps them onto parameter slots
+                        // via its spec table; everything else rejects them
+                        // inside `call_builtin_named`.
                         if let Some(rest) = tag.strip_prefix("ta.") {
                             let v = crate::eval::ta_call(rest, positional, span, cx.env)?;
                             stack.push(crate::eval::maybe_wrap_series(
@@ -409,7 +407,8 @@ fn run_impl(
                                 Err(e) => return Err(e),
                             }
                         }
-                        match crate::eval::call_builtin(tag, positional, span, cx.env) {
+                        match crate::eval::call_builtin_named(tag, positional, named, span, cx.env)
+                        {
                             Ok(v) => {
                                 stack.push(crate::eval::maybe_wrap_series(
                                     cx.env,

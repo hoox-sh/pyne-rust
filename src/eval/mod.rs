@@ -41,8 +41,11 @@ use crate::ast::*;
 use crate::lexer::Span;
 use std::collections::HashMap;
 use std::fmt;
+mod args;
 mod builtins;
-pub(crate) use builtins::{call_builtin, call_input, global_builtin, namespace_member};
+pub(crate) use builtins::{
+    call_builtin, call_builtin_named, call_input, global_builtin, namespace_member,
+};
 pub use rng::DEFAULT_RANDOM_SEED;
 mod alerts;
 mod labels;
@@ -1728,16 +1731,12 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         let v = tables::call(tag, positional, named, call.span, env)?;
                         return Ok(Flow::Value(Some(v)));
                     }
-                    // Builtins accept positional args; only input.* (and bare
-                    // `input`, handled at the namespace arm) tolerate named
-                    // args (UI parameters are inert headless).
+                    // Builtins accept positional args; input.* merges named
+                    // args (UI parameters are inert headless) and the
+                    // `array.*` family maps them onto parameter slots via its
+                    // spec table. Everything else rejects named args inside
+                    // `call_builtin_named`.
                     let is_input = tag.starts_with("input.");
-                    if !is_input && !named.is_empty() {
-                        return Err(EvalError::at(
-                            call.span,
-                            format!("builtin `{tag}` does not accept named arguments"),
-                        ));
-                    }
                     let any_series = positional.iter().any(value_is_series);
                     let span_key = (call.span.start, call.span.end);
                     if let Some(rest) = tag.strip_prefix("timeframe.") {
@@ -1756,7 +1755,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         let close = env.get("close").cloned().unwrap_or(Value::Na);
                         builtins::call_input(tag, positional, named, call.span, close)?
                     } else {
-                        builtins::call_builtin(tag, positional, call.span, env)?
+                        builtins::call_builtin_named(tag, positional, named, call.span, env)?
                     };
                     Ok(Flow::Value(Some(maybe_wrap_series(
                         env, span_key, any_series, v,

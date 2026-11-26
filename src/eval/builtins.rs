@@ -108,6 +108,7 @@
 //!   initials truncate like `int_arg`.
 //! - Nothing here mutates state; these are all pure functions.
 
+use super::args::{bind_positional, p, OptKind, ParamSpec};
 use super::{Env, EvalError, Value};
 use crate::lexer::Span;
 
@@ -1141,6 +1142,143 @@ pub fn global_builtin(name: &str) -> Option<&'static str> {
         "alertcondition" => Some("alertcondition"),
         "timestamp" => Some("timestamp"),
         _ => None,
+    }
+}
+
+/// Named-argument specs for the `array.*` family, from the SoT
+/// (pynescript `arrays.py`: `_KWARG_ORDER` where present, otherwise the
+/// parameter names in the handler docs/Pine reference). `id` is the array
+/// instance; `array.from` stays named-arg-free (variadic), as do the
+/// unimplemented statistical extras — passing an unknown name is an error,
+/// matching the rest of this table.
+///
+/// All kinds are `OptKind::Any`: the runtime coercers (`with_array`,
+/// `index_arg`, `int_arg`, `array_new_size`, `coerce_array_initial`) own the
+/// value-level validation, exactly as for positional calls, and error with a
+/// span either way. Tightening a slot here would change positional behavior.
+/// `array.min`/`array.max` deliberately expose no `nth` — this engine does
+/// not implement nth-order statistics yet (unknown name → span error).
+const ARRAY_SPECS: &[(&str, &[ParamSpec])] = &[
+    (
+        "array.new",
+        &[
+            p("size", OptKind::Any, false),
+            p("initial_value", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.new_float",
+        &[
+            p("size", OptKind::Any, false),
+            p("initial_value", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.new_int",
+        &[
+            p("size", OptKind::Any, false),
+            p("initial_value", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.new_bool",
+        &[
+            p("size", OptKind::Any, false),
+            p("initial_value", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.new_string",
+        &[
+            p("size", OptKind::Any, false),
+            p("initial_value", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.new_color",
+        &[
+            p("size", OptKind::Any, false),
+            p("initial_value", OptKind::Any, false),
+        ],
+    ),
+    ("array.size", &[p("id", OptKind::Any, true)]),
+    (
+        "array.get",
+        &[p("id", OptKind::Any, true), p("index", OptKind::Any, true)],
+    ),
+    (
+        "array.set",
+        &[
+            p("id", OptKind::Any, true),
+            p("index", OptKind::Any, true),
+            p("value", OptKind::Any, true),
+        ],
+    ),
+    (
+        "array.push",
+        &[p("id", OptKind::Any, true), p("value", OptKind::Any, true)],
+    ),
+    ("array.pop", &[p("id", OptKind::Any, true)]),
+    ("array.clear", &[p("id", OptKind::Any, true)]),
+    (
+        "array.remove",
+        &[p("id", OptKind::Any, true), p("index", OptKind::Any, true)],
+    ),
+    (
+        "array.insert",
+        &[
+            p("id", OptKind::Any, true),
+            p("index", OptKind::Any, true),
+            p("value", OptKind::Any, true),
+        ],
+    ),
+    ("array.shift", &[p("id", OptKind::Any, true)]),
+    (
+        "array.unshift",
+        &[p("id", OptKind::Any, true), p("value", OptKind::Any, true)],
+    ),
+    // Pine v6 names the separator parameter `separator`.
+    (
+        "array.join",
+        &[
+            p("id", OptKind::Any, true),
+            p("separator", OptKind::Any, false),
+        ],
+    ),
+    ("array.copy", &[p("id", OptKind::Any, true)]),
+    ("array.sum", &[p("id", OptKind::Any, true)]),
+    ("array.avg", &[p("id", OptKind::Any, true)]),
+    ("array.min", &[p("id", OptKind::Any, true)]),
+    ("array.max", &[p("id", OptKind::Any, true)]),
+];
+
+fn array_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
+    ARRAY_SPECS.iter().find(|(t, _)| *t == tag).map(|(_, s)| *s)
+}
+
+/// Entry point for builtins that may carry named arguments: binds them to
+/// positional slots for the builtins with a spec table (currently `array.*`)
+/// and forwards to [`call_builtin`]. Everything else keeps the historical
+/// rejection. With an empty `named` this is exactly `call_builtin`.
+pub(crate) fn call_builtin_named(
+    tag: &str,
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+) -> Result<Value, EvalError> {
+    if named.is_empty() {
+        return call_builtin(tag, args, span, env);
+    }
+    match array_named_spec(tag) {
+        Some(specs) => {
+            let merged = bind_positional(tag, specs, args, named, span)?;
+            call_builtin(tag, merged, span, env)
+        }
+        None => Err(EvalError::at(
+            span,
+            format!("builtin `{tag}` does not accept named arguments"),
+        )),
     }
 }
 

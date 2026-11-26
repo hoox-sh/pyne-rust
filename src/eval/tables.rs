@@ -72,7 +72,8 @@
 //! Records are one per `table.new`; `set_*`/`cell`/`clear`/`delete` mutate
 //! the record in place (`updated_bar` records the bar of the last mutation).
 
-use super::plots::{handle_int, p, parse_args, OptKind, ParamSpec};
+use super::args::{p, parse_args, OptKind, ParamSpec};
+use super::plots::handle_int;
 use super::{BarSession, Env, EvalError, Value};
 use crate::eval::type_name;
 use crate::lexer::Span;
