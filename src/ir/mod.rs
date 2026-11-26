@@ -700,8 +700,8 @@ pub fn eval_expr_ir(
 
 /// Run a script once per bar through the IR, mirroring
 /// [`crate::eval::eval_bars_full`] with the default daily timeframe.
-/// Values are `na`-unboxed per bar; plots/library/exports/lines are collected
-/// from the run's shared `BarSession`.
+/// Values are `na`-unboxed per bar; plots/library/exports/lines/labels are
+/// collected from the run's shared `BarSession`.
 pub fn eval_bars_ir(
     script: &crate::ast::Script,
     bars: &[crate::eval::Bar],
@@ -925,6 +925,7 @@ pub fn eval_bars_ir_with_timeframe_and_options(
         exports: sess.exports,
         alerts: sess.alerts,
         lines: sess.lines,
+        labels: sess.labels,
         strategy,
     })
 }

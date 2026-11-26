@@ -823,6 +823,19 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 ))
             }
         },
+        // PYNE `base.py` (`_MATH_CONSTANTS`): y-axis label placement
+        // constants. Values are the suffix after `yloc.`.
+        "yloc" => match member {
+            "price" | "abovebar" | "belowbar" => return Ok(Value::Str(member.to_string())),
+            _ => {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "unknown member `yloc.{member}` (supported: price, abovebar, belowbar)"
+                    ),
+                ))
+            }
+        },
         // PYNE `base.py` (`_MATH_CONSTANTS`): line extend constants. Values
         // are the suffix after `extend.`.
         "extend" => match member {
@@ -885,6 +898,73 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             return Err(EvalError::at(
                 span,
                 format!("unknown member `line.{member}` (supported: {supported})"),
+            ));
+        }
+        // Slice 11b: `label.*` drawing objects. `label.style_*` are the
+        // Pine v6 style constants (PYNE has the constants only implicitly —
+        // values are the suffix after `style_`). Everything else is a
+        // builtin tag dispatched to `labels::call`.
+        "label" => {
+            const LABEL_FNS: &[&str] = &[
+                "new",
+                "delete",
+                "set_xy",
+                "set_x",
+                "set_y",
+                "set_text",
+                "set_textcolor",
+                "set_color",
+                "set_style",
+                "set_size",
+                "set_text_size",
+                "set_textalign",
+                "set_text_halign",
+                "set_text_valign",
+                "set_text_font_family",
+                "set_text_formatting",
+                "set_tooltip",
+                "set_xloc",
+                "set_yloc",
+                "set_border_color",
+                "set_border_width",
+                "set_border_style",
+                "get_x",
+                "get_y",
+                "get_text",
+            ];
+            const LABEL_STYLE: &[(&str, &str)] = &[
+                ("style_label_up", "label_up"),
+                ("style_label_down", "label_down"),
+                ("style_label_left", "label_left"),
+                ("style_label_right", "label_right"),
+                ("style_label_center", "label_center"),
+                ("style_none", "none"),
+                ("style_xcross", "xcross"),
+                ("style_cross", "cross"),
+                ("style_circle", "circle"),
+                ("style_square", "square"),
+                ("style_diamond", "diamond"),
+                ("style_flag", "flag"),
+                ("style_arrowup", "arrowup"),
+                ("style_arrowdown", "arrowdown"),
+            ];
+            if LABEL_FNS.contains(&member) {
+                return Ok(Value::Builtin(Box::leak(
+                    format!("label.{member}").into_boxed_str(),
+                )));
+            }
+            if let Some((_, v)) = LABEL_STYLE.iter().find(|(n, _)| *n == member) {
+                return Ok(Value::Str((*v).to_string()));
+            }
+            let supported = LABEL_FNS
+                .iter()
+                .map(|m| format!("label.{m}"))
+                .chain(LABEL_STYLE.iter().map(|(m, _)| format!("label.{m}")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(EvalError::at(
+                span,
+                format!("unknown member `label.{member}` (supported: {supported})"),
             ));
         }
         "ta" => {}
