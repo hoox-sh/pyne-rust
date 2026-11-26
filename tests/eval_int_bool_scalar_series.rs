@@ -16,8 +16,9 @@
 //! - arithmetic and conditions read tracked history (`x + x[1]`,
 //!   `if x[1] > …`); int arithmetic on tracked history stays int;
 //! - augmented assignment writes through an already-tracked binding;
-//! - `var`/`varip` bindings stay scalar snapshots (NOT tracked, subscript
-//!   errors); strings stay unsubscriptable; bare `na` stays na;
+//! - `var`/`varip` bindings ARE tracked since slice 13a (init-once, history
+//!   keyed by the declaration span, per call site inside functions);
+//!   strings stay unsubscriptable; bare `na` stays na;
 //! - the 028 `LastSignal_Index[1]` gap (grid-bot simulator) is the motivating
 //!   case: an int binding rebound through a series-test ternary;
 //! - interpreter and IR agree (parity over both backends).
@@ -151,10 +152,10 @@ fn augmented_assign_writes_through() {
 }
 
 #[test]
-fn augmented_assign_on_untracked_int_stays_scalar_until_tracked() {
-    // `var` int bindings are never tracked (Pine var = snapshot).
-    let err = run_err("var x = 5\nx += 2\nx[1]\n");
-    assert!(err.message.contains("subscripting int"), "{err}");
+fn augmented_assign_on_var_int_writes_through() {
+    // `var` int bindings carry history; `+=` writes through to the same buffer.
+    check("var x = 5\nx += 2\nx[1]\n", &["na", "int:7", "int:9"]);
+    check("var x = 5\nx += 2\nx\n", &["int:7", "int:9", "int:11"]);
 }
 
 // ──────────────────────── bool scalar declarations carry history
@@ -251,11 +252,14 @@ fn string_decl_stays_unsubscripted() {
 }
 
 #[test]
-fn var_int_and_bool_stay_scalar_snapshots() {
-    let err = run_err("var x = 5\nx[1]\n");
-    assert!(err.message.contains("subscripting int"), "{err}");
-    let err = run_err("var b = true\nb[1]\n");
-    assert!(err.message.contains("subscripting bool"), "{err}");
+fn var_int_and_bool_have_history() {
+    check("var x = 5\nx[1]\n", &["na", "int:5", "int:5"]);
+    check("var x = 5\nx\n", &["int:5", "int:5", "int:5"]);
+    check("var b = true\nb[1]\n", &["na", "bool:true", "bool:true"]);
+    check(
+        "var b = true\nb\n",
+        &["bool:true", "bool:true", "bool:true"],
+    );
 }
 
 #[test]

@@ -109,8 +109,10 @@ pub enum Op {
     /// back (statement value).
     SetField(u32),
     /// `a`/`b` encode (span index, slot: bit31 = frame-local, low 31 bits = index).
-    /// var/varip: write the slot's (snapshotted) value to the run's persist
+    /// var/varip: write the slot's scalar snapshot to the run's persist
     /// map under `spans[a].start` and remember slot → key for store-through.
+    /// A slot holding a tracked history view (int/float/bool/na var) keeps
+    /// the view; only untracked slots are rewritten to the snapshot.
     PersistDefine,
     /// Push Bool(true) if the persist map has an entry for `spans[a].start`.
     PersistCheck(u32),
@@ -143,11 +145,16 @@ pub enum Op {
     /// bar history (Pine: all values are series). `a` indexes the span of the
     /// binding statement (span start keys the per-variable history buffer);
     /// `b` encodes the target slot like `PersistDefine` (bit31 = frame-local,
-    /// else global slot index). Pops the value; pushes the value bound onward:
-    /// a series view over the variable's history buffer when the value is
-    /// scalar-storable or the variable is already tracked, else the value
-    /// unchanged. A binding becomes tracked when an `Int`/`Float`/`Bool` is
-    /// stored; tracked variables write through on every store.
+    /// else global slot index). `c` bit 0 = `no_start` (augmented assignment:
+    /// write through only, never start tracking); `c` bit 1 = the binding is
+    /// a `var`/`varip` declaration (history is keyed by the declaration span,
+    /// `na` may start tracking, and the persisted map is consulted even
+    /// before `PersistDefine` runs). Pops the value; pushes the value bound
+    /// onward: a series view over the variable's history buffer when the
+    /// value is scalar-storable or the variable is already tracked, else the
+    /// value unchanged. A binding becomes tracked when an `Int`/`Float`/`Bool`
+    /// (or, for `var`/`varip`, also `na`) is stored; tracked variables write
+    /// through on every store.
     TrackBind,
     /// Record an `export` declaration (`a` = kind: 0=function, 1=type, 2=variable;
     /// `b` indexes the name in strings). De-duplicates like the interpreter.

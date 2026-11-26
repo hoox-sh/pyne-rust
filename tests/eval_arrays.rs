@@ -164,8 +164,8 @@ fn subscript_write_visible_through_alias() {
 
 #[test]
 fn subscript_on_non_array_errors_with_span() {
-    let err = run_err("var x = 5\nx[0]\n");
-    assert!(err.message.contains("subscripting int"), "{err}");
+    let err = run_err("var x = \"s\"\nx[0]\n");
+    assert!(err.message.contains("subscripting string"), "{err}");
     assert!(err.span.is_some());
 }
 

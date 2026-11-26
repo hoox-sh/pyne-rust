@@ -20,7 +20,7 @@
 //! - scope lines: int/bool scalars ARE tracked since 7j-d (type-preserved
 //!   history; see tests/eval_int_bool_scalar_series.rs); strings stay
 //!   scalar (`x = "s"`, `x[1]` errors `subscripting string`); `var`/`varip`
-//!   float bindings stay scalar snapshots (Pine var semantics); `na` alone
+//!   float bindings carry bar history (slice 13a); `na` alone
 //!   does not start tracking (`m = na` unboxes to plain `na`);
 //! - unboxed output values are unchanged (series unbox to their current value);
 //! - interpreter and IR agree (parity over both backends).
@@ -255,11 +255,10 @@ fn grid_bot_line_value_used_in_comparison() {
 // ──────────────────────── scope lines (must stay as-is)
 
 #[test]
-fn var_int_decl_stays_unsubscripted() {
-    // 7j-d tracks simple-name int bindings; `var` stays a scalar snapshot.
-    let err = run_err("var x = 1 + 2\nx[1]\n");
-    assert!(err.message.contains("subscripting int"), "{err}");
-    assert!(err.span.is_some());
+fn var_int_decl_has_history() {
+    // Slice 13a: `var` int bindings carry bar history like any tracked int.
+    check("var x = 1 + 2\nx[1]\n", &["na", "int:3", "int:3"]);
+    check("var x = 1 + 2\nx[0]\n", &["int:3", "int:3", "int:3"]);
 }
 
 #[test]
@@ -269,17 +268,27 @@ fn string_decl_stays_unsubscripted() {
 }
 
 #[test]
-fn var_bool_decl_stays_unsubscripted() {
-    // 7j-d tracks simple-name bool bindings; `var` stays a scalar snapshot.
-    let err = run_err("var b = false\nb[1]\n");
-    assert!(err.message.contains("subscripting bool"), "{err}");
+fn var_bool_decl_has_history() {
+    // Slice 13a: `var` bool bindings carry bar history like any tracked bool.
+    check("var b = false\nb[1]\n", &["na", "bool:false", "bool:false"]);
+    check(
+        "var b = false\nb[0]\n",
+        &["bool:false", "bool:false", "bool:false"],
+    );
 }
 
 #[test]
-fn var_float_snapshot_not_subscriptable() {
-    // `var` keeps the Pine scalar-snapshot semantics (float, not series).
-    let err = run_err("var x = close * 2\nx[1]\n");
-    assert!(err.message.contains("subscripting float"), "{err}");
+fn var_float_has_history() {
+    // `var` float bindings carry bar history after slice 13a: the initializer
+    // runs once (bar 0), `x[1]` reads prior bars.
+    check(
+        "var x = close * 2\nx[0]\n",
+        &["float:22.0", "float:22.0", "float:22.0"],
+    );
+    check(
+        "var x = close * 2\nx[1]\n",
+        &["na", "float:22.0", "float:22.0"],
+    );
 }
 
 #[test]

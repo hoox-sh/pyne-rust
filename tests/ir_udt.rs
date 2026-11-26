@@ -193,7 +193,10 @@ fn missing_field_write_errors_with_span() {
 
 #[test]
 fn field_write_on_non_object_errors() {
-    assert_err("var x = 5\nx.foo = 1\n", "cannot assign member on int");
+    assert_err(
+        "var x = \"s\"\nx.foo = 1\n",
+        "cannot assign member on string",
+    );
 }
 
 #[test]

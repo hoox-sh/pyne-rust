@@ -8,7 +8,7 @@
 
 use super::{Module, Op};
 use crate::ast::UnaryOp;
-use crate::eval::{binop, compare, unary_op, EvalError, Value};
+use crate::eval::{binop, compare, unary_op, EvalError, Value, VarKey};
 
 const GLOBAL_SEEDS: &[(&str, Value)] = super::lower::GLOBAL_SEEDS;
 const MAX_CALL_DEPTH: u32 = 256;
@@ -75,12 +75,16 @@ struct Frame {
     stack_base: usize,
     /// Bound-argument bitmask (bit i = param i bound).
     bound: u64,
-    /// var/varip bindings in this frame: slot → persist key (span start).
-    persist: std::collections::HashMap<u16, usize>,
-    /// Tracked scalar-binding history: slot → history-buffer key (span start).
+    /// var/varip bindings in this frame: slot → persist key.
+    persist: std::collections::HashMap<u16, VarKey>,
+    /// Tracked scalar-binding history: slot → history-buffer key.
     /// Locals: keyed by this frame's slot; globals: frames[0]'s map, keyed by
     /// the global slot. See `Op::TrackBind`.
-    tracked: std::collections::HashMap<u16, u64>,
+    tracked: std::collections::HashMap<u16, VarKey>,
+    /// Span start of the call expression that created this frame
+    /// (`None` for the script frame). Composed into [`VarKey`] for
+    /// `var`/`varip` state, mirroring PYNE's per-call-site clones.
+    call_site: Option<u64>,
 }
 
 fn run_impl(
@@ -125,6 +129,7 @@ fn run_impl(
         bound: 0,
         persist: std::collections::HashMap::new(),
         tracked: std::collections::HashMap::new(),
+        call_site: None,
     }];
 
     macro_rules! underflow {
@@ -660,6 +665,7 @@ fn run_impl(
                     bound: bmask,
                     persist: std::collections::HashMap::new(),
                     tracked: std::collections::HashMap::new(),
+                    call_site: Some(module.spans[ins.span as usize].start as u64),
                 });
                 cur = frames.len() - 1;
                 continue;
@@ -705,28 +711,54 @@ fn run_impl(
                 let local = ins.b & 0x8000_0000 != 0;
                 let idx = (ins.b & 0x7fff_ffff) as u16;
                 let frame_idx = if local { cur } else { 0 };
-                let key = module.spans[ins.a as usize].start as u64;
+                let span_start = module.spans[ins.a as usize].start as u64;
                 let no_start = ins.c & 1 == 1;
-                // `var`/`varip` bindings are scalar snapshots: never track
-                // them, even on a later `:=` (which passes no_start=false).
-                let persisted = frames[frame_idx].persist.contains_key(&idx);
-                let existing = if persisted {
-                    None
-                } else {
-                    frames[frame_idx].tracked.get(&idx).copied()
+                let is_var_decl = ins.c & 2 != 0;
+                // `var`/`varip` bindings track under their declaration span
+                // composed with this frame's call site (per-call-site state,
+                // like PYNE). `frames[].persist` only holds slots whose
+                // declaration already executed this bar, so the declaration's
+                // own TrackBind passes `is_var_decl` to be treated as
+                // persisted before PersistDefine runs.
+                let var_key = VarKey {
+                    decl: span_start,
+                    site: frames[frame_idx].call_site,
                 };
-                let out = match existing {
+                let persist_key = frames[frame_idx]
+                    .persist
+                    .get(&idx)
+                    .copied()
+                    .or(if is_var_decl { Some(var_key) } else { None });
+                let out = match frames[frame_idx].tracked.get(&idx).copied() {
                     Some(k) => crate::eval::tracked_bind(cx.env, k, v),
-                    None if !no_start && !persisted => match &v {
-                        crate::eval::Value::Int(_)
-                        | crate::eval::Value::Float(_)
-                        | crate::eval::Value::Bool(_) => {
-                            frames[frame_idx].tracked.insert(idx, key);
-                            crate::eval::tracked_bind(cx.env, key, v)
+                    None => {
+                        let storable = crate::eval::slot_of_value(&v).is_some();
+                        // A persisted var may start (or resume) tracking on any
+                        // storable value, including `na` (unwritten `var x`);
+                        // a plain binding only starts on int/float/bool.
+                        let start = if no_start {
+                            None
+                        } else if let Some(pk) = persist_key {
+                            storable.then_some(pk)
+                        } else {
+                            match &v {
+                                crate::eval::Value::Int(_)
+                                | crate::eval::Value::Float(_)
+                                | crate::eval::Value::Bool(_) => Some(VarKey {
+                                    decl: span_start,
+                                    site: None,
+                                }),
+                                _ => None,
+                            }
+                        };
+                        match start {
+                            Some(k) => {
+                                frames[frame_idx].tracked.insert(idx, k);
+                                crate::eval::tracked_bind(cx.env, k, v)
+                            }
+                            None => v,
                         }
-                        _ => v,
-                    },
-                    None => v,
+                    }
                 };
                 stack.push(out);
             }
@@ -738,7 +770,10 @@ fn run_impl(
                 }
             }
             Op::PersistCheck(a) => {
-                let key = module.spans[a as usize].start;
+                let key = VarKey {
+                    decl: module.spans[a as usize].start as u64,
+                    site: frames[cur].call_site,
+                };
                 let hit = cx
                     .env
                     .session_rc()
@@ -747,7 +782,10 @@ fn run_impl(
                 stack.push(Value::Bool(hit));
             }
             Op::PersistTake(a) => {
-                let key = module.spans[a as usize].start;
+                let key = VarKey {
+                    decl: module.spans[a as usize].start as u64,
+                    site: frames[cur].call_site,
+                };
                 let v = cx
                     .env
                     .session_rc()
@@ -756,7 +794,10 @@ fn run_impl(
                 stack.push(v);
             }
             Op::PersistDefine => {
-                let key = module.spans[ins.a as usize].start;
+                let key = VarKey {
+                    decl: module.spans[ins.a as usize].start as u64,
+                    site: frames[cur].call_site,
+                };
                 let local = ins.b & 0x8000_0000 != 0;
                 let idx = (ins.b & 0x7fff_ffff) as u16;
                 let v = if local {
@@ -768,13 +809,20 @@ fn run_impl(
                 if let Some(sess) = cx.env.session_rc() {
                     sess.borrow_mut().persist_set(key, snap.clone());
                 }
-                // Bind the scalar snapshot, not the series: Pine var semantics
-                // (a `var` never holds a live series).
+                // Int/float/bool vars hold a tracked history view in the slot
+                // (emitted by TrackBind); keep it so reads see the current
+                // bar and `x[1]` reads the var's own buffer. Only overwrite
+                // the slot with the scalar snapshot for untracked values.
+                let keep_view = matches!(v, Value::Series(_));
                 if local {
-                    slots[frame_base(frames[cur].base) + idx as usize] = snap;
+                    if !keep_view {
+                        slots[frame_base(frames[cur].base) + idx as usize] = snap;
+                    }
                     frames[cur].persist.insert(idx, key);
                 } else {
-                    slots[idx as usize] = snap;
+                    if !keep_view {
+                        slots[idx as usize] = snap;
+                    }
                     bound[idx as usize] = true;
                     frames[0].persist.insert(idx, key);
                 }
@@ -1331,7 +1379,7 @@ fn frame_base(b: usize) -> usize {
     b
 }
 
-fn persist_write(cx: &mut Cx<'_>, key: usize, v: &Value) {
+fn persist_write(cx: &mut Cx<'_>, key: VarKey, v: &Value) {
     if let Some(sess) = cx.env.session_rc() {
         let snap = crate::eval::scalar_snapshot(v);
         sess.borrow_mut().persist_set(key, snap);

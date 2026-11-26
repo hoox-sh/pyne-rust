@@ -406,7 +406,7 @@ fn member_access_is_unsupported() {
 
 #[test]
 fn subscripts_are_unsupported() {
-    assert_err("var x = 1\nx[0]", "subscript");
+    assert_err("var x = \"s\"\nx[0]", "subscript");
 }
 
 #[test]

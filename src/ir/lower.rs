@@ -457,13 +457,15 @@ impl Lowerer {
                             Some(r) => r,
                             None => self.declare(&n.id)?,
                         };
-                        if persist_key.is_none() {
+                        if persist_key.is_some() {
+                            self.emit_track_var(r, a.span);
+                        } else {
                             self.emit_track(r, a.span, false);
                         }
                         self.emit_store(r, n.span);
-                        // statement value is the original value (series stays
-                        // series); the slot, however, is rebinned to the
-                        // scalar snapshot by PersistDefine.
+                        // The slot holds the tracked history view for int/
+                        // float/bool/na vars (PersistDefine keeps it); the
+                        // statement value is that same view.
                         self.emit_load(r, n.span);
                         if let Some(k) = persist_key {
                             self.emit_persist_define(k, r, n.span);
@@ -524,6 +526,7 @@ impl Lowerer {
                     let restore_ip = self.code.len() as u32;
                     self.patch(jump_restore, restore_ip);
                     self.emit(Op::PersistTake(k), k, a.span);
+                    self.emit_track_var(target, a.span);
                     self.emit_store(target, a.span);
                     self.emit_persist_define(k, target, a.span);
                     self.emit_load(target, a.span);
@@ -1668,6 +1671,21 @@ impl Lowerer {
             a,
             b: enc_ref(r),
             c: u32::from(no_start),
+            span: a,
+        });
+    }
+
+    /// Emit `Op::TrackBind` for a `var`/`varip` declaration (c bit 1): the
+    /// history buffer is keyed by the declaration's span (the persist key)
+    /// and `na` values start history, so an unwritten `var x` reads `na`
+    /// before its first write.
+    fn emit_track_var(&mut self, r: NameRef, span: Span) {
+        let a = self.intern_span(span);
+        self.code.push(Instr {
+            op: Op::TrackBind,
+            a,
+            b: enc_ref(r),
+            c: 2,
             span: a,
         });
     }

@@ -41,11 +41,6 @@ fn run(src: &str) -> Vec<Value> {
     eval_bars(&script, &bars()).unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"))
 }
 
-fn run_err(src: &str) -> pyne::eval::EvalError {
-    let script = parse(src).unwrap();
-    eval_bars(&script, &bars()).unwrap_err()
-}
-
 fn s(v: &Value) -> String {
     match v {
         Value::Na => "na".to_string(),
@@ -243,21 +238,16 @@ fn halftrend_dynamic_lookback_lines_up_to_var_boundary() {
 }
 
 #[test]
-fn halftrend_var_int_boundary_still_errors() {
+fn halftrend_var_int_history() {
     // 106_ind_halftrend.pine line 60 col 14 is `trend[1]` with
     //   var int trend = 0
-    // `var` bindings stay scalar snapshots (Pine var semantics); subscripting
-    // one is still the documented "subscripting int" error. This is the
-    // boundary this slice does NOT cross (see card 7j-b; 106 stays at 60:14).
-    let err = run_err(
+    // Slice 13a made `var` int/float/bool bindings subscriptable, so the
+    // 106 boundary is closed: `trend[1]` reads the prior bar's value.
+    check(
         "var int trend = 0\n\
          trend := trend + 1\n\
          trend[1]\n",
-    );
-    assert!(
-        err.message.contains("subscripting int"),
-        "unexpected error: {}",
-        err.message
+        &["na", "int:1", "int:2"],
     );
 }
 

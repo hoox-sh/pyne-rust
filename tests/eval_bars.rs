@@ -272,7 +272,10 @@ f()
 "),
         vec![Value::Int(1), Value::Int(2), Value::Int(3)]
     );
-    // (b) multiple calls in one bar see the persisted value as it advances
+    // (b) per-call-site state (PYNE reference semantics): each call site of
+    // `f` gets its own `var x`, so three call sites in one bar each advance
+    // their own counter. Verified against pynescript 0.7.6:
+    // `sum = f() + f() + f()` plots 3, 6, 9, 12, …
     assert_eq!(
         run("f() =>
     var x = 0
@@ -281,11 +284,7 @@ f()
 sum = f() + f() + f()
 sum
 "),
-        vec![
-            Value::Int(1 + 2 + 3),
-            Value::Int(4 + 5 + 6),
-            Value::Int(7 + 8 + 9)
-        ]
+        vec![Value::Int(3), Value::Int(6), Value::Int(9)]
     );
 }
 
@@ -394,9 +393,9 @@ fn empty_bar_list_returns_no_values() {
 
 #[test]
 fn scalar_subscript_errors() {
-    // plain scalars (not series, not arrays) do not support subscripts
-    let err = run_err("var x = 5\nx[1]\n");
-    assert!(err.message.contains("subscripting int"), "{err}");
+    // plain strings (like other non-series scalars) do not support subscripts
+    let err = run_err("var x = 's'\nx[1]\n");
+    assert!(err.message.contains("subscripting string"), "{err}");
     let err = run_err("x = 'str'\nx[0]\n");
     assert!(err.message.contains("subscripting string"), "{err}");
 }

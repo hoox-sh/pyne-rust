@@ -121,7 +121,7 @@ fn subscript_non_numeric_index_errors_with_span() {
 
 #[test]
 fn subscript_on_non_array_errors_with_span() {
-    let err = assert_err("var x = 5\nx[0]\n", "subscripting int");
+    let err = assert_err("var x = \"s\"\nx[0]\n", "subscripting string");
     assert!(err.span.is_some());
 }
 

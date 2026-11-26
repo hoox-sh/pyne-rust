@@ -220,9 +220,10 @@ fn series_arithmetic_and_bools() {
 }
 
 #[test]
-fn var_snapshot_is_scalar() {
-    // var snapshot of a series is scalar, so subscripting it errors identically
-    assert_err("var x = close * 2\nx[1]\n", &bars3(), "subscripting float");
+fn var_snapshot_has_history() {
+    // slice 13a: `var` float bindings carry bar history in both engines;
+    // the interpreter is the oracle (see the 13a parity tests).
+    assert_parity("var x = close * 2\nx[1]\n", &bars3());
 }
 
 // ──────────────────────────── ta.* parity (8-bar fixture)
@@ -442,7 +443,7 @@ fn errors_match() {
     );
     assert_err("nope_undefined\n", &t, "bar 0:");
     assert_err("if bar_index == 2\n    unknown_call()\n", &t, "bar 2:");
-    assert_err("var x = 5\nx[1]\n", &t, "subscripting int");
+    assert_err("var x = \"str\"\nx[1]\n", &t, "subscripting string");
 }
 
 // ──────────────────────────── loose ends from review

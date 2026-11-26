@@ -474,6 +474,19 @@ pub(crate) fn normalize_timeframe(timeframe: &str) -> String {
     }
 }
 
+/// Key for `var`/`varip` persistence and history: the declaration
+/// statement's span start plus the call site of the enclosing function
+/// (`None` at the top level). Pine clones a UDF's `var` state once per
+/// *call site* of the function (`__st_f_x_c1`, `__st_f_x_c2`, …); two calls
+/// from the same site share one state, different sites get independent
+/// ones. Plain (non-`var`) tracked bindings use `site: None` and stay keyed
+/// by their statement's span alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct VarKey {
+    pub decl: u64,
+    pub site: Option<u64>,
+}
+
 /// Shared buffer for one series-producing expression site (span-keyed).
 /// Slots are absolute bar indices; a site may write the same bar's slot
 /// more than once (loops) — last write wins, like an ordinary variable.
@@ -484,8 +497,8 @@ pub(crate) struct SeriesSite {
 
 #[derive(Debug, Default)]
 pub(crate) struct BarSession {
-    /// var-declaration span start → persisted value (survives across bars).
-    persist: std::collections::HashMap<usize, Value>,
+    /// var-declaration (span, call site) → persisted value (survives across bars).
+    persist: std::collections::HashMap<VarKey, Value>,
     /// Per-call-site ta.* state, keyed by the call's span start.
     ta: std::collections::HashMap<u64, crate::eval::ta::TaState>,
     /// Per-bar memo: call-site → (bar index, result).
@@ -495,9 +508,10 @@ pub(crate) struct BarSession {
     /// padded with NaN up to the current bar at every bar boundary.
     series_sites: std::collections::HashMap<(usize, usize), SeriesSite>,
     /// Per-variable history buffers for tracked scalar bindings (`x = 0.0`, `n = 0`, `b = false`),
-    /// keyed by the tracking statement's span start. Same padding rules and
+    /// keyed by statement span (plain bindings) or [`VarKey`] (`var`/`varip`,
+    /// per call site). Same padding rules and
     /// bar-absolute indexing as `series_sites`; see `tracked_bind`.
-    tracked: std::collections::HashMap<u64, SeriesSite>,
+    tracked: std::collections::HashMap<VarKey, SeriesSite>,
     /// Recorded plot-family calls, in execution order (one per call).
     pub(crate) plots: Vec<plots::PlotRecord>,
     /// The script declaration (`indicator`/`study`/`strategy`/`library`), at
@@ -540,11 +554,11 @@ impl BarSession {
         }
     }
 
-    pub(crate) fn persist_get(&self, key: usize) -> Option<Value> {
+    pub(crate) fn persist_get(&self, key: VarKey) -> Option<Value> {
         self.persist.get(&key).cloned()
     }
 
-    pub(crate) fn persist_set(&mut self, key: usize, v: Value) {
+    pub(crate) fn persist_set(&mut self, key: VarKey, v: Value) {
         self.persist.insert(key, v);
     }
 }
@@ -565,11 +579,16 @@ struct Frame {
     vars: HashMap<String, Value>,
     /// name → persist key for `var`/`varip` bindings created in this frame,
     /// so every later write can write through to the session.
-    persist_keys: HashMap<String, usize>,
-    /// name → tracked-buffer key (tracking statement's span start) for
-    /// int/float/bool-scalar bindings that carry bar history. Frame-local;
-    /// rebuilt when the assignment re-executes on a later bar.
-    tracked: HashMap<String, u64>,
+    persist_keys: HashMap<String, VarKey>,
+    /// name → tracked-buffer key for int/float/bool-scalar bindings that
+    /// carry bar history. Frame-local; rebuilt when the assignment
+    /// re-executes on a later bar.
+    tracked: HashMap<String, VarKey>,
+    /// Span start of the call expression that created this frame
+    /// (`None` for the global frame and blocks at the top level). Keys
+    /// `var`/`varip` persistence per call site, mirroring PYNE's
+    /// per-call-site state cloning.
+    call_site: Option<u64>,
     parent: Option<usize>,
     kind: FrameKind,
 }
@@ -619,6 +638,7 @@ impl Env {
                 parent: None,
                 persist_keys: HashMap::new(),
                 tracked: HashMap::new(),
+                call_site: None,
                 kind: FrameKind::Global,
             }],
             current: 0,
@@ -728,11 +748,13 @@ impl Env {
 
     /// Push a block scope as a child of the current frame.
     pub fn push_scope(&mut self) {
+        let call_site = self.frames[self.current].call_site;
         self.frames.push(Frame {
             vars: HashMap::new(),
             parent: Some(self.current),
             persist_keys: HashMap::new(),
             tracked: HashMap::new(),
+            call_site,
             kind: FrameKind::Block,
         });
         self.current = self.frames.len() - 1;
@@ -740,16 +762,29 @@ impl Env {
 
     /// Push a function frame as a child of the global frame (functions do not
     /// close over caller locals). Caller must have checked `call_depth`.
-    fn push_function_frame(&mut self) {
+    /// `call_site` is the span start of the call expression, used to key
+    /// `var`/`varip` state per call site (PYNE clones UDF var state per
+    /// call site).
+    fn push_function_frame(&mut self, call_site: Option<u64>) {
         self.call_depth += 1;
         self.frames.push(Frame {
             vars: HashMap::new(),
             parent: Some(0),
             persist_keys: HashMap::new(),
             tracked: HashMap::new(),
+            call_site,
             kind: FrameKind::Function,
         });
         self.current = self.frames.len() - 1;
+    }
+
+    /// The call site of the frame `name` resolves in — used to compose
+    /// per-call-site `var` keys. `None` at the top level.
+    pub(crate) fn var_key(&self, decl: u64) -> VarKey {
+        VarKey {
+            decl,
+            site: self.frames[self.current].call_site,
+        }
     }
 
     /// Remove the innermost scope. Fails on the global scope.
@@ -782,7 +817,7 @@ impl Env {
     }
 
     /// Bind `name` as a persisted `var`/`varip` binding for `key`.
-    pub(crate) fn define_persisted(&mut self, name: &str, value: Value, key: usize) {
+    pub(crate) fn define_persisted(&mut self, name: &str, value: Value, key: VarKey) {
         let frame = &mut self.frames[self.current];
         frame.vars.insert(name.to_string(), value.clone());
         frame.persist_keys.insert(name.to_string(), key);
@@ -903,21 +938,19 @@ impl Env {
         })
     }
 
-    /// True when `name` is persist-registered (`var`/`varip`) in any visible
-    /// frame. Persisted bindings are scalar snapshots and must never take the
-    /// tracked path — tracking would hand callers a live series view of the
-    /// binding's shared buffer.
-    pub(crate) fn is_persisted(&self, name: &str) -> bool {
+    /// The persist key for `name` in the nearest visible frame, if `name`
+    /// is a `var`/`varip` binding.
+    pub(crate) fn persist_key_lookup(&self, name: &str) -> Option<VarKey> {
         for i in (0..=self.current).rev() {
-            if self.frames[i].persist_keys.contains_key(name) {
-                return true;
+            if let Some(&k) = self.frames[i].persist_keys.get(name) {
+                return Some(k);
             }
         }
-        false
+        None
     }
 
     /// Nearest tracked-buffer key for `name` (innermost frame wins).
-    pub(crate) fn tracked_lookup(&self, name: &str) -> Option<u64> {
+    pub(crate) fn tracked_lookup(&self, name: &str) -> Option<VarKey> {
         for i in (0..=self.current).rev() {
             if let Some(&k) = self.frames[i].tracked.get(name) {
                 return Some(k);
@@ -927,7 +960,7 @@ impl Env {
     }
 
     /// Register `name` → tracked-buffer `key` in the innermost frame.
-    pub(crate) fn tracked_register(&mut self, name: &str, key: u64) {
+    pub(crate) fn tracked_register(&mut self, name: &str, key: VarKey) {
         self.frames[self.current]
             .tracked
             .insert(name.to_string(), key);
@@ -2130,7 +2163,7 @@ pub(crate) fn eval_call(
             ),
         ));
     }
-    env.push_function_frame();
+    env.push_function_frame(Some(call_span.start as u64));
     let result = bind_and_run(func, call_span, positional, named, env);
     env.pop_scope().expect("function frame underflow");
     result
@@ -2686,7 +2719,7 @@ fn make_series_slot(env: &mut Env, site: (usize, usize), slot: Slot) -> Value {
 /// Slot used to store `v` in a tracked binding's history buffer.
 /// Series keep their current slot (na-aware); strings/arrays/objects are
 /// unstorable (`None`) and store as `na` instead.
-fn slot_of_value(v: &Value) -> Option<Slot> {
+pub(crate) fn slot_of_value(v: &Value) -> Option<Slot> {
     match v {
         Value::Series(s) => Some(s.current_slot()),
         other => Slot::from_value(other),
@@ -2700,7 +2733,7 @@ fn slot_of_value(v: &Value) -> Option<Slot> {
 /// one notion of tracked history. With no session (single-shot eval) the
 /// buffer is detached and holds only this bar — history starts empty, like
 /// detached series elsewhere.
-pub(crate) fn tracked_bind(env: &mut Env, key: u64, value: Value) -> Value {
+pub(crate) fn tracked_bind(env: &mut Env, key: VarKey, value: Value) -> Value {
     let bar = env.bar_index();
     let slot = slot_of_value(&value);
     let write_slot = slot.unwrap_or(Slot::Na);
@@ -2730,13 +2763,40 @@ pub(crate) fn tracked_bind(env: &mut Env, key: u64, value: Value) -> Value {
     }
 }
 
+/// Route a `var`/`varip` binding through the tracked history machinery so
+/// the declaration site carries bar history: `x[1]` reads the prior bar's
+/// value, `x[0]` the current one. `key` is the declaration statement's span
+/// start (the same key the persist map uses), so the buffer survives across
+/// bars and the declaration re-executing on a later bar refreshes that
+/// bar's slot with the carried value. `na` slots start history (an
+/// uninitialized `var x` reads `na` until the first write); values that
+/// cannot be slotted (strings, arrays, …) pass through untracked. Returns
+/// the value to bind (a series view over the var's history buffer, or the
+/// value unchanged when it is untrackable). The name is registered so later
+/// `:=`/`+=` write through to the same buffer.
+pub(crate) fn track_persisted_binding(
+    env: &mut Env,
+    name: &str,
+    value: Value,
+    key: VarKey,
+) -> Value {
+    if slot_of_value(&value).is_some() {
+        env.tracked_register(name, key);
+        tracked_bind(env, key, value)
+    } else {
+        value
+    }
+}
+
 /// Pine's "all values are series", scoped to simple-name int/float/bool
 /// bindings: a scalar bound by `=`/`:=` is tracked — every later binding of
 /// the name writes through to the same per-variable buffer, keyed by the
 /// first tracking statement's span. The name then carries bar history
 /// (`x[1]`) no matter which assignment wrote the slot last. Strings are not
-/// tracked (they keep today's behavior, even unsubscriptable); `var`/`varip`
-/// bindings are never tracked (Pine var is a scalar snapshot).
+/// tracked (they keep today's behavior, even unsubscriptable). `var`/`varip`
+/// bindings are tracked too, keyed by their declaration span (see
+/// [`track_persisted_binding`]); write-through on a later `:=` keeps that
+/// same buffer.
 fn track_scalar_binding(
     env: &mut Env,
     name: &str,
@@ -2744,9 +2804,21 @@ fn track_scalar_binding(
     site: u64,
     allow_start: bool,
 ) -> Value {
-    // `var`/`varip` bindings are scalar snapshots: never track them, even on
-    // a later `:=` (the `:=` path passes allow_start=true).
-    if env.is_persisted(name) {
+    // `var`/`varip` bindings track under their declaration key (declaration
+    // span + enclosing call site), not under the current statement's span.
+    // Write through when the declaration (or an earlier `:=`) registered the
+    // name this bar; otherwise start tracking on this statement (never on
+    // `+=`, which passes allow_start=false). `na` is a fine start for a
+    // declared var (unwritten `var x` reads as `na`), unlike a fresh plain
+    // binding.
+    if let Some(persist_key) = env.persist_key_lookup(name) {
+        if let Some(key) = env.tracked_lookup(name) {
+            return tracked_bind(env, key, value);
+        }
+        if allow_start && slot_of_value(&value).is_some() {
+            env.tracked_register(name, persist_key);
+            return tracked_bind(env, persist_key, value);
+        }
         return value;
     }
     if let Some(key) = env.tracked_lookup(name) {
@@ -2754,8 +2826,12 @@ fn track_scalar_binding(
     }
     match &value {
         Value::Int(_) | Value::Float(_) | Value::Bool(_) if allow_start => {
-            env.tracked_register(name, site);
-            tracked_bind(env, site, value)
+            let key = VarKey {
+                decl: site,
+                site: None,
+            };
+            env.tracked_register(name, key);
+            tracked_bind(env, key, value)
         }
         _ => value,
     }
@@ -2809,19 +2885,27 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
                 }
             }
             // `var`/`varip`: the initializer runs once ever; afterwards the
-            // persisted value is re-bound. Persistence is span-keyed and
-            // write-through (define/assign update the session), so it works
-            // identically at global scope and inside function bodies.
+            // persisted value is re-bound. Persistence is keyed by the
+            // declaration span composed with the enclosing call site (PYNE's
+            // per-call-site var state); plain `:=` write-throughs keep it
+            // consistent. It works identically at global scope and inside
+            // function bodies.
             let is_persistent = matches!(a.mode, Some(DeclMode::Var) | Some(DeclMode::VarIp));
-            if is_persistent {
-                let key = span.start;
+            let var_key = is_persistent.then(|| env.var_key(span.start as u64));
+            if let Some(key) = var_key {
                 if let Some(name) = target_name_of(&a.target) {
-                    if let Some(sess) = env.session.as_ref().map(std::rc::Rc::clone) {
-                        let persisted = sess.borrow().persist.get(&key).cloned();
-                        if let Some(v) = persisted {
-                            env.define_persisted(&name, v.clone(), key);
-                            return Ok(Flow::Value(Some(v)));
-                        }
+                    let persisted = env
+                        .session
+                        .as_ref()
+                        .and_then(|sess| sess.borrow().persist.get(&key).cloned());
+                    if let Some(v) = persisted {
+                        // Re-executing declaration: re-bind the carried value
+                        // and write it into this bar's slot of the var's
+                        // history buffer (init-once; the persisted value is
+                        // the bar-carrying state).
+                        let bound = track_persisted_binding(env, &name, v, key);
+                        env.define_persisted(&name, bound.clone(), key);
+                        return Ok(Flow::Value(Some(bound)));
                     }
                 }
             }
@@ -2844,10 +2928,13 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
             // Persist via define_persisted so later `:=`/rebind writes write through.
             // Series values snapshot to their current scalar (Pine var semantics:
             // the initializer's current value persists; the series object does not).
-            if is_persistent {
+            // The binding itself is a tracked history view, so `var` names are
+            // subscriptable (`x[1]`); the initializer runs once ever.
+            if let Some(key) = var_key {
                 if let Some(name) = target_name_of(&a.target) {
-                    env.define_persisted(&name, scalar_snapshot(&value), span.start);
-                    return Ok(Flow::Value(Some(value)));
+                    let bound = track_persisted_binding(env, &name, value, key);
+                    env.define_persisted(&name, bound.clone(), key);
+                    return Ok(Flow::Value(Some(bound)));
                 }
             }
             if let Expr::Attribute(attr) = &a.target {
@@ -3276,17 +3363,10 @@ pub fn eval_bars_full_with_timeframe_and_options(
     let mut out = Vec::with_capacity(bars.len());
 
     for (i, bar) in bars.iter().enumerate() {
-        // Pad every derived-series buffer up to this bar (NaN = na), so a
-        // site skipped this bar reads as na and views see the full prefix.
-        {
-            let mut sess = session.borrow_mut();
-            for site in sess.series_sites.values_mut() {
-                let mut b = site.buf.borrow_mut();
-                if b.len() < i + 1 {
-                    b.resize(i + 1, Slot::Na);
-                }
-            }
-        }
+        // Pad every derived-series and tracked-binding buffer up to this
+        // bar (NaN = na), so a site skipped this bar reads as na and views
+        // see the full prefix.
+        session.borrow_mut().pad_series_sites(i);
         // Strategy: fill pending market orders at this bar's open, then
         // push the per-bar strategy series before the body runs.
         {

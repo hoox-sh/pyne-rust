@@ -284,10 +284,16 @@ fn var_rebinding_to_series_each_bar() {
 }
 
 #[test]
-fn var_snapshot_of_series_is_scalar_and_not_subscriptable() {
-    let err = run_err("var x = close * 2\nx[1]\n");
-    assert!(err.message.contains("subscripting float"), "{err}");
-    assert!(err.span.is_some());
+fn var_snapshot_of_series_has_history() {
+    // slice 13a: `var` float bindings carry bar history (init-once).
+    check(
+        "var x = close * 2\nx\n",
+        &["float:22.0", "float:22.0", "float:22.0"],
+    );
+    check(
+        "var x = close * 2\nx[1]\n",
+        &["na", "float:22.0", "float:22.0"],
+    );
 }
 
 // ──────────────────────────── out-of-bound history
@@ -312,8 +318,8 @@ fn scalar_arithmetic_is_not_series() {
 
 #[test]
 fn scalar_subscript_errors_with_span() {
-    let err = run_err("var x = 1 + 2\nx[1]\n");
-    assert!(err.message.contains("subscripting int"), "{err}");
+    let err = run_err("var x = \"s\"\nx[1]\n");
+    assert!(err.message.contains("subscripting string"), "{err}");
     assert!(err.span.is_some());
 
     let err = run_err("x = \"s\"\nx[0]\n");
