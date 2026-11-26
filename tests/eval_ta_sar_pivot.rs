@@ -364,10 +364,11 @@ fn sar_arity_and_type_errors() {
     assert!(run_err("ta.sar(0.02, 0.02, 0.2, 0.5)\n")
         .message
         .contains("ta.sar"));
-    // series in the 3-arg form → arity error (PYNE: not all-numeric)
-    assert!(run_err("ta.sar(close, 0.02, 0.2)\n")
-        .message
-        .contains("ta.sar"));
+    // Series in a scalar slot reads its current value (7j-c: tracked float
+    // bindings — e.g. `start = input.float(...)` — arrive as series, and the
+    // 3-arg numeric form must accept them, like the 5-arg legacy form does).
+    let sar = run("ta.sar(close, 0.02, 0.2)\n");
+    assert_eq!(sar.len(), bars().len());
     // bool is not a number for the 3-arg form
     assert!(run_err("ta.sar(true, 0.02, 0.2)\n")
         .message

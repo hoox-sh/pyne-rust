@@ -487,6 +487,10 @@ pub(crate) struct BarSession {
     /// direct operand is a series). Buffers are absolute-bar-indexed and
     /// padded with NaN up to the current bar at every bar boundary.
     series_sites: std::collections::HashMap<(usize, usize), SeriesSite>,
+    /// Per-variable history buffers for tracked float bindings (`x = 0.0`),
+    /// keyed by the tracking statement's span start. Same padding rules and
+    /// bar-absolute indexing as `series_sites`; see `tracked_bind`.
+    tracked: std::collections::HashMap<u64, SeriesSite>,
     /// Recorded plot-family calls, in execution order (one per call).
     pub(crate) plots: Vec<plots::PlotRecord>,
     /// The script declaration (`indicator`/`study`/`strategy`/`library`), at
@@ -506,6 +510,12 @@ impl BarSession {
     /// Pad every derived-series site buffer with NaN up to `bar` (inclusive).
     pub(crate) fn pad_series_sites(&mut self, bar: usize) {
         for site in self.series_sites.values_mut() {
+            let mut b = site.buf.borrow_mut();
+            if b.len() < bar + 1 {
+                b.resize(bar + 1, Slot::Na);
+            }
+        }
+        for site in self.tracked.values_mut() {
             let mut b = site.buf.borrow_mut();
             if b.len() < bar + 1 {
                 b.resize(bar + 1, Slot::Na);
@@ -539,6 +549,10 @@ struct Frame {
     /// name → persist key for `var`/`varip` bindings created in this frame,
     /// so every later write can write through to the session.
     persist_keys: HashMap<String, usize>,
+    /// name → tracked-buffer key (tracking statement's span start) for
+    /// float-scalar bindings that carry bar history. Frame-local; rebuilt
+    /// when the assignment re-executes on a later bar.
+    tracked: HashMap<String, u64>,
     parent: Option<usize>,
     kind: FrameKind,
 }
@@ -580,6 +594,7 @@ impl Env {
                 vars: global,
                 parent: None,
                 persist_keys: HashMap::new(),
+                tracked: HashMap::new(),
                 kind: FrameKind::Global,
             }],
             current: 0,
@@ -693,6 +708,7 @@ impl Env {
             vars: HashMap::new(),
             parent: Some(self.current),
             persist_keys: HashMap::new(),
+            tracked: HashMap::new(),
             kind: FrameKind::Block,
         });
         self.current = self.frames.len() - 1;
@@ -706,6 +722,7 @@ impl Env {
             vars: HashMap::new(),
             parent: Some(0),
             persist_keys: HashMap::new(),
+            tracked: HashMap::new(),
             kind: FrameKind::Function,
         });
         self.current = self.frames.len() - 1;
@@ -860,6 +877,23 @@ impl Env {
             message: format!("cannot assign to `{name}`: not defined"),
             span: None,
         })
+    }
+
+    /// Nearest tracked-buffer key for `name` (innermost frame wins).
+    pub(crate) fn tracked_lookup(&self, name: &str) -> Option<u64> {
+        for i in (0..=self.current).rev() {
+            if let Some(&k) = self.frames[i].tracked.get(name) {
+                return Some(k);
+            }
+        }
+        None
+    }
+
+    /// Register `name` → tracked-buffer `key` in the innermost frame.
+    pub(crate) fn tracked_register(&mut self, name: &str, key: u64) {
+        self.frames[self.current]
+            .tracked
+            .insert(name.to_string(), key);
     }
 }
 
@@ -2562,6 +2596,79 @@ fn make_series_slot(env: &mut Env, site: (usize, usize), slot: Slot) -> Value {
     }
 }
 
+/// Slot used to store `v` in a tracked binding's history buffer.
+/// Series keep their current slot (na-aware); strings/arrays/objects are
+/// unstorable (`None`) and store as `na` instead.
+fn slot_of_value(v: &Value) -> Option<Slot> {
+    match v {
+        Value::Series(s) => Some(s.current_slot()),
+        other => Slot::from_value(other),
+    }
+}
+
+/// Write `value`'s slot into the tracked history buffer `key` for the current
+/// bar and return the value to bind: a series view over that buffer when the
+/// value is storable, the value itself otherwise (its history reads `na`).
+/// Shared by the interpreter and the IR (`Op::TrackBind`) so both paths keep
+/// one notion of tracked history. With no session (single-shot eval) the
+/// buffer is detached and holds only this bar — history starts empty, like
+/// detached series elsewhere.
+pub(crate) fn tracked_bind(env: &mut Env, key: u64, value: Value) -> Value {
+    let bar = env.bar_index();
+    let slot = slot_of_value(&value);
+    let write_slot = slot.unwrap_or(Slot::Na);
+    let buf = match env.session_rc() {
+        Some(sess) => {
+            let buf = {
+                let mut s = sess.borrow_mut();
+                let site = s.tracked.entry(key).or_insert_with(|| SeriesSite {
+                    buf: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+                });
+                std::rc::Rc::clone(&site.buf)
+            };
+            {
+                let mut b = buf.borrow_mut();
+                if b.len() <= bar {
+                    b.resize(bar + 1, Slot::Na);
+                }
+                b[bar] = write_slot;
+            }
+            buf
+        }
+        None => std::rc::Rc::new(std::cell::RefCell::new(vec![write_slot])),
+    };
+    match slot {
+        Some(_) => Value::Series(Series::from_buf(buf)),
+        None => value,
+    }
+}
+
+/// Pine's "all values are series", scoped to simple-name float bindings: a
+/// `Float` bound by `=`/`:=` is tracked — every later binding of
+/// the name writes through to the same per-variable buffer, keyed by the
+/// first tracking statement's span. The name then carries bar history
+/// (`x[1]`) no matter which assignment wrote the slot last. Non-float
+/// scalars (int/bool/string) are not tracked (they keep today's behavior);
+/// `var`/`varip` bindings are never tracked (Pine var is a scalar snapshot).
+fn track_scalar_binding(
+    env: &mut Env,
+    name: &str,
+    value: Value,
+    site: u64,
+    allow_start: bool,
+) -> Value {
+    if let Some(key) = env.tracked_lookup(name) {
+        return tracked_bind(env, key, value);
+    }
+    match &value {
+        Value::Float(_) if allow_start => {
+            env.tracked_register(name, site);
+            tracked_bind(env, site, value)
+        }
+        _ => value,
+    }
+}
+
 /// Wrap a numeric-ish result as a series when any operand was a series.
 /// Int/Float/na keep their own slot kind; Bool results keep the historic
 /// float (0.0/1.0) representation so existing float-typed bool series are
@@ -2630,6 +2737,18 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
                 Some(v) => ev!(env, v),
                 None => Value::Na, // bare declaration, e.g. `int x`
             };
+            // Track simple-name float bindings so the name carries bar
+            // history (`x = 0.0` then `x[1]`); scalars keep today's behavior.
+            let value = if is_persistent {
+                value
+            } else {
+                match &a.target {
+                    Expr::Name(n) => {
+                        track_scalar_binding(env, &n.id, value, span.start as u64, true)
+                    }
+                    _ => value,
+                }
+            };
             // Persist via define_persisted so later `:=`/rebind writes write through.
             // Series values snapshot to their current scalar (Pine var semantics:
             // the initializer's current value persists; the series object does not).
@@ -2660,6 +2779,10 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
         Stmt::ReAssign(r) => {
             let value = ev!(env, &r.value);
             let span = stmt.span();
+            let value = match &r.target {
+                Expr::Name(n) => track_scalar_binding(env, &n.id, value, span.start as u64, true),
+                _ => value,
+            };
             if let Expr::Attribute(attr) = &r.target {
                 assign_attribute(attr, &value, env, span)?;
                 return Ok(Flow::Value(Some(value)));
@@ -2695,6 +2818,7 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
             })?;
             let rhs = ev!(env, &a.value);
             let updated = binop(a.op, &current, &rhs)?;
+            let updated = track_scalar_binding(env, &name, updated, span.start as u64, false);
             env.assign(&name, updated.clone()).map_err(|e| EvalError {
                 message: e.message,
                 span: Some(span),

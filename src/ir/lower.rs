@@ -450,6 +450,9 @@ impl Lowerer {
                             Some(r) => r,
                             None => self.declare(&n.id)?,
                         };
+                        if persist_key.is_none() {
+                            self.emit_track(r, a.span, false);
+                        }
                         self.emit_store(r, n.span);
                         // statement value is the original value (series stays
                         // series); the slot, however, is rebinned to the
@@ -532,6 +535,7 @@ impl Lowerer {
                     Expr::Name(n) => {
                         match self.resolve(&n.id) {
                             Some(rref) => {
+                                self.emit_track(rref, r.span, false);
                                 self.emit_store(rref, n.span);
                                 self.emit_load(rref, n.span);
                             }
@@ -568,6 +572,7 @@ impl Lowerer {
                                 self.emit_load(rref, n.span);
                                 self.expr(&a.value)?;
                                 self.emit_binop(a.op, a.span)?;
+                                self.emit_track(rref, a.span, true);
                                 self.emit_store(rref, n.span);
                                 self.emit_load(rref, n.span);
                             }
@@ -1630,10 +1635,7 @@ impl Lowerer {
     /// var/varip: persist the slot's current value under `span_idx` and
     /// register the slot for write-through on later stores.
     fn emit_persist_define(&mut self, span_idx: u32, target: NameRef, span: Span) {
-        let enc = match target {
-            NameRef::Global(g) => g as u32,
-            NameRef::Local(l) => 0x8000_0000 | l as u32,
-        };
+        let enc = enc_ref(target);
         let ins = Instr {
             op: Op::PersistDefine,
             a: span_idx,
@@ -1642,6 +1644,24 @@ impl Lowerer {
             span: self.intern_span(span),
         };
         self.code.push(ins);
+    }
+
+    /// Emit `Op::TrackBind` before a store to a simple name so the stored
+    /// float binding carries per-variable bar history. `span` keys the
+    /// variable's history buffer (span start); same statement → same buffer
+    /// across bars. Tracking starts on the first float bound by this statement;
+    /// with `no_start` (augmented assignment) the op only writes through to an
+    /// already-tracked binding and leaves untracked names alone (mirrors the
+    /// interpreter: an int binding promoted by `/=` is not silently retyped).
+    fn emit_track(&mut self, r: NameRef, span: Span, no_start: bool) {
+        let a = self.intern_span(span);
+        self.code.push(Instr {
+            op: Op::TrackBind,
+            a,
+            b: enc_ref(r),
+            c: u32::from(no_start),
+            span: a,
+        });
     }
 
     fn emit_binop(&mut self, op: BinOp, span: Span) -> Result<(), IrError> {
@@ -1659,6 +1679,15 @@ impl Lowerer {
         };
         self.emit(op, 0, span);
         Ok(())
+    }
+}
+
+/// Encode a name ref for slot-carrying ops (`PersistDefine`/`TrackBind`):
+/// bit31 set = frame-local slot, otherwise the absolute global slot index.
+fn enc_ref(r: NameRef) -> u32 {
+    match r {
+        NameRef::Global(g) => g as u32,
+        NameRef::Local(l) => 0x8000_0000 | l as u32,
     }
 }
 

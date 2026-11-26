@@ -239,11 +239,13 @@ fn loop_accumulator_with_history() {
 
 #[test]
 fn skipped_bars_read_as_na() {
-    // `y` alternates between two expression sites; the unexecuted site's
-    // buffer is never written for the skipped bars -> `na` on read.
+    // Slice 7j-c: `y` is a tracked float scalar, so `y[1]` reads the variable's
+    // own history (Pine semantics): bar 0 -> na, bar 1 -> bar 0's 44.0,
+    // bar 2 -> bar 1's 42.0. (Before 7j-c this read the two branch sites'
+    // buffers and produced [na, na, 42.0].)
     check(
         "y = 0.0\nif close > 12\n    y := close * 3\nelse\n    y := close * 4\ny[1]\n",
-        &["na", "na", "float:42.0"],
+        &["na", "float:44.0", "float:42.0"],
     );
 }
 

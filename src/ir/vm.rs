@@ -75,6 +75,10 @@ struct Frame {
     bound: u64,
     /// var/varip bindings in this frame: slot → persist key (span start).
     persist: std::collections::HashMap<u16, usize>,
+    /// Tracked float-binding history: slot → history-buffer key (span start).
+    /// Locals: keyed by this frame's slot; globals: frames[0]'s map, keyed by
+    /// the global slot. See `Op::TrackBind`.
+    tracked: std::collections::HashMap<u16, u64>,
 }
 
 fn run_impl(
@@ -118,6 +122,7 @@ fn run_impl(
         stack_base: 0,
         bound: 0,
         persist: std::collections::HashMap::new(),
+        tracked: std::collections::HashMap::new(),
     }];
 
     macro_rules! underflow {
@@ -637,6 +642,7 @@ fn run_impl(
                     stack_base: stack.len(),
                     bound: bmask,
                     persist: std::collections::HashMap::new(),
+                    tracked: std::collections::HashMap::new(),
                 });
                 cur = frames.len() - 1;
                 continue;
@@ -674,6 +680,29 @@ fn run_impl(
                     v
                 };
                 stack.push(wrapped);
+            }
+            Op::TrackBind => {
+                // [value] -> [value (maybe series-view over the variable's
+                // tracked history buffer)]
+                let v = pop!(ins);
+                let local = ins.b & 0x8000_0000 != 0;
+                let idx = (ins.b & 0x7fff_ffff) as u16;
+                let frame_idx = if local { cur } else { 0 };
+                let key = module.spans[ins.a as usize].start as u64;
+                let no_start = ins.c & 1 == 1;
+                let existing = frames[frame_idx].tracked.get(&idx).copied();
+                let out = match existing {
+                    Some(k) => crate::eval::tracked_bind(cx.env, k, v),
+                    None if !no_start => match &v {
+                        crate::eval::Value::Float(_) => {
+                            frames[frame_idx].tracked.insert(idx, key);
+                            crate::eval::tracked_bind(cx.env, key, v)
+                        }
+                        _ => v,
+                    },
+                    None => v,
+                };
+                stack.push(out);
             }
             Op::JumpIfTrue => {
                 let c = pop!(ins);

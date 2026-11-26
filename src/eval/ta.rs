@@ -353,9 +353,8 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
                 ));
             }
             let src = src_val(&args[0]);
-            let len = match &args[1] {
-                Value::Int(i) if *i >= 1 => *i as usize,
-                Value::Float(f) if f.fract() == 0.0 && *f >= 1.0 => *f as usize,
+            let len = match period_value(&args[1]) {
+                Some(i) if i >= 1 => i as usize,
                 _ => {
                     return Err(EvalError::at(
                         span,
@@ -372,6 +371,10 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
                     Some(Value::Na) => true,
                     Some(Value::Int(i)) => *i != 0,
                     Some(Value::Float(f)) => *f != 0.0,
+                    Some(Value::Series(s)) => {
+                        let f = s.current();
+                        !f.is_nan() && f != 0.0
+                    }
                     Some(_) => return Err(EvalError::at(span, "ta.stdev: biased must be a bool")),
                 }
             };
@@ -510,15 +513,16 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
             }
             let occurrence = match args.get(2) {
                 None => 0usize,
-                Some(Value::Int(i)) if *i >= 0 => *i as usize,
-                Some(Value::Float(f)) if f.fract() == 0.0 && *f >= 0.0 => *f as usize,
                 Some(Value::Na) => 0,
-                Some(_) => {
-                    return Err(EvalError::at(
-                        span,
-                        "ta.valuewhen: occurrence must be a non-negative integer",
-                    ))
-                }
+                Some(v) => match period_value(v) {
+                    Some(i) if i >= 0 => i as usize,
+                    _ => {
+                        return Err(EvalError::at(
+                            span,
+                            "ta.valuewhen: occurrence must be a non-negative integer",
+                        ))
+                    }
+                },
             };
             let cond = src_val(&args[0]);
             let truthy = !cond.is_nan() && cond != 0.0;
@@ -981,7 +985,7 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
                     ),
                 ));
             }
-            let length = match integral_arg(&args[1]) {
+            let length = match period_value(&args[1]) {
                 Some(i) => i,
                 None => return Err(EvalError::at(span, "ta.linreg length must be an integer")),
             };
@@ -991,6 +995,7 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
                 Some(Value::Float(f)) => f.trunc(),
                 Some(Value::Bool(b)) => *b as i64 as f64,
                 Some(Value::Na) => 0.0,
+                Some(Value::Series(v)) => v.current().trunc(),
                 Some(_) => return Err(EvalError::at(span, "ta.linreg offset must be an integer")),
             };
             if length < 2 {
@@ -1499,15 +1504,17 @@ fn one_source(args: &[Value], name: &str, span: Span) -> Result<(f64,), EvalErro
     Ok((src_val(&args[0]),))
 }
 
-/// Positive-integer argument at position `idx` (series lengths are rejected).
+/// Positive-integer argument at position `idx` (a series counts via its
+/// current value, mirroring the rest of the engine's scalar contexts).
 fn int_arg(args: &[Value], idx: usize, name: &str, span: Span) -> Result<usize, EvalError> {
     match args.get(idx) {
-        Some(Value::Int(i)) if *i >= 1 => Ok(*i as usize),
-        Some(Value::Float(f)) if f.fract() == 0.0 && *f >= 1.0 => Ok(*f as usize),
-        Some(_) => Err(EvalError::at(
-            span,
-            format!("`{name}` argument #{} must be a positive integer", idx + 1),
-        )),
+        Some(v) => match period_value(v) {
+            Some(i) if i >= 1 => Ok(i as usize),
+            _ => Err(EvalError::at(
+                span,
+                format!("`{name}` argument #{} must be a positive integer", idx + 1),
+            )),
+        },
         None => Err(EvalError::at(
             span,
             format!("`{name}` is missing required argument #{}", idx + 1),
@@ -1541,13 +1548,19 @@ fn src_val(v: &Value) -> f64 {
 }
 
 fn length_arg(args: &[Value], name: &str, span: Span) -> Result<usize, EvalError> {
+    let as_len = |f: f64| (f.fract() == 0.0 && f >= 1.0).then_some(f as usize);
     match args.last() {
         None => Err(EvalError::at(
             span,
             format!("{name}: expected a length argument"),
         )),
         Some(Value::Int(i)) if *i >= 1 => Ok(*i as usize),
-        Some(Value::Float(f)) if f.fract() == 0.0 && *f >= 1.0 => Ok(*f as usize),
+        Some(Value::Float(f)) => as_len(*f).ok_or_else(|| {
+            EvalError::at(span, format!("{name}: length must be a positive integer"))
+        }),
+        Some(Value::Series(sr)) => as_len(sr.current()).ok_or_else(|| {
+            EvalError::at(span, format!("{name}: length must be a positive integer"))
+        }),
         Some(_) => Err(EvalError::at(
             span,
             format!("{name}: length must be a positive integer"),
@@ -1635,7 +1648,12 @@ fn py_max(a: f64, b: f64) -> f64 {
 /// `ta.sar(high, low, start, increment, maximum)` form.
 fn sar_args(args: &[Value], env: &Env, span: Span) -> Result<(f64, f64, f64, f64, f64), EvalError> {
     let name = "ta.sar";
-    let numeric = |v: &Value| matches!(v, Value::Int(_) | Value::Float(_) | Value::Na);
+    let numeric = |v: &Value| {
+        matches!(
+            v,
+            Value::Int(_) | Value::Float(_) | Value::Na | Value::Series(_)
+        )
+    };
     if args.len() == 3 && args.iter().all(numeric) {
         let high = context_series_value(env, "high", name, span)?;
         let low = context_series_value(env, "low", name, span)?;
@@ -1878,6 +1896,25 @@ fn integral_arg(v: &Value) -> Option<i64> {
     }
 }
 
+/// Integer value of a period/length argument: integral ints/floats, or a
+/// series whose *current* value is integral (tracked float bindings such as
+/// `len = input.float(14.0)`). Scalar slots read the current bar; form
+/// selection keeps using [`integral_arg`] so a series never picks a
+/// length-flavored overload.
+fn period_value(v: &Value) -> Option<i64> {
+    match v {
+        Value::Series(s) => {
+            let f = s.current();
+            if f.fract() == 0.0 && f.abs() <= i64::MAX as f64 {
+                Some(f as i64)
+            } else {
+                None
+            }
+        }
+        other => integral_arg(other),
+    }
+}
+
 /// PYNE `_is_period_like`: integral number (bool excluded), any sign.
 fn is_period_like(v: &Value) -> bool {
     integral_arg(v).is_some()
@@ -2065,6 +2102,7 @@ fn kc_args(
             Some(Value::Int(i)) => Ok(*i as f64),
             Some(Value::Float(f)) => Ok(*f),
             Some(Value::Na) => Ok(f64::NAN),
+            Some(Value::Series(sr)) => Ok(sr.current()),
             Some(_) => Err(EvalError::at(
                 span,
                 format!("`{name}` mult must be a number"),
