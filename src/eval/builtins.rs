@@ -4,6 +4,13 @@
 //! Semantics follow PYNE's `NodeLiteralEvaluator` (probed via `literal_eval`):
 //!
 //! - Numbers are computed in f64; `na` arguments propagate as `na`.
+//! - Slice 19a — `math.random()` → `[0, 1)`, `math.random(max)` → `[0, max)`,
+//!   `math.random(min, max)` → `[min, max)`. PYNE delegates to Python's
+//!   unseeded `random`; this engine runs one SplitMix64 stream per run
+//!   (`EvalOptions::random_seed`, default `DEFAULT_RANDOM_SEED`) shared by
+//!   the interpreter and the IR, so runs are reproducible. `na` args
+//!   propagate without consuming the stream; >2 args is an arity error.
+//!   `min > max` is tolerated (same interpolation as `random.uniform`).
 //! - Arity violations raise `EvalError` with a span (PYNE raises too).
 //! - A value of the wrong kind where a number is required (e.g. an
 //!   unparseable string) raises `EvalError` too — PYNE absorbs these as `na`,
@@ -101,7 +108,7 @@
 //!   initials truncate like `int_arg`.
 //! - Nothing here mutates state; these are all pure functions.
 
-use super::{EvalError, Value};
+use super::{Env, EvalError, Value};
 use crate::lexer::Span;
 
 /// Arity guard. Returns Err with span when the count is off.
@@ -469,6 +476,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "exp",
         "todegrees",
         "toradians",
+        "random",
     ];
     const MATH_CONSTS: &[(&str, f64)] = &[
         ("pi", std::f64::consts::PI),
@@ -1077,6 +1085,7 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("math", "exp") => "math.exp",
         ("math", "todegrees") => "math.todegrees",
         ("math", "toradians") => "math.toradians",
+        ("math", "random") => "math.random",
         ("str", "tostring") => "str.tostring",
         ("str", "length") => "str.length",
         ("str", "contains") => "str.contains",
@@ -1135,9 +1144,15 @@ pub fn global_builtin(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Call a builtin by tag. All builtins are pure; `na` in → `na` out (unless the
-/// doc says otherwise); arity violations are `EvalError`.
-pub fn call_builtin(tag: &str, args: Vec<Value>, span: Span) -> Result<Value, EvalError> {
+/// Call a builtin by tag. Builtins are pure except `math.random`, which draws
+/// from the run's PRNG (slice 19a; `env` carries the stream); `na` in →
+/// `na` out (unless the doc says otherwise); arity violations are `EvalError`.
+pub fn call_builtin(
+    tag: &str,
+    args: Vec<Value>,
+    span: Span,
+    env: &mut Env,
+) -> Result<Value, EvalError> {
     match tag {
         "na" => {
             arity("na", &args, 1, 1, span)?;
@@ -1300,6 +1315,37 @@ pub fn call_builtin(tag: &str, args: Vec<Value>, span: Span) -> Result<Value, Ev
         }),
         "math.todegrees" => one_num("math.todegrees", &args, span, f64::to_degrees),
         "math.toradians" => one_num("math.toradians", &args, span, f64::to_radians),
+        // Deterministic per-run PRNG (slice 19a). PYNE's `math.random` delegates
+        // to Python's unseeded `random` module; this engine seeds one SplitMix64
+        // stream per run (`EvalOptions::random_seed`, default
+        // `DEFAULT_RANDOM_SEED`), shared by the interpreter and the IR.
+        // `math.random()` → [0, 1); `math.random(max)` → [0, max);
+        // `math.random(min, max)` → [min, max). No args draw from the same
+        // stream. `na` arguments propagate without consuming the stream;
+        // extra args error. `min > max` is not an error (result walks from
+        // min down towards max), matching `random.uniform`'s tolerance.
+        "math.random" => {
+            arity("math.random", &args, 0, 2, span)?;
+            let mut nums = Vec::with_capacity(args.len());
+            for (i, arg) in args.iter().enumerate() {
+                let what = if args.len() == 2 && i == 0 {
+                    "math.random min"
+                } else {
+                    "math.random max"
+                };
+                match num_arg(arg, what, span)? {
+                    Some(v) => nums.push(v),
+                    None => return Ok(Value::Na),
+                }
+            }
+            let u = env.next_random_open01();
+            Ok(Value::Float(match nums.as_slice() {
+                [] => u,
+                [max] => max * u,
+                [min, max] => min + (max - min) * u,
+                _ => unreachable!("arity checked above"),
+            }))
+        }
         // ---------------- str
         "str.tostring" => {
             arity("str.tostring", &args, 1, 2, span)?;

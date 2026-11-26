@@ -43,10 +43,12 @@ use std::collections::HashMap;
 use std::fmt;
 mod builtins;
 pub(crate) use builtins::{call_builtin, call_input, global_builtin, namespace_member};
+pub use rng::DEFAULT_RANDOM_SEED;
 mod alerts;
 mod labels;
 mod lines;
 mod plots;
+mod rng;
 mod strategy;
 mod ta;
 mod tables;
@@ -427,6 +429,9 @@ pub struct Env {
     /// alias → library id for imports bound in this environment; used to
     /// reject two different libraries bound to one alias in one scope.
     import_aliases: std::collections::HashMap<String, String>,
+    /// Seed used if this environment has to lazily create the run's
+    /// `BarSession` (headless paths set one eagerly; this is the fallback).
+    random_seed: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -535,9 +540,27 @@ pub(crate) struct BarSession {
     pub(crate) tables: Vec<tables::TableRecord>,
     /// Strategy runtime state (orders, legs, stats, per-bar series buffers).
     pub(crate) strategy: strategy::StrategyState,
+    /// Per-run PRNG for `math.random` (slice 19a). Seeded from
+    /// [`EvalOptions::random_seed`] at run creation; one stream per run,
+    /// shared by the interpreter and the IR.
+    rng: rng::SplitMix64,
 }
 
 impl BarSession {
+    /// A session whose PRNG draws from `seed` (used by the run entry points,
+    /// which pass [`EvalOptions::random_seed`]).
+    pub(crate) fn with_seed(seed: u64) -> Self {
+        Self {
+            rng: rng::SplitMix64::new(seed),
+            ..Self::default()
+        }
+    }
+
+    /// Draw the next `[0, 1)` uniform sample for `math.random`.
+    pub(crate) fn next_random_open01(&mut self) -> f64 {
+        self.rng.next_open01()
+    }
+
     /// Pad every derived-series site buffer with NaN up to `bar` (inclusive).
     pub(crate) fn pad_series_sites(&mut self, bar: usize) {
         for site in self.series_sites.values_mut() {
@@ -649,7 +672,31 @@ impl Env {
             session: None,
             import_state: None,
             import_aliases: std::collections::HashMap::new(),
+            random_seed: DEFAULT_RANDOM_SEED,
         }
+    }
+
+    /// Set the seed used for this environment's lazily-created `BarSession`
+    /// (no effect once a session exists — the run entry points create the
+    /// session up front with the configured seed).
+    pub(crate) fn set_random_seed(&mut self, seed: u64) {
+        self.random_seed = seed;
+    }
+
+    /// The seed configured for this environment (the run's `random_seed`).
+    pub(crate) fn random_seed(&self) -> u64 {
+        self.random_seed
+    }
+
+    /// Draw the next `[0, 1)` uniform sample for `math.random` (slice 19a).
+    /// The stream lives in the run's [`BarSession`]; a missing session is
+    /// created on demand with this environment's seed.
+    pub(crate) fn next_random_open01(&mut self) -> f64 {
+        let seed = self.random_seed;
+        let sess = self.session.get_or_insert_with(|| {
+            std::rc::Rc::new(std::cell::RefCell::new(BarSession::with_seed(seed)))
+        });
+        sess.borrow_mut().next_random_open01()
     }
 
     pub(crate) fn set_session(&mut self, session: std::rc::Rc<std::cell::RefCell<BarSession>>) {
@@ -1709,7 +1756,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         let close = env.get("close").cloned().unwrap_or(Value::Na);
                         builtins::call_input(tag, positional, named, call.span, close)?
                     } else {
-                        builtins::call_builtin(tag, positional, call.span)?
+                        builtins::call_builtin(tag, positional, call.span, env)?
                     };
                     Ok(Flow::Value(Some(maybe_wrap_series(
                         env, span_key, any_series, v,
@@ -1726,7 +1773,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     pos.push(*recv);
                     pos.extend(positional);
                     Ok(Flow::Value(Some(builtins::call_builtin(
-                        tag, pos, call.span,
+                        tag, pos, call.span, env,
                     )?)))
                 }
                 Value::Namespace(ns) => {
@@ -3191,6 +3238,7 @@ pub fn eval_script_with_options(
     env.set_import_state(std::rc::Rc::new(std::cell::RefCell::new(
         crate::library::ImportState::new(options.library_paths.clone()),
     )));
+    env.set_random_seed(options.random_seed);
     let mut last = None;
     for stmt in &script.body {
         match eval_stmt_flow(stmt, &mut env)? {
@@ -3277,10 +3325,30 @@ pub struct EvalOutput {
 /// under the first path that has it. The default is empty, i.e. imports do
 /// not resolve — callers that want libraries must set the paths explicitly.
 /// (Resolution details: see the `library` module docs.)
-#[derive(Clone, Debug, Default)]
+/// `random_seed` seeds the per-run PRNG behind `math.random` (slice 19a):
+/// one seed per run, default [`DEFAULT_RANDOM_SEED`]; PYNE is unseeded.
+#[derive(Clone, Debug)]
 pub struct EvalOptions {
     /// Directories to search for local `.pine` libraries, in priority order.
     pub library_paths: Vec<std::path::PathBuf>,
+    /// Seed for the per-run PRNG behind `math.random` (slice 19a).
+    ///
+    /// One seed per run; the same seed produces the same `math.random`
+    /// sequence for the same script and bars in both the interpreter and
+    /// the IR. Defaults to [`DEFAULT_RANDOM_SEED`] so a plain run is
+    /// reproducible. PYNE itself is unseeded (Python's global RNG); this
+    /// engine deliberately fixes a seed instead. Set a different value for
+    /// a different (still deterministic) stream.
+    pub random_seed: u64,
+}
+
+impl Default for EvalOptions {
+    fn default() -> Self {
+        Self {
+            library_paths: Vec::new(),
+            random_seed: DEFAULT_RANDOM_SEED,
+        }
+    }
 }
 
 impl EvalOptions {
@@ -3290,10 +3358,19 @@ impl EvalOptions {
     }
 
     /// Options with the given search paths, in priority order.
+    /// Uses the default [`DEFAULT_RANDOM_SEED`].
     pub fn with_library_paths(paths: Vec<std::path::PathBuf>) -> Self {
         EvalOptions {
             library_paths: paths,
+            random_seed: DEFAULT_RANDOM_SEED,
         }
+    }
+
+    /// Options with a specific PRNG seed for `math.random`
+    /// (see [`EvalOptions::random_seed`]).
+    pub fn with_random_seed(mut self, seed: u64) -> Self {
+        self.random_seed = seed;
+        self
     }
 }
 
@@ -3385,7 +3462,9 @@ pub fn eval_bars_full_with_timeframe_and_options(
     let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
     let volumes: Vec<f64> = bars.iter().map(|b| b.volume).collect();
 
-    let session = std::rc::Rc::new(std::cell::RefCell::new(BarSession::default()));
+    let session = std::rc::Rc::new(std::cell::RefCell::new(BarSession::with_seed(
+        options.random_seed,
+    )));
     // Pine derived source series (hl2/hlc3/ohlc4/hlcc4), per-bar OHLCV combos.
     let derived_cols: Vec<(&str, Vec<f64>)> = vec![
         ("hl2", bars.iter().map(|b| (b.high + b.low) / 2.0).collect()),
@@ -3462,6 +3541,7 @@ pub fn eval_bars_full_with_timeframe_and_options(
                 .begin_bar(i, bar.time, bar.open, bar.high, bar.low, bar.close);
         }
         let mut env = Env::new();
+        env.set_random_seed(options.random_seed);
         env.session = Some(std::rc::Rc::clone(&session));
         env.set_import_state(std::rc::Rc::clone(&import_state));
         env.bar_meta = Some(BarMeta::new(

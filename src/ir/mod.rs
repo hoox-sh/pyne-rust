@@ -759,7 +759,9 @@ pub fn eval_bars_ir_with_timeframe_and_options(
     let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
     let volumes: Vec<f64> = bars.iter().map(|b| b.volume).collect();
 
-    let session = std::rc::Rc::new(std::cell::RefCell::new(crate::eval::BarSession::default()));
+    let session = std::rc::Rc::new(std::cell::RefCell::new(crate::eval::BarSession::with_seed(
+        options.random_seed,
+    )));
     let import_state = std::rc::Rc::new(std::cell::RefCell::new(crate::library::ImportState::new(
         options.library_paths.clone(),
     )));
@@ -875,6 +877,7 @@ pub fn eval_bars_ir_with_timeframe_and_options(
             );
         }
         let mut env = crate::eval::Env::new();
+        env.set_random_seed(options.random_seed);
         env.set_session(std::rc::Rc::clone(&session));
         env.set_import_state(std::rc::Rc::clone(&import_state));
         env.set_bar_meta(crate::eval::BarMeta::new(

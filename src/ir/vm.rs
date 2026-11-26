@@ -36,6 +36,7 @@ pub(crate) fn run_with_options(
     env.set_import_state(std::rc::Rc::new(std::cell::RefCell::new(
         crate::library::ImportState::new(options.library_paths.clone()),
     )));
+    env.set_random_seed(options.random_seed);
     let mut cx = Cx {
         env: &mut env,
         bar_index: 0,
@@ -408,7 +409,7 @@ fn run_impl(
                                 Err(e) => return Err(e),
                             }
                         }
-                        match crate::eval::call_builtin(tag, positional, span) {
+                        match crate::eval::call_builtin(tag, positional, span, cx.env) {
                             Ok(v) => {
                                 stack.push(crate::eval::maybe_wrap_series(
                                     cx.env,
@@ -431,7 +432,7 @@ fn run_impl(
                         let mut pos = Vec::with_capacity(positional.len() + 1);
                         pos.push((**recv).clone());
                         pos.extend(positional);
-                        match crate::eval::call_builtin(tag, pos, span) {
+                        match crate::eval::call_builtin(tag, pos, span, cx.env) {
                             Ok(v) => {
                                 stack.push(v);
                                 continue;

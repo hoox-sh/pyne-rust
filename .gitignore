@@ -8,3 +8,7 @@
 # Local agent config (generated, machine-specific)
 .opencode/
 .grok/
+
+# Python bytecode
+__pycache__/
+*.pyc

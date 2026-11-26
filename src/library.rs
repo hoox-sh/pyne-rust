@@ -337,9 +337,16 @@ fn load_inner(
     // Evaluate the library's definitions (never its "usage" tail) in a
     // throwaway global environment with its own (discarded) session, so a
     // `library(...)` declaration cannot clobber the importing run's record.
-    let throwaway = std::rc::Rc::new(std::cell::RefCell::new(crate::eval::BarSession::default()));
+    // The throwaway draws from the caller's seed (not a hard-coded default)
+    // so `math.random` in a library's top-level definitions is deterministic
+    // under the caller's `EvalOptions::random_seed`; the draws are discarded
+    // with the session and do not shift the caller's stream.
+    let throwaway = std::rc::Rc::new(std::cell::RefCell::new(crate::eval::BarSession::with_seed(
+        caller.random_seed(),
+    )));
     let mut lib_env = Env::new();
     lib_env.set_session(std::rc::Rc::clone(&throwaway));
+    lib_env.set_random_seed(caller.random_seed());
     if let Some(meta) = caller.bar_meta_opt() {
         lib_env.set_bar_meta(meta);
     }
@@ -455,6 +462,7 @@ pub(crate) fn call_library_fn(
     caller: &mut Env,
 ) -> Result<Value, EvalError> {
     let mut lib_env = Env::new();
+    lib_env.set_random_seed(caller.random_seed());
     {
         let g = f.globals.borrow();
         lib_env.frame0_replace(g.clone());
