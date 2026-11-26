@@ -162,9 +162,11 @@ fn augmented_assign_on_var_int_writes_through() {
 
 #[test]
 fn bool_decl_has_history() {
-    // scalar (non-series) bool: bar_index is a plain int per bar
+    // slice 14a: `bar_index` is a series, so `bar_index > 0` is a float
+    // 0.0/1.0 series (series-comparison semantics). The ternary form yields a
+    // typed bool series through the Conditional wrap, keeping this bool.
     check(
-        "flag = bar_index > 0\nflag[1]\n",
+        "flag = bar_index > 0 ? true : false\nflag[1]\n",
         &["na", "bool:false", "bool:true"],
     );
     check(
@@ -187,7 +189,7 @@ fn bool_decl_out_of_range_and_negative_are_na() {
 #[test]
 fn bool_rebind_keeps_history() {
     check(
-        "flag = false\nflag := bar_index > 0\nflag[1]\n",
+        "flag = false\nflag := bar_index > 0 ? true : false\nflag[1]\n",
         &["na", "bool:false", "bool:true"],
     );
     check(

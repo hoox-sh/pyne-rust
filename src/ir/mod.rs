@@ -825,6 +825,13 @@ pub fn eval_bars_ir_with_timeframe_and_options(
             &volumes,
         ),
     ];
+    // `time`/`bar_index` are full-history Int series like the OHLCV buffers
+    // (slice 14a): slots from `GLOBAL_SEEDS` are re-seeded below with a
+    // per-bar Series view so `time[1]`/`bar_index[1]` read prior bars.
+    // Headless mode (`GLOBAL_SEEDS` placeholders) keeps scalar Int(0) seeds.
+    let time_buf: Buf = std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len())));
+    let bar_index_buf: Buf =
+        std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len())));
 
     // Slot indices of the bar seeds in this module.
     let seed_slot = |name: &str| -> u16 {
@@ -847,6 +854,12 @@ pub fn eval_bars_ir_with_timeframe_and_options(
         for (_, buf, column) in derived.iter() {
             buf.borrow_mut().push(crate::eval::Slot::Float(column[i]));
         }
+        time_buf
+            .borrow_mut()
+            .push(crate::eval::Slot::Int(bars[i].time));
+        bar_index_buf
+            .borrow_mut()
+            .push(crate::eval::Slot::Int(i as i64));
 
         // Strategy: fill pending market orders at this bar's open, then
         // push the per-bar strategy series before the body runs.
@@ -882,8 +895,14 @@ pub fn eval_bars_ir_with_timeframe_and_options(
                 crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(buf))),
             );
         }
-        env.define("time", crate::eval::Value::Int(bars[i].time));
-        env.define("bar_index", crate::eval::Value::Int(i as i64));
+        let time_seed = crate::eval::Value::Series(crate::eval::Series::from_buf(
+            std::rc::Rc::clone(&time_buf),
+        ));
+        let bar_index_seed = crate::eval::Value::Series(crate::eval::Series::from_buf(
+            std::rc::Rc::clone(&bar_index_buf),
+        ));
+        env.define("time", time_seed.clone());
+        env.define("bar_index", bar_index_seed.clone());
 
         let seeds: Vec<(u16, crate::eval::Value)> = ohlcv
             .iter()
@@ -904,8 +923,8 @@ pub fn eval_bars_ir_with_timeframe_and_options(
                 )
             }))
             .chain([
-                (seed_slot("time"), crate::eval::Value::Int(bars[i].time)),
-                (seed_slot("bar_index"), crate::eval::Value::Int(i as i64)),
+                (seed_slot("time"), time_seed),
+                (seed_slot("bar_index"), bar_index_seed),
             ])
             .collect();
 

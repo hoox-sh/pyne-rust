@@ -24,7 +24,8 @@ use crate::lexer::Span;
 use std::collections::HashMap;
 
 /// Names seeded into the VM's globals, mirroring `Env::new`. `time`/`bar_index`
-/// are `0` in headless single-shot mode, exactly like `eval_script`.
+/// are `0` in headless single-shot mode, exactly like `eval_script`; the bar
+/// driver re-seeds those slots as full-history Int series on every bar.
 pub(crate) const GLOBAL_SEEDS: &[(&str, Value)] = &[
     ("na", Value::Na),
     ("math", Value::Namespace("math")),

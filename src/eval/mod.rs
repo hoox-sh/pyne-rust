@@ -436,8 +436,8 @@ pub(crate) struct BarMeta {
     /// Chart timeframe (`timeframe.period`), e.g. `"D"`, `"4H"`, `"15"`.
     pub timeframe: String,
     /// Previous bar's `time` (epoch seconds), or `None` on the first bar.
-    /// Feeds `timeframe.change` — `time` is a scalar `Int`, not a series,
-    /// so the previous bar's stamp is threaded through the bar driver.
+    /// Feeds `timeframe.change` — `time` is a series in bar mode; the
+    /// previous bar's stamp is threaded through the bar driver.
     pub prev_time: Option<i64>,
 }
 
@@ -3357,6 +3357,13 @@ pub fn eval_bars_full_with_timeframe_and_options(
         )
     })
     .collect();
+    // `time`/`bar_index` are full-history Int series like OHLCV (slice 14a):
+    // per-bar slots so `time[1]`/`bar_index[1]` read prior bars. Headless
+    // mode (`Env::new`) keeps scalar `Value::Int(0)` seeds.
+    let time_buf: SeriesBuf =
+        std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len())));
+    let bar_index_buf: SeriesBuf =
+        std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len())));
     let import_state = std::rc::Rc::new(std::cell::RefCell::new(crate::library::ImportState::new(
         options.library_paths.clone(),
     )));
@@ -3400,8 +3407,16 @@ pub fn eval_bars_full_with_timeframe_and_options(
                 Value::Series(Series::from_buf(std::rc::Rc::clone(buf))),
             );
         }
-        env.define("time", Value::Int(bar.time));
-        env.define("bar_index", Value::Int(i as i64));
+        time_buf.borrow_mut().push(Slot::Int(bar.time));
+        bar_index_buf.borrow_mut().push(Slot::Int(i as i64));
+        env.define(
+            "time",
+            Value::Series(Series::from_buf(std::rc::Rc::clone(&time_buf))),
+        );
+        env.define(
+            "bar_index",
+            Value::Series(Series::from_buf(std::rc::Rc::clone(&bar_index_buf))),
+        );
 
         let mut last = Value::Na;
         for stmt in &script.body {

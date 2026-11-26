@@ -95,12 +95,14 @@ fn var_float_history() {
 
 #[test]
 fn var_bool_history() {
+    // slice 14a: `bar_index` is a series, and series comparisons yield a
+    // float 0.0/1.0 series; the ternary keeps a typed bool slot.
     check(
-        "var b = false\nb := bar_index > 0\nb[1]\n",
+        "var b = false\nb := bar_index > 0 ? true : false\nb[1]\n",
         &["na", "bool:false", "bool:true"],
     );
     check(
-        "var b = true\nb := bar_index > 0\nb[0]\n",
+        "var b = true\nb := bar_index > 0 ? true : false\nb[0]\n",
         &["bool:false", "bool:true", "bool:true"],
     );
 }
@@ -298,7 +300,7 @@ fn assert_parity(src: &str) {
 fn ir_parity_var_history() {
     assert_parity("var x = 0\nx := x + 1\nx[1]\n");
     assert_parity("var x = 0.5\nx := x + 1.5\nx[1]\n");
-    assert_parity("var b = false\nb := bar_index > 0\nb[1]\n");
+    assert_parity("var b = false\nb := bar_index > 0 ? true : false\nb[1]\n");
     assert_parity("var y = close * 2\ny[1]\n");
     assert_parity("var x = na\nx[1]\n");
     assert_parity("var x = na\nif bar_index == 1\n    x := 42\nx\n");
