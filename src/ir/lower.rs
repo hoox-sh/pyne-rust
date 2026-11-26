@@ -49,6 +49,9 @@ pub(crate) const GLOBAL_SEEDS: &[(&str, Value)] = &[
     ("size", Value::Namespace("size")),
     ("text", Value::Namespace("text")),
     ("display", Value::Namespace("display")),
+    ("xloc", Value::Namespace("xloc")),
+    ("extend", Value::Namespace("extend")),
+    ("line", Value::Namespace("line")),
 ];
 
 /// Extra seed names for bar mode (slots right after `GLOBAL_SEEDS`).

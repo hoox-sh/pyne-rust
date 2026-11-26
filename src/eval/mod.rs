@@ -44,6 +44,7 @@ use std::fmt;
 mod builtins;
 pub(crate) use builtins::{call_builtin, call_input, global_builtin, namespace_member};
 mod alerts;
+mod lines;
 mod plots;
 mod strategy;
 mod ta;
@@ -51,6 +52,7 @@ pub(crate) mod timeframe;
 mod timestamp;
 
 pub use alerts::AlertConditionRecord;
+pub use lines::LineRecord;
 pub use plots::{ExportKind, ExportRecord, LibraryInfo, PlotKind, PlotRecord};
 pub use strategy::{StrategyResult, StrategyTrade};
 
@@ -503,6 +505,9 @@ pub(crate) struct BarSession {
     /// Recorded `alertcondition(...)` calls, in execution order (one record
     /// per call, per bar). No alert runtime — hosts consume the records.
     pub(crate) alerts: Vec<alerts::AlertConditionRecord>,
+    /// Recorded `line.*` drawing objects (one record per `line.new`,
+    /// mutated in place by `set_*`/`delete`). See [`lines::LineRecord`].
+    pub(crate) lines: Vec<lines::LineRecord>,
     /// Strategy runtime state (orders, legs, stats, per-bar series buffers).
     pub(crate) strategy: strategy::StrategyState,
 }
@@ -588,6 +593,9 @@ impl Env {
         global.insert("size".to_string(), Value::Namespace("size"));
         global.insert("text".to_string(), Value::Namespace("text"));
         global.insert("display".to_string(), Value::Namespace("display"));
+        global.insert("xloc".to_string(), Value::Namespace("xloc"));
+        global.insert("extend".to_string(), Value::Namespace("extend"));
+        global.insert("line".to_string(), Value::Namespace("line"));
         global.insert("time".to_string(), Value::Int(0));
         global.insert("bar_index".to_string(), Value::Int(0));
         Env {
@@ -1502,6 +1510,10 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     }
                     if tag == "alertcondition" {
                         let v = alerts::call(positional, named, call.span, env)?;
+                        return Ok(Flow::Value(Some(v)));
+                    }
+                    if lines::is_line_tag(tag) {
+                        let v = lines::call(tag, positional, named, call.span, env)?;
                         return Ok(Flow::Value(Some(v)));
                     }
                     // Builtins accept positional args; only input.* (and bare
@@ -3033,9 +3045,11 @@ impl Bar {
 /// per call site execution, in execution order, each with its bar index), the
 /// script declaration if present (`indicator`/`study`/`strategy`/`library`;
 /// the field is named `library` for historical reasons and carries any of
-/// them, see [`plots::LibraryInfo`]), the `export`ed names, and the recorded
+/// them, see [`plots::LibraryInfo`]), the `export`ed names, the recorded
 /// `alertcondition(...)` calls (`alerts`, one record per call, in execution
-/// order — alert semantics live in the host, not here).
+/// order — alert semantics live in the host, not here), and the recorded
+/// `line.*` drawing objects (`lines`, one record per `line.new`, mutated in
+/// place by `set_*`/`delete` — see [`crate::eval::LineRecord`]).
 #[derive(Debug)]
 pub struct EvalOutput {
     pub values: Vec<Value>,
@@ -3043,6 +3057,10 @@ pub struct EvalOutput {
     pub library: Option<plots::LibraryInfo>,
     pub exports: Vec<plots::ExportRecord>,
     pub alerts: Vec<alerts::AlertConditionRecord>,
+    /// Recorded `line.*` drawing objects (one record per `line.new`), in
+    /// execution order. `set_*`/`delete` mutate a record in place, so a
+    /// deleted line stays in the vector with `deleted = true`.
+    pub lines: Vec<lines::LineRecord>,
     /// Strategy ledger for the run — present iff the script declared
     /// `strategy(...)`. See [`StrategyResult`].
     pub strategy: Option<StrategyResult>,
@@ -3311,11 +3329,13 @@ pub fn eval_bars_full_with_timeframe_and_options(
         library: sess.library,
         exports: sess.exports,
         alerts: sess.alerts,
+        lines: sess.lines,
         strategy,
     })
 }
 
 pub(crate) use alerts::call as alerts_call;
+pub(crate) use lines::{call as lines_call, is_line_tag};
 pub(crate) use plots::{call as plots_call, plot_tag, request_security, tag_is_plot};
 pub(crate) use strategy::{call as strategy_call, member as strategy_member};
 pub(crate) use ta::call as ta_call;

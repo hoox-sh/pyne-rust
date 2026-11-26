@@ -302,7 +302,7 @@ fn ensure_session(env: &mut Env) -> std::rc::Rc<std::cell::RefCell<BarSession>> 
 /// (`p = plot(close)`) reads as a series whose current slot is the handle.
 /// Only an Int slot qualifies; float/na/bool series are rejected like any
 /// other non-int value.
-fn handle_int(v: &Value) -> Option<i64> {
+pub(crate) fn handle_int(v: &Value) -> Option<i64> {
     match v {
         Value::Int(h) => Some(*h),
         Value::Series(sr) => match sr.current_slot() {
@@ -332,7 +332,7 @@ fn type_name_of(v: &Value) -> &'static str {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum OptKind {
+pub(crate) enum OptKind {
     Any,
     Str,
     Int,
@@ -390,13 +390,13 @@ fn opt_kind_name(kind: OptKind) -> &'static str {
     }
 }
 
-struct ParamSpec {
+pub(crate) struct ParamSpec {
     name: &'static str,
     kind: OptKind,
     required: bool,
 }
 
-const fn p(name: &'static str, kind: OptKind, required: bool) -> ParamSpec {
+pub(crate) const fn p(name: &'static str, kind: OptKind, required: bool) -> ParamSpec {
     ParamSpec {
         name,
         kind,
@@ -408,7 +408,7 @@ const fn p(name: &'static str, kind: OptKind, required: bool) -> ParamSpec {
 /// values verbatim and the named options (in written order), both recorded.
 type ParsedArgs = (Vec<Value>, Vec<(String, Value)>);
 
-fn parse_args(
+pub(crate) fn parse_args(
     fname: &str,
     specs: &[ParamSpec],
     args: Vec<Value>,
@@ -426,7 +426,9 @@ fn parse_args(
         ));
     }
     for (i, spec) in specs.iter().enumerate() {
-        if spec.required && i >= args.len() {
+        // A required parameter counts as supplied when it arrives as a named
+        // argument (`plot(series=close)`), not only when it is positional.
+        if spec.required && i >= args.len() && !named.iter().any(|(n, _)| n == spec.name) {
             return Err(EvalError::at(
                 span,
                 format!("`{fname}` is missing required argument `{}`", spec.name),

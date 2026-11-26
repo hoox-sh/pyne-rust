@@ -809,6 +809,84 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 ))
             }
         },
+        // PYNE `base.py` (`_MATH_CONSTANTS`): drawing x-axis location
+        // constants. Values are the suffix after `xloc.`.
+        "xloc" => match member {
+            "bar_index" => return Ok(Value::Str("bar_index".to_string())),
+            "bar_time" => return Ok(Value::Str("bar_time".to_string())),
+            _ => {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "unknown member `xloc.{member}` (supported: bar_index, bar_time)"
+                    ),
+                ))
+            }
+        },
+        // PYNE `base.py` (`_MATH_CONSTANTS`): line extend constants. Values
+        // are the suffix after `extend.`.
+        "extend" => match member {
+            "none" | "left" | "right" | "both" => return Ok(Value::Str(member.to_string())),
+            _ => {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "unknown member `extend.{member}` (supported: none, left, right, both)"
+                    ),
+                ))
+            }
+        },
+        // Slice 11a: `line.*` drawing objects. `line.style_*` are the
+        // dash-style constants (PYNE has no `line.style_*` entries in
+        // `base.py`; Pine v6 / the card define them). Everything else is a
+        // builtin tag dispatched to `lines::call`.
+        "line" => {
+            const LINE_FNS: &[&str] = &[
+                "new",
+                "delete",
+                "set_x1",
+                "set_y1",
+                "set_x2",
+                "set_y2",
+                "set_xy1",
+                "set_xy2",
+                "set_extend",
+                "set_xloc",
+                "set_color",
+                "set_width",
+                "set_style",
+                "get_x1",
+                "get_y1",
+                "get_x2",
+                "get_y2",
+                "get_price",
+            ];
+            const LINE_STYLE: &[(&str, &str)] = &[
+                ("style_solid", "solid"),
+                ("style_dashed", "dashed"),
+                ("style_dotted", "dotted"),
+                ("style_arrow_left", "arrow_left"),
+                ("style_arrow_right", "arrow_right"),
+            ];
+            if LINE_FNS.contains(&member) {
+                return Ok(Value::Builtin(Box::leak(
+                    format!("line.{member}").into_boxed_str(),
+                )));
+            }
+            if let Some((_, v)) = LINE_STYLE.iter().find(|(n, _)| *n == member) {
+                return Ok(Value::Str((*v).to_string()));
+            }
+            let supported = LINE_FNS
+                .iter()
+                .map(|m| format!("line.{m}"))
+                .chain(LINE_STYLE.iter().map(|(m, _)| format!("line.{m}")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(EvalError::at(
+                span,
+                format!("unknown member `line.{member}` (supported: {supported})"),
+            ));
+        }
         "ta" => {}
         "request" => {
             if member == "security" {

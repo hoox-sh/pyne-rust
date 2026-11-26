@@ -32,6 +32,11 @@ Terms for the pyne-rust port. Use these exactly.
 - **Equity curve** — one mark-to-market point per bar (`initial_capital + netprofit + openprofit`, mark = bar close). _Avoid:_ net curve, balance history.
 - **Exit bracket** — the stop/limit (or profit/loss) pair placed by one `strategy.exit` call as a single OCA-cancel group: the first leg to fill cancels its sibling; both legs target the same quantity. _Avoid:_ TP/SL pair, bracket order (unparameterized), OCA group.
 
+## Drawing vocabulary
+
+- **Line record** — one recorded `line.new` drawing object for a run: handle, creation bar, last-mutation bar, snapshotted `x1`/`y1`/`x2`/`y2` (series snapshot at call time, like PYNE `_snapshot_scalar`), `xloc`/`extend`/`style`, `width`, verbatim `color`, and a `deleted` flag. `set_*`/`delete` mutate the record in place; deleted lines keep their record. Exposed as `EvalOutput.lines`; rendering is a host concern. _Avoid:_ line object, drawing (ambiguous with the whole family).
+- **Line handle** — the per-run integer `line.new` returns; indexes the run's line table inside `EvalOutput.lines`. Valid only within the run; accepted anywhere an int works (arrays, arithmetic, assignments). Not to be confused with the handle's *value*. _Avoid:_ line id (Pine's term is fine, but never use bare `id` without `line`), plot handle (that is `EvalOutput.plots`).
+
 ## Benchmarking vocabulary
 
 Terms for the benchmark harness. Use these exactly.
