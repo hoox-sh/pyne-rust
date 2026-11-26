@@ -48,6 +48,7 @@ mod plots;
 mod strategy;
 mod ta;
 pub(crate) mod timeframe;
+mod timestamp;
 
 pub use alerts::AlertConditionRecord;
 pub use plots::{ExportKind, ExportRecord, LibraryInfo, PlotKind, PlotRecord};

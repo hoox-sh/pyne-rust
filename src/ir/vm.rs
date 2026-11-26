@@ -1257,6 +1257,7 @@ fn run_impl(
                     "study" => Some(Value::Builtin("study")),
                     "strategy" => Some(Value::Builtin("strategy")),
                     "alertcondition" => Some(Value::Builtin("alertcondition")),
+                    "timestamp" => Some(Value::Builtin("timestamp")),
                     _ => None,
                 };
                 match v {

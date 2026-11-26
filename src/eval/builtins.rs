@@ -41,6 +41,9 @@
 //!   Integers, so `display.pane + display.data_window` adds the bits.
 //! - Slice 7k — `alertcondition` resolves from a bare name like `plot`; the
 //!   call itself lives in `alerts.rs` and only records (no alert runtime).
+//! - Slice 10a — `timestamp` resolves from a bare name like `plot`; the call
+//!   lives in `timestamp.rs` (components + string forms, UTC, epoch seconds —
+//!   not PYNE's milliseconds; see that module's docs for the full delta list).
 //!   - `format` is a closed set: `mintick`, `price`, `volume`, `percent`,
 //!     `inherit`, each evaluating to its own name (PYNE `_MATH_CONSTANTS`;
 //!     `inherit` is a compiler-only fold in PYNE, kept for corpus parity).
@@ -893,6 +896,7 @@ pub fn global_builtin(name: &str) -> Option<&'static str> {
         "na" => Some("na"),
         "nz" => Some("nz"),
         "alertcondition" => Some("alertcondition"),
+        "timestamp" => Some("timestamp"),
         _ => None,
     }
 }
@@ -927,6 +931,8 @@ pub fn call_builtin(tag: &str, args: Vec<Value>, span: Span) -> Result<Value, Ev
             }
             Ok(rep)
         }
+        // ---------------- timestamp (slice 10a; module `timestamp.rs`)
+        "timestamp" => super::timestamp::call(&args, span),
         // ---------------- math
         "math.abs" => one_num("math.abs", &args, span, |x| x.abs()),
         "math.max" => variadic_minmax("math.max", &args, span, true),
