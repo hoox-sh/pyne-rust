@@ -227,6 +227,112 @@ fn input_accepts_named_metadata() {
     );
 }
 
+// ─────────────────────────── input.* named defval (slice 7b)
+// PYNE merges kwargs into positional slots via each handler's `_KWARG_ORDER`
+// (`_merge_via_kwarg_order`): unknown kwargs are dropped, an explicitly
+// written positional slot wins over the same kwarg, and slots before a
+// provided kwarg pad as missing. UI metadata (title/minval/maxval/step/
+// tooltip/inline/group/confirm/active/…) never changes the returned value.
+
+#[test]
+fn input_named_defval_int_float_bool_string() {
+    assert_eq!(run("input.int(defval=20)\n"), Value::Int(20));
+    assert_eq!(run("input.int(defval=2.5)\n"), Value::Float(2.5)); // non-integral: passthrough
+    assert_eq!(run("input.int(defval=2.0)\n"), Value::Int(2)); // integral float → int
+    assert_eq!(run("input.float(defval=2.5)\n"), Value::Float(2.5));
+    assert_eq!(run("input.float(defval=3)\n"), Value::Float(3.0));
+    assert_eq!(run("input.bool(defval=true)\n"), Value::Bool(true));
+    assert_eq!(
+        run("input.string(defval='abc')\n"),
+        Value::Str("abc".into())
+    );
+    // written order does not matter
+    assert_eq!(run("input.int(title='Len', defval=20)\n"), Value::Int(20));
+    // minval/maxval/step/tooltip/inline/group/confirm/active: accepted, ignored
+    assert_eq!(
+        run("input.int(defval=20, title='Len', minval=1, maxval=100, step=2, tooltip='t', inline='g', group='gr', confirm=true, active=false)\n"),
+        Value::Int(20)
+    );
+    assert_eq!(
+        run("input.float(defval=2.5, title='F', minval=0.0, maxval=10.0, step=0.5)\n"),
+        Value::Float(2.5)
+    );
+}
+
+#[test]
+fn input_named_defval_missing_uses_builtin_default() {
+    assert_eq!(run("input.int(title='Len')\n"), Value::Int(0));
+    assert_eq!(run("input.int(minval=1)\n"), Value::Int(0));
+    assert_eq!(run("input.float(minval=0.0)\n"), Value::Float(0.0));
+    assert_eq!(run("input.bool(title='T')\n"), Value::Bool(false));
+    assert_eq!(run("input.string(title='T')\n"), Value::Str(String::new()));
+    assert_eq!(
+        run("input.color(title='T')\n"),
+        Value::Str("#000000".into())
+    );
+}
+
+#[test]
+fn input_positional_wins_over_named_defval() {
+    assert_eq!(run("input.int(7, defval=20)\n"), Value::Int(7));
+    assert_eq!(
+        run("input.string('a', defval='b')\n"),
+        Value::Str("a".into())
+    );
+    assert_eq!(run("input.bool(true, defval=false)\n"), Value::Bool(true));
+}
+
+#[test]
+fn input_unknown_kwarg_dropped_like_pyne() {
+    // PYNE `_merge_via_kwarg_order` drops kwargs not in the handler's
+    // `_KWARG_ORDER` (e.g. `display`, `options` on input.int/string —
+    // `options` exists only on input.enum, which this engine does not have).
+    assert_eq!(run("input.int(defval=20, bogus=1)\n"), Value::Int(20));
+    assert_eq!(run("input.int(bogus=1)\n"), Value::Int(0));
+    assert_eq!(run("input.int(defval=20, display=1)\n"), Value::Int(20));
+    assert_eq!(
+        run("input.string(defval='x', options=7)\n"),
+        Value::Str("x".into())
+    );
+    assert_eq!(
+        run("input.float(1.5, title='T', bogus=true, minval=0.0)\n"),
+        Value::Float(1.5)
+    );
+}
+
+#[test]
+fn input_positional_only_unchanged() {
+    assert_eq!(run("input.int(7)\n"), Value::Int(7));
+    assert_eq!(run("input.int()\n"), Value::Int(0));
+    assert_eq!(run("input.int(2.5)\n"), Value::Float(2.5));
+    assert_eq!(run("input.float()\n"), Value::Float(0.0));
+    assert_eq!(run("input.bool()\n"), Value::Bool(false));
+    assert_eq!(run("input.string()\n"), Value::Str(String::new()));
+    assert_eq!(run("input.color()\n"), Value::Str("#000000".into()));
+}
+
+#[test]
+fn bare_input_routes_by_defval_type() {
+    // PYNE `_handle_input`: the value is the defval, unchanged; its type
+    // follows the defval's type (no coercion).
+    assert_eq!(run("input(20)\n"), Value::Int(20));
+    assert_eq!(run("input(2.5)\n"), Value::Float(2.5));
+    assert_eq!(run("input(true)\n"), Value::Bool(true));
+    assert_eq!(run("input('hello')\n"), Value::Str("hello".into()));
+    assert_eq!(run("input(defval=20)\n"), Value::Int(20));
+    assert_eq!(run("input(defval=20, title='Len')\n"), Value::Int(20));
+    assert_eq!(run("input(defval='x', minval=0)\n"), Value::Str("x".into()));
+    // written order does not matter
+    assert_eq!(run("input(title='Len', defval=20)\n"), Value::Int(20));
+    // unknown kwargs dropped (PYNE parity)
+    assert_eq!(run("input(defval=20, bogus=1)\n"), Value::Int(20));
+    // na defval passes through (PYNE returns None)
+    assert_na(run("input(na)\n"));
+    assert_na(run("input(na, title='T')\n"));
+    // no args at all → na (PYNE: None)
+    assert_na(run("input()\n"));
+}
+
 #[test]
 fn input_float_na_default_errors() {
     let err = run_err("input.float(na)\n");

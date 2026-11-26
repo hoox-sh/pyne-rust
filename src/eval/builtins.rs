@@ -12,7 +12,12 @@
 //! - Domain errors (`log(0)`, `sqrt(-1)`, `pow(0, -1)`…) yield `na`.
 //!   PYNE's `pow` raises instead; we normalize to `na` (documented).
 //! - `input.*` returns the declared default untouched (headless: no UI).
-//!   Extra named args (`title=`, `minval=`, …) are accepted and ignored.
+//!   Named args are merged into positional slots per PYNE's `_KWARG_ORDER`
+//!   (`defval`, `title`, `minval`, `maxval`, `step`, …); unknown named args
+//!   are dropped silently and positional wins on conflict — mirroring PYNE's
+//!   `_merge_via_kwarg_order`. Non-`defval` slots are UI metadata and are
+//!   accepted but ignored (headless). A missing `defval` yields the built-in
+//!   per-kind default.
 //! - Nothing here mutates state; these are all pure functions.
 
 use super::{EvalError, Value};
@@ -911,9 +916,20 @@ pub fn call_builtin(tag: &str, args: Vec<Value>, span: Span) -> Result<Value, Ev
             }
         }
 
-        // ---------------- input.* (defaults; headless)
+        // Named args for input.* are merged by `call_input`; a bare
+        // positional-only call reaches here with args == positional.
+        _ if tag.starts_with("input.") => input_typed(tag, &args, span),
+        _ => Err(EvalError::at(span, format!("unknown builtin `{tag}`"))),
+    }
+}
+
+/// Per-kind handlers for `input.*`. `args[0]` is the effective `defval`
+/// (or absent → built-in per-kind default); later slots are UI metadata in
+/// canonical order and are ignored headless.
+fn input_typed(tag: &str, args: &[Value], span: Span) -> Result<Value, EvalError> {
+    match tag {
         "input.int" => input_default(
-            &args,
+            args,
             span,
             || Value::Int(0),
             |v, _| match v {
@@ -925,7 +941,7 @@ pub fn call_builtin(tag: &str, args: Vec<Value>, span: Span) -> Result<Value, Ev
             },
         ),
         "input.float" => input_default(
-            &args,
+            args,
             span,
             || Value::Float(0.0),
             |v, span| match v {
@@ -946,13 +962,13 @@ pub fn call_builtin(tag: &str, args: Vec<Value>, span: Span) -> Result<Value, Ev
             },
         ),
         "input.bool" => input_default(
-            &args,
+            args,
             span,
             || Value::Bool(false),
             |v, _| Ok(Value::Bool(v.truthy())),
         ),
         "input.string" => input_default(
-            &args,
+            args,
             span,
             || Value::Str(String::new()),
             |v, _| {
@@ -963,12 +979,95 @@ pub fn call_builtin(tag: &str, args: Vec<Value>, span: Span) -> Result<Value, Ev
             },
         ),
         "input.color" => input_default(
-            &args,
+            args,
             span,
             || Value::Str("#000000".to_string()),
             |v, _| Ok(v.clone()),
         ),
         _ => Err(EvalError::at(span, format!("unknown builtin `{tag}`"))),
+    }
+}
+
+/// PYNE `_KWARG_ORDER` tables for the `input.*` family. `input.enum`,
+/// `input.price`, `input.time*`, … are not implemented in this engine; for
+/// the ones we have, `step`/`options` slots are metadata we accept and drop
+/// (PYNE does not clamp or read them at runtime either). Unknown named args
+/// are dropped silently, mirroring PYNE's `_merge_via_kwarg_order`.
+fn input_kwarg_order(tag: &str) -> Option<&'static [&'static str]> {
+    match tag {
+        "input" | "input.bool" | "input.string" | "input.color" | "input.source" => Some(&[
+            "defval", "title", "tooltip", "inline", "group", "confirm", "active",
+        ]),
+        "input.int" | "input.float" => Some(&[
+            "defval", "title", "minval", "maxval", "step", "tooltip", "inline", "group", "confirm",
+            "active",
+        ]),
+        _ => None,
+    }
+}
+
+/// PYNE `_merge_via_kwarg_order`: slot named args into their canonical
+/// positions. Positional arguments win over the same kwarg; named args whose
+/// slot is not yet filled are placed there; unknown kwargs are dropped.
+/// Gaps before a provided slot are padded with `Value::Na`.
+fn merge_input_args(
+    positional: Vec<Value>,
+    named: &[(String, Value)],
+    order: &[&str],
+) -> Vec<Value> {
+    let arity = positional.len();
+    let mut merged = positional;
+    for (name, value) in named {
+        let Some(idx) = order.iter().position(|slot| *slot == name) else {
+            continue; // unknown kwarg: dropped (PYNE parity)
+        };
+        if idx < arity {
+            continue; // provided positionally; positional wins (PYNE parity)
+        }
+        if merged.len() <= idx {
+            merged.resize(idx + 1, Value::Na);
+        }
+        merged[idx] = value.clone();
+    }
+    merged
+}
+
+/// Evaluate an `input.*` builtin (or bare `input`) with named arguments.
+/// `source_default` supplies the fallback for `input.source()` when no
+/// `defval` is given (hosts pass their `close` series). Only slot 0
+/// (`defval`) feeds the returned value; the remaining slots are UI metadata
+/// and are dropped headless. When no `defval` is provided anywhere, the
+/// per-kind built-in default applies.
+pub(crate) fn call_input(
+    tag: &str,
+    positional: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    source_default: Value,
+) -> Result<Value, EvalError> {
+    let Some(order) = input_kwarg_order(tag) else {
+        return Err(EvalError::at(span, format!("unknown builtin `{tag}`")));
+    };
+    let defval_provided = !positional.is_empty() || named.iter().any(|(n, _)| n == "defval");
+    let merged = merge_input_args(positional, &named, order);
+    match tag {
+        // PYNE `_handle_input`: the value *is* the defval, unchanged — its
+        // type follows the defval's type; nothing is coerced.
+        // PYNE `_handle_input_source`: likewise, defaulting to the host's
+        // source when omitted (`close` for this engine).
+        "input" | "input.source" => {
+            if defval_provided {
+                Ok(merged.into_iter().next().unwrap_or(Value::Na))
+            } else if tag == "input.source" {
+                Ok(source_default)
+            } else {
+                Ok(Value::Na) // PYNE `_handle_input` with no args returns None
+            }
+        }
+        _ => {
+            let args: &[Value] = if defval_provided { &merged } else { &[] };
+            input_typed(tag, args, span)
+        }
     }
 }
 
@@ -1041,8 +1140,8 @@ fn map_str1(
 
 /// PYNE: input.* returns the default (converted), with a per-kind built-in
 /// default when no argument is passed (int→0, float→0.0, bool→false,
-/// string→"", color→"#000000"). Extra positional args (title, minval, …)
-/// are accepted and ignored.
+/// string→"", color→"#000000"). Slots beyond `defval` (title, minval, …)
+/// are accepted and ignored; named args are merged upstream by [`call_input`].
 fn input_default(
     args: &[Value],
     span: Span,

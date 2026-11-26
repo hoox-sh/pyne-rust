@@ -344,9 +344,38 @@ fn input_builtins_named_args_match_interpreter() {
     let t = bars3();
     battery(&[
         ("input.int(10, title='T', minval=1)\n", &t),
+        (
+            "input.int(defval=20, title='Len', minval=1, maxval=100, step=5)\n",
+            &t,
+        ),
+        ("input.int(title='Len', defval=20)\n", &t),
+        ("input.int(minval=1)\n", &t),
+        ("input.int(defval=20, bogus=1)\n", &t),
+        ("input.int(7, defval=20)\n", &t),
         ("input.float(2.5, title='T', minval=0.0)\n", &t),
+        (
+            "input.float(defval=2.5, minval=0.0, maxval=10.0, step=0.5)\n",
+            &t,
+        ),
         ("input.bool(true, title='T')\n", &t),
+        ("input.bool(defval=true)\n", &t),
         ("input.string('x', title='T', tooltip='tip')\n", &t),
+        (
+            "input.string(defval='x', title='T', tooltip='tip', bogus='y')\n",
+            &t,
+        ),
+        ("input(defval=20)\n", &t),
+        ("input(defval='txt', title='T')\n", &t),
+        ("input(defval=true)\n", &t),
+        ("input(close)\n", &t),
+        ("input(defval=close, title='Source')\n", &t),
+        ("input()\n", &t),
+        ("s = input.source(defval=high, title='Src')\ns\n", &t),
+        ("s = input.source(defval=close)\nta.sma(s, 2)\n", &t),
+        (
+            "length = input.int(defval=3, title='Length')\nta.highest(high, length)\n",
+            &t,
+        ),
     ]);
 }
 

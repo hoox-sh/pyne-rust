@@ -309,6 +309,7 @@ fn run_impl(
                                 span: Some(span),
                             });
                         }
+                        // `input.*` accepts named args (merged PYNE-style by call_input).
                         if let Some(rest) = tag.strip_prefix("ta.") {
                             let v = crate::eval::ta_call(rest, positional, span, cx.env)?;
                             stack.push(crate::eval::maybe_wrap_series(
@@ -329,14 +330,20 @@ fn run_impl(
                             ));
                             continue;
                         }
-                        if *tag == "input.source" {
-                            let v = positional
-                                .into_iter()
-                                .next()
-                                .or_else(|| cx.env.get("close").cloned())
-                                .unwrap_or(Value::Na);
-                            stack.push(v);
-                            continue;
+                        if tag.starts_with("input.") {
+                            let close = cx.env.get("close").cloned().unwrap_or(Value::Na);
+                            match crate::eval::call_input(tag, positional, named, span, close) {
+                                Ok(v) => {
+                                    stack.push(crate::eval::maybe_wrap_series(
+                                        cx.env,
+                                        (span.start, span.end),
+                                        any_series,
+                                        v,
+                                    ));
+                                    continue;
+                                }
+                                Err(e) => return Err(e),
+                            }
                         }
                         match crate::eval::call_builtin(tag, positional, span) {
                             Ok(v) => {
@@ -370,10 +377,27 @@ fn run_impl(
                         }
                     }
                     Value::Namespace(ns) => {
+                        // Bare `input(...)` routes like the interpreter: the
+                        // defval is returned unchanged.
+                        if &**ns == "input" {
+                            let close = cx.env.get("close").cloned().unwrap_or(Value::Na);
+                            match crate::eval::call_input("input", positional, named, span, close) {
+                                Ok(v) => {
+                                    stack.push(crate::eval::maybe_wrap_series(
+                                        cx.env,
+                                        (span.start, span.end),
+                                        any_series,
+                                        v,
+                                    ));
+                                    continue;
+                                }
+                                Err(e) => return Err(e),
+                            }
+                        }
                         return Err(EvalError {
                             message: format!("`{ns}` is a namespace, not a function"),
                             span: Some(span),
-                        })
+                        });
                     }
                     _ => {}
                 }

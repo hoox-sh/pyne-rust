@@ -42,7 +42,7 @@ use crate::lexer::Span;
 use std::collections::HashMap;
 use std::fmt;
 mod builtins;
-pub(crate) use builtins::{call_builtin, global_builtin, namespace_member};
+pub(crate) use builtins::{call_builtin, call_input, global_builtin, namespace_member};
 mod plots;
 mod ta;
 pub(crate) mod timeframe;
@@ -1230,9 +1230,11 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         let v = plots::request_security(positional, named, call.span, env)?;
                         return Ok(Flow::Value(Some(v)));
                     }
-                    // Builtins accept positional args; only input.* tolerates
-                    // extra named args (UI parameters are inert headless).
-                    if !tag.starts_with("input.") && !named.is_empty() {
+                    // Builtins accept positional args; only input.* (and bare
+                    // `input`, handled at the namespace arm) tolerate named
+                    // args (UI parameters are inert headless).
+                    let is_input = tag.starts_with("input.");
+                    if !is_input && !named.is_empty() {
                         return Err(EvalError::at(
                             call.span,
                             format!("builtin `{tag}` does not accept named arguments"),
@@ -1252,16 +1254,12 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                             env, span_key, any_series, v,
                         ))));
                     }
-                    if tag == "input.source" {
-                        // input.source(defval?) — headless: the "source" is the
-                        // default expression itself (close by convention).
-                        let v = positional
-                            .into_iter()
-                            .next()
-                            .unwrap_or_else(|| env.get("close").cloned().unwrap_or(Value::Na));
-                        return Ok(Flow::Value(Some(v)));
-                    }
-                    let v = builtins::call_builtin(tag, positional, call.span)?;
+                    let v = if is_input {
+                        let close = env.get("close").cloned().unwrap_or(Value::Na);
+                        builtins::call_input(tag, positional, named, call.span, close)?
+                    } else {
+                        builtins::call_builtin(tag, positional, call.span)?
+                    };
                     Ok(Flow::Value(Some(maybe_wrap_series(
                         env, span_key, any_series, v,
                     ))))
@@ -1280,10 +1278,24 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         tag, pos, call.span,
                     )?)))
                 }
-                Value::Namespace(ns) => Err(EvalError::at(
-                    call.span,
-                    format!("`{ns}` is a namespace, not a function"),
-                )),
+                Value::Namespace(ns) => {
+                    // Bare `input(...)` is a real call in Pine: it routes to
+                    // `_handle_input` in PYNE — the value is the defval with
+                    // no coercion (its type follows the defval's type).
+                    if ns == "input" {
+                        let any_series = positional.iter().any(value_is_series);
+                        let span_key = (call.span.start, call.span.end);
+                        let close = env.get("close").cloned().unwrap_or(Value::Na);
+                        let v = builtins::call_input("input", positional, named, call.span, close)?;
+                        return Ok(Flow::Value(Some(maybe_wrap_series(
+                            env, span_key, any_series, v,
+                        ))));
+                    }
+                    Err(EvalError::at(
+                        call.span,
+                        format!("`{ns}` is a namespace, not a function"),
+                    ))
+                }
                 other => Err(EvalError::at(
                     call.span,
                     format!("`{}` is not callable ({})", type_name(&other), &other),
