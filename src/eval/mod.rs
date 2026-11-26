@@ -43,10 +43,12 @@ use std::collections::HashMap;
 use std::fmt;
 mod builtins;
 pub(crate) use builtins::{call_builtin, call_input, global_builtin, namespace_member};
+mod alerts;
 mod plots;
 mod ta;
 pub(crate) mod timeframe;
 
+pub use alerts::AlertConditionRecord;
 pub use plots::{ExportKind, ExportRecord, LibraryInfo, PlotKind, PlotRecord};
 
 /// One bar of series history. Ints stay ints and bools stay bools all the
@@ -469,6 +471,9 @@ pub(crate) struct BarSession {
     pub(crate) library: Option<plots::LibraryInfo>,
     /// `export` declarations, in source order.
     pub(crate) exports: Vec<plots::ExportRecord>,
+    /// Recorded `alertcondition(...)` calls, in execution order (one record
+    /// per call, per bar). No alert runtime — hosts consume the records.
+    pub(crate) alerts: Vec<alerts::AlertConditionRecord>,
 }
 
 impl BarSession {
@@ -541,6 +546,7 @@ impl Env {
         global.insert("location".to_string(), Value::Namespace("location"));
         global.insert("size".to_string(), Value::Namespace("size"));
         global.insert("text".to_string(), Value::Namespace("text"));
+        global.insert("display".to_string(), Value::Namespace("display"));
         global.insert("time".to_string(), Value::Int(0));
         global.insert("bar_index".to_string(), Value::Int(0));
         Env {
@@ -1336,6 +1342,10 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     }
                     if tag == "request.security" {
                         let v = plots::request_security(positional, named, call.span, env)?;
+                        return Ok(Flow::Value(Some(v)));
+                    }
+                    if tag == "alertcondition" {
+                        let v = alerts::call(positional, named, call.span, env)?;
                         return Ok(Flow::Value(Some(v)));
                     }
                     // Builtins accept positional args; only input.* (and bare
@@ -2706,13 +2716,16 @@ impl Bar {
 /// per call site execution, in execution order, each with its bar index), the
 /// script declaration if present (`indicator`/`study`/`strategy`/`library`;
 /// the field is named `library` for historical reasons and carries any of
-/// them, see [`plots::LibraryInfo`]), and the `export`ed names.
+/// them, see [`plots::LibraryInfo`]), the `export`ed names, and the recorded
+/// `alertcondition(...)` calls (`alerts`, one record per call, in execution
+/// order — alert semantics live in the host, not here).
 #[derive(Debug)]
 pub struct EvalOutput {
     pub values: Vec<Value>,
     pub plots: Vec<plots::PlotRecord>,
     pub library: Option<plots::LibraryInfo>,
     pub exports: Vec<plots::ExportRecord>,
+    pub alerts: Vec<alerts::AlertConditionRecord>,
 }
 
 /// Run a script once per bar and return only the per-bar output values.
@@ -2893,8 +2906,10 @@ pub fn eval_bars_full_with_timeframe(
         plots: sess.plots,
         library: sess.library,
         exports: sess.exports,
+        alerts: sess.alerts,
     })
 }
 
+pub(crate) use alerts::call as alerts_call;
 pub(crate) use plots::{call as plots_call, plot_tag, request_security, tag_is_plot};
 pub(crate) use ta::call as ta_call;

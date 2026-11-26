@@ -48,6 +48,7 @@ pub(crate) const GLOBAL_SEEDS: &[(&str, Value)] = &[
     ("location", Value::Namespace("location")),
     ("size", Value::Namespace("size")),
     ("text", Value::Namespace("text")),
+    ("display", Value::Namespace("display")),
 ];
 
 /// Extra seed names for bar mode (slots right after `GLOBAL_SEEDS`).
@@ -1480,7 +1481,7 @@ impl Lowerer {
         }
         match callee {
             Expr::Name(n) => {
-                // Bare names that are builtins (na/nz, or the plot family)
+                // Bare names that are builtins (na/nz, alertcondition, or the plot family)
                 // resolve to the builtin, not a scope lookup.
                 if let Some(tag) =
                     crate::eval::global_builtin(&n.id).or_else(|| crate::eval::plot_tag(&n.id))

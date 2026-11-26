@@ -828,5 +828,6 @@ pub fn eval_bars_ir_with_timeframe(
         plots: sess.plots,
         library: sess.library,
         exports: sess.exports,
+        alerts: sess.alerts,
     })
 }

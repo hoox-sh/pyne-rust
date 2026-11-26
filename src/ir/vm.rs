@@ -303,6 +303,11 @@ fn run_impl(
                             stack.push(v);
                             continue;
                         }
+                        if *tag == "alertcondition" {
+                            let v = crate::eval::alerts_call(positional, named, span, cx.env)?;
+                            stack.push(v);
+                            continue;
+                        }
                         if !tag.starts_with("input.") && has_named {
                             return Err(EvalError {
                                 message: format!("builtin `{tag}` does not accept named arguments"),
@@ -1150,6 +1155,7 @@ fn run_impl(
                     "indicator" => Some(Value::Builtin("indicator")),
                     "study" => Some(Value::Builtin("study")),
                     "strategy" => Some(Value::Builtin("strategy")),
+                    "alertcondition" => Some(Value::Builtin("alertcondition")),
                     _ => None,
                 };
                 match v {

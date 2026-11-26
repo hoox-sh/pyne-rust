@@ -36,6 +36,11 @@
 //!   `text.align_left`/`align_center`/`align_right`/`align_top`/`align_bottom`,
 //!   values are the member name (PYNE `_MATH_CONSTANTS`, the suffix after the
 //!   first dot). `text.formatting.*` is not seeded yet (nested namespace).
+//! - Slice 7k — `display.*` (v6 display bitfield, PYNE `base.py`): `none`=0,
+//!   `pane`=1, `data_window`=2, `price_scale`=4, `status_line`=8, `all`=15.
+//!   Integers, so `display.pane + display.data_window` adds the bits.
+//! - Slice 7k — `alertcondition` resolves from a bare name like `plot`; the
+//!   call itself lives in `alerts.rs` and only records (no alert runtime).
 //!   - `format` is a closed set: `mintick`, `price`, `volume`, `percent`,
 //!     `inherit`, each evaluating to its own name (PYNE `_MATH_CONSTANTS`;
 //!     `inherit` is a compiler-only fold in PYNE, kept for corpus parity).
@@ -780,6 +785,25 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 ),
             ));
         }
+        // PYNE `base.py` (`_MATH_CONSTANTS`): display.* is a bitfield —
+        // none=0 pane=1 data_window=2 price_scale=4 status_line=8 all=15.
+        // Integers so `display.pane + display.data_window` adds the bits.
+        "display" => match member {
+            "none" => return Ok(Value::Int(0)),
+            "pane" => return Ok(Value::Int(1)),
+            "data_window" => return Ok(Value::Int(2)),
+            "price_scale" => return Ok(Value::Int(4)),
+            "status_line" => return Ok(Value::Int(8)),
+            "all" => return Ok(Value::Int(15)),
+            _ => {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "unknown member `display.{member}` (supported: none, pane, data_window, price_scale, status_line, all)"
+                    ),
+                ))
+            }
+        },
         "ta" => {}
         "request" => {
             if member == "security" {
@@ -866,6 +890,7 @@ pub fn global_builtin(name: &str) -> Option<&'static str> {
     match name {
         "na" => Some("na"),
         "nz" => Some("nz"),
+        "alertcondition" => Some("alertcondition"),
         _ => None,
     }
 }
