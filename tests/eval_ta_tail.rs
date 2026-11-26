@@ -239,8 +239,16 @@ fn stoch_arity_and_type_errors() {
         .message
         .contains("ta.stoch"));
     assert!(run_err("ta.stoch()\n").message.contains("ta.stoch"));
-    // 2-arg form requires both args period-like
-    assert!(run_err("ta.stoch(close, 3)\n").message.contains("ta.stoch"));
+    // 2-arg form requires both args period-like. NOTE (slice 10b): PYNE
+    // `_is_period_like` unwraps a series' `.current`, and every close on this
+    // fixture is a whole float, so `close` *is* period-like in PYNE — the
+    // engine must not error here either. Length then tracks the current
+    // close per bar (>= 10 on this fixture), the window never fills across
+    // 8 bars, and the result is na.
+    assert_series(
+        &run("ta.stoch(close, 3)\n"),
+        &["na", "na", "na", "na", "na", "na", "na", "na"],
+    );
     assert!(run_err("ta.stoch(3.5)\n").message.contains("length"));
     assert!(run_err("ta.stoch(close, high, low, \"x\")\n")
         .message

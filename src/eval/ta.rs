@@ -753,12 +753,12 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
             let (src, high, low, len) = match args.len() {
                 1 | 2 => {
                     let len = match args.len() {
-                        1 => integral_arg(&args[0]),
+                        1 => period_value(&args[0]),
                         2 => {
                             // PYNE: both args must be period-like; dPeriod is
                             // accepted and ignored (returns %K only).
                             if is_period_like(&args[0]) && is_period_like(&args[1]) {
-                                integral_arg(&args[0])
+                                period_value(&args[0])
                             } else {
                                 return Err(EvalError::at(
                                     span,
@@ -780,7 +780,7 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
                     (c, h, l, len)
                 }
                 4 => {
-                    let len = match integral_arg(&args[3]) {
+                    let len = match period_value(&args[3]) {
                         Some(l) => l,
                         None => {
                             return Err(EvalError::at(span, "ta.stoch length must be an integer"))
@@ -833,7 +833,7 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
             let (h, l, c, di_len, adx_len) = match args.len() {
                 2 => {
                     // PYNE soft-na: any non-integral / < 1 period → [na, na, na]
-                    let soft = |v: &Value| integral_arg(v).filter(|&i| i >= 1).map(|i| i as usize);
+                    let soft = |v: &Value| period_value(v).filter(|&i| i >= 1).map(|i| i as usize);
                     match (soft(&args[0]), soft(&args[1])) {
                         (Some(di), Some(adx)) => {
                             let h = context_series_value(env, "high", "ta.dmi", span)?;
@@ -847,7 +847,7 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
                     }
                 }
                 4 => {
-                    let di_len = match integral_arg(&args[3]) {
+                    let di_len = match period_value(&args[3]) {
                         Some(i) if i >= 1 => i as usize,
                         _ => return Ok(triple(f64::NAN, f64::NAN, f64::NAN)),
                     };
@@ -1048,7 +1048,7 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
                             "ta.vwma takes (source, length), (length) or (source, volume, length)",
                         ));
                     }
-                    let len = match integral_arg(&args[0]) {
+                    let len = match period_value(&args[0]) {
                         Some(i) if i >= 1 => i as usize,
                         _ => {
                             return Err(EvalError::at(
@@ -1141,7 +1141,7 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
                     ),
                 ));
             }
-            let length = match integral_arg(&args[1]) {
+            let length = match period_value(&args[1]) {
                 Some(i) => i,
                 None => return Err(EvalError::at(span, "ta.alma length must be an integer")),
             };
@@ -1902,9 +1902,10 @@ fn integral_arg(v: &Value) -> Option<i64> {
 
 /// Integer value of a period/length argument: integral ints/floats, or a
 /// series whose *current* value is integral (tracked scalar bindings such as
-/// `len = input.float(14.0)`). Scalar slots read the current bar; form
-/// selection keeps using [`integral_arg`] so a series never picks a
-/// length-flavored overload.
+/// `len = input.float(14.0)`). Scalar slots read the current bar, mirroring
+/// PYNE `_expect_int` / `pine_expect_int`, which unwrap a series' `.current`
+/// before coercing. Used for both length gates and (via [`is_period_like`])
+/// form selection, matching PYNE's `_is_period_like`.
 fn period_value(v: &Value) -> Option<i64> {
     match v {
         Value::Series(s) => {
@@ -1919,9 +1920,12 @@ fn period_value(v: &Value) -> Option<i64> {
     }
 }
 
-/// PYNE `_is_period_like`: integral number (bool excluded), any sign.
+/// PYNE `_is_period_like`: integral number (bool excluded), any sign, or a
+/// series whose current value is integral. Used both for length gates and for
+/// form selection, mirroring PYNE (a tracked scalar binding such as
+/// `len = input.float(14.0)` selects the length-flavored form there too).
 fn is_period_like(v: &Value) -> bool {
-    integral_arg(v).is_some()
+    period_value(v).is_some()
 }
 
 /// Integral argument that must be >= 1; span error otherwise.
@@ -1931,7 +1935,8 @@ fn required_positive(
     name: &str,
     span: Span,
 ) -> Result<usize, EvalError> {
-    match integral_arg(&args[idx]) {
+    // Integral series slots read the current bar (PYNE `_expect_int`).
+    match period_value(&args[idx]) {
         Some(i) if i >= 1 => Ok(i as usize),
         Some(_) => Err(EvalError::at(
             span,
@@ -2140,6 +2145,12 @@ fn kc_args(
 }
 
 /// Parse `supertrend` arguments → `(high, low, close, factor, atr_period)`.
+///
+/// `factor` and `atrPeriod` accept a series (tracked scalar binding such as
+/// `f = input.float(3.0)`), read at the current bar — PYNE `_expect_int` /
+/// numeric coercion unwrap the series' `.current` the same way. `atrPeriod`
+/// must be integral per bar; `factor` may be any number. Scalar behavior is
+/// unchanged (bool/na factor stays an error; na atrPeriod stays an error).
 fn supertrend_args(
     args: &[Value],
     env: &Env,
@@ -2151,6 +2162,7 @@ fn supertrend_args(
             let factor = match &args[0] {
                 Value::Int(i) => *i as f64,
                 Value::Float(f) => *f,
+                Value::Series(s) => s.current(),
                 _ => {
                     return Err(EvalError::at(
                         span,
@@ -2158,7 +2170,7 @@ fn supertrend_args(
                     ))
                 }
             };
-            let atr_len = match integral_arg(&args[1]) {
+            let atr_len = match period_value(&args[1]) {
                 Some(i) if i >= 1 => i as usize,
                 _ => {
                     return Err(EvalError::at(
@@ -2175,7 +2187,7 @@ fn supertrend_args(
         n if n >= 4 => {
             let h = src_val(&args[0]);
             let l = src_val(&args[1]);
-            let atr_len = match integral_arg(&args[2]) {
+            let atr_len = match period_value(&args[2]) {
                 Some(i) if i >= 1 => i as usize,
                 _ => {
                     return Err(EvalError::at(
@@ -2187,6 +2199,7 @@ fn supertrend_args(
             let factor = match args.get(3) {
                 Some(Value::Int(i)) => *i as f64,
                 Some(Value::Float(f)) => *f,
+                Some(Value::Series(s)) => s.current(),
                 _ => 3.0,
             };
             // Legacy form closes on the context close when available.
@@ -2205,13 +2218,17 @@ fn supertrend_args(
     }
 }
 
-/// Parse alma's offset/sigma: int/float/bool honored; na or anything else
-/// falls back to the PYNE default (0.85 / 6.0).
+/// Parse alma's offset/sigma: int/float/bool honored; a series reads its
+/// current-bar value; na or anything else falls back to the PYNE default
+/// (0.85 / 6.0). (PYNE's `isinstance(…, (int, float))` check falls back to
+/// the default for series; the card for this slice widens series args to the
+/// current-bar value instead, consistent with linreg's offset handling.)
 fn alma_param(v: Option<&Value>, default: f64) -> f64 {
     match v {
         Some(Value::Int(i)) => *i as f64,
         Some(Value::Float(f)) => *f,
         Some(Value::Bool(b)) => *b as i64 as f64,
+        Some(Value::Series(s)) => s.current(),
         _ => default,
     }
 }
