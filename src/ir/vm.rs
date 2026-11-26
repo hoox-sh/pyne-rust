@@ -1079,7 +1079,12 @@ fn run_impl(
                 if let Some(i) = idx {
                     let mut elems = a.borrow_mut();
                     let len = elems.len() as i64;
-                    let j = if i < 0 { i + len } else { i };
+                    // checked_add: i64::MIN + len would overflow; treat far-negative as a no-op (j = -1)
+                    let j = if i < 0 {
+                        i.checked_add(len).unwrap_or(-1)
+                    } else {
+                        i
+                    };
                     if j >= 0 {
                         if j >= 100_000 {
                             return Err(EvalError {

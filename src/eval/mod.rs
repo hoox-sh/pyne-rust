@@ -2361,15 +2361,29 @@ pub(crate) fn construct_udt(
 
 /// Index coercion shared by subscripts and array builtins:
 /// ints pass through, floats truncate toward zero, numeric strings parse,
-/// `na` yields `None` (caller decides Na semantics).
+/// `na` yields `None` (caller decides Na semantics). A non-finite float
+/// (NaN/inf) is `na`, never a truncated saturation and never an error —
+/// PYNE soft-fails any non-finite offset to `na`.
 pub(crate) fn index_value(v: &Value, what: &str, span: Span) -> Result<Option<i64>, EvalError> {
     match v {
         Value::Na => Ok(None),
         Value::Int(i) => Ok(Some(*i)),
         Value::Bool(b) => Ok(Some(*b as i64)),
-        Value::Float(f) => Ok(Some(f.trunc() as i64)),
+        Value::Float(f) => {
+            if f.is_finite() {
+                Ok(Some(f.trunc() as i64))
+            } else {
+                Ok(None)
+            }
+        }
         Value::Str(s) => match s.trim().parse::<f64>() {
-            Ok(f) => Ok(Some(f.trunc() as i64)),
+            Ok(f) => {
+                if f.is_finite() {
+                    Ok(Some(f.trunc() as i64))
+                } else {
+                    Ok(None)
+                }
+            }
             Err(_) => Err(EvalError::at(
                 span,
                 format!("{what}: index must be a number, got string {s:?}"),
@@ -2379,6 +2393,7 @@ pub(crate) fn index_value(v: &Value, what: &str, span: Span) -> Result<Option<i6
         // current value of `i`). A tracked scalar int binding is a series by
         // construction, so this is what keeps `osc[lbR]` with `lbR =
         // input.int(5)` legal. na slot → na; mirrors the scalar rules above.
+        // A non-finite float slot is `na` (PYNE soft-fail), never an error.
         Value::Series(s) => match s.current_slot() {
             Slot::Na => Ok(None),
             Slot::Int(i) => Ok(Some(i)),
@@ -2387,10 +2402,7 @@ pub(crate) fn index_value(v: &Value, what: &str, span: Span) -> Result<Option<i6
                 if f.is_finite() {
                     Ok(Some(f.trunc() as i64))
                 } else {
-                    Err(EvalError::at(
-                        span,
-                        format!("{what}: index must be a number, got na"),
-                    ))
+                    Ok(None)
                 }
             }
         },
@@ -2404,7 +2416,7 @@ pub(crate) fn index_value(v: &Value, what: &str, span: Span) -> Result<Option<i6
 /// Wrap a possibly-negative index into `0..len`, or `None` if out of range.
 pub(crate) fn wrap_index(i: i64, len: usize) -> Option<usize> {
     let len = len as i64;
-    let j = if i < 0 { i + len } else { i };
+    let j = if i < 0 { i.checked_add(len)? } else { i };
     if j < 0 || j >= len {
         None
     } else {
@@ -2501,7 +2513,14 @@ fn assign_subscript(
     };
     let mut elems = arr.borrow_mut();
     let len = elems.len() as i64;
-    let j = if idx < 0 { idx + len } else { idx };
+    let j = if idx < 0 {
+        match idx.checked_add(len) {
+            Some(j) => j,
+            None => return Ok(()), // far negative: ignored (PYNE)
+        }
+    } else {
+        idx
+    };
     if j < 0 {
         return Ok(()); // negative beyond start: ignored (PYNE)
     }
