@@ -142,6 +142,11 @@ pub enum Op {
     /// Record an `export` declaration (`a` = kind: 0=function, 1=type, 2=variable;
     /// `b` indexes the name in strings). De-duplicates like the interpreter.
     RecordExport(u8, u32),
+    /// Resolve and load the library described by `imports[a]` (see
+    /// [`Module::imports`]) and push the resulting `Value::Library`. The
+    /// alias binding itself is emitted by the lowering (global/local slot
+    /// store) right after this instruction.
+    Import(u32),
     /// Build a tuple/array value from N values on the stack (oldest first).
     MakeArray(u16),
     /// Push array length; trap if not an array. a = message string index.
@@ -219,6 +224,7 @@ impl Op {
             Op::PersistDefine => 0,
             Op::PersistCheck(_) | Op::PersistTake(_) => 1,
             Op::BoolChainStart | Op::RecordExport(_, _) => 0,
+            Op::Import(_) => 1,
             Op::BoolFold(_) => 1,
             Op::BoolAndJump | Op::BoolOrJump => -1,
             Op::MarkedJumpIfFalse => 0,
@@ -323,6 +329,20 @@ pub struct Module {
     pub n_globals: u16,
     /// Local-slot count of the script frame.
     pub n_slots: u16,
+    /// `import` declarations lowered from the script, addressed by
+    /// [`Op::Import`]. The VM resolves and loads these on execution.
+    pub imports: Vec<ImportSpec>,
+}
+
+/// One `import namespace/name/version [as alias]` declaration, in source
+/// order of the `Op::Import` instructions. `alias` is informational for the
+/// VM (binding happens via ordinary store ops); error messages use it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportSpec {
+    pub namespace: String,
+    pub name: String,
+    pub version: i64,
+    pub alias: String,
 }
 
 impl Module {
@@ -457,6 +477,12 @@ fn verify_fragment(
                 return Err(IrError::new(
                     Some(span),
                     format!("export name string index {b} out of range"),
+                ));
+            }
+            Op::Import(i) if i as usize >= m.imports.len() => {
+                return Err(IrError::new(
+                    Some(span),
+                    format!("import index {i} out of range (have {})", m.imports.len()),
                 ));
             }
             Op::Trap
@@ -630,9 +656,18 @@ fn verify_fragment(
 
 /// Evaluate a whole script through the IR. Mirrors `eval::eval_script`.
 pub fn eval_script_ir(script: &crate::ast::Script) -> Result<crate::eval::Value, EvalError> {
+    eval_script_ir_with_options(script, &crate::eval::EvalOptions::default())
+}
+
+/// [`eval_script_ir`] with explicit [`crate::eval::EvalOptions`]
+/// (library search paths for `import`).
+pub fn eval_script_ir_with_options(
+    script: &crate::ast::Script,
+    options: &crate::eval::EvalOptions,
+) -> Result<crate::eval::Value, EvalError> {
     let module = lower_script(script).map_err(EvalError::from)?;
     verify(&module).map_err(EvalError::from)?;
-    run(&module)
+    crate::ir::vm::run_with_options(&module, options)
 }
 
 /// Evaluate a single expression through the IR. The `env` parameter is accepted
@@ -663,12 +698,38 @@ pub fn eval_bars_ir(
     eval_bars_ir_with_timeframe(script, bars, "D")
 }
 
+/// [`eval_bars_ir`] with explicit [`crate::eval::EvalOptions`]
+/// (library search paths for `import`).
+pub fn eval_bars_ir_with_options(
+    script: &crate::ast::Script,
+    bars: &[crate::eval::Bar],
+    options: &crate::eval::EvalOptions,
+) -> Result<crate::eval::EvalOutput, EvalError> {
+    eval_bars_ir_with_timeframe_and_options(script, bars, "D", options)
+}
+
 /// [`eval_bars_ir`] with an explicit chart timeframe (`timeframe.period`),
 /// e.g. `"D"`, `"4H"`, `"15"`, `"1S"`, `"W"`, `"M"` — empty → `"D"`.
 pub fn eval_bars_ir_with_timeframe(
     script: &crate::ast::Script,
     bars: &[crate::eval::Bar],
     timeframe: &str,
+) -> Result<crate::eval::EvalOutput, EvalError> {
+    eval_bars_ir_with_timeframe_and_options(
+        script,
+        bars,
+        timeframe,
+        &crate::eval::EvalOptions::default(),
+    )
+}
+
+/// [`eval_bars_ir`] with an explicit timeframe **and**
+/// [`crate::eval::EvalOptions`] (library search paths).
+pub fn eval_bars_ir_with_timeframe_and_options(
+    script: &crate::ast::Script,
+    bars: &[crate::eval::Bar],
+    timeframe: &str,
+    options: &crate::eval::EvalOptions,
 ) -> Result<crate::eval::EvalOutput, EvalError> {
     let timeframe = crate::eval::normalize_timeframe(timeframe);
     let module = lower::lower_script_bars(script).map_err(EvalError::from)?;
@@ -681,6 +742,9 @@ pub fn eval_bars_ir_with_timeframe(
     let volumes: Vec<f64> = bars.iter().map(|b| b.volume).collect();
 
     let session = std::rc::Rc::new(std::cell::RefCell::new(crate::eval::BarSession::default()));
+    let import_state = std::rc::Rc::new(std::cell::RefCell::new(crate::library::ImportState::new(
+        options.library_paths.clone(),
+    )));
 
     // OHLCV + derived (hl2/hlc3/ohlc4/hlcc4) buffers shared with the per-bar
     // `Value::Series` seeds.
@@ -781,6 +845,7 @@ pub fn eval_bars_ir_with_timeframe(
         }
         let mut env = crate::eval::Env::new();
         env.set_session(std::rc::Rc::clone(&session));
+        env.set_import_state(std::rc::Rc::clone(&import_state));
         env.set_bar_meta(crate::eval::BarMeta::new(
             i,
             bars.len(),

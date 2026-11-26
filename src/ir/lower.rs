@@ -129,6 +129,7 @@ fn lower_impl(script: &Script, bar_seeds: bool) -> Result<Module, IrError> {
         n_globals: globals.len() as u16,
         globals,
         n_slots: lx.n_slots_frame,
+        imports: lx.imports,
     })
 }
 
@@ -190,6 +191,7 @@ struct Lowerer {
     types: Vec<crate::ir::TypeInfo>,
     methods: Vec<std::rc::Rc<crate::ast::FunctionDef>>,
     call_sites: Vec<Vec<crate::ir::ArgBinding>>,
+    imports: Vec<crate::ir::ImportSpec>,
     /// True while lowering the top-level script (globals are absolute slots).
     frame_is_script: bool,
     cur_fn_name: String,
@@ -613,10 +615,26 @@ impl Lowerer {
                 self.continue_jumps_mut().push(j);
                 Ok(())
             }
-            Stmt::Import(i) => Err(IrError::new(
-                Some(i.span),
-                "`import` is not supported by the IR (slice 5+)",
-            )),
+            Stmt::Import(i) => {
+                let version = crate::library::version_from_constant(&i.version)
+                    .map_err(|m| IrError::new(Some(i.span), m))?;
+                let alias = i.alias.clone().unwrap_or_else(|| i.name.clone());
+                let idx = self.imports.len() as u32;
+                self.imports.push(crate::ir::ImportSpec {
+                    namespace: i.namespace.clone(),
+                    name: i.name.clone(),
+                    version,
+                    alias: alias.clone(),
+                });
+                self.emit(Op::Import(idx), idx, i.span);
+                let bound = self.declare(&alias)?;
+                self.emit_store(bound, i.span);
+                self.emit_load(bound, i.span);
+                if !is_last {
+                    self.emit(Op::Pop, 0, i.span);
+                }
+                Ok(())
+            }
             Stmt::FunctionDef(f) => {
                 if f.method == 1 && self.frame_is_script && self.scopes.len() == 1 {
                     self.methods.push(std::rc::Rc::new(f.clone()));

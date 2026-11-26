@@ -225,6 +225,8 @@ fn str_of_value(v: &Value) -> String {
         Value::Type(t) => format!("<type {}>", t.name),
         Value::Object(o) => o.borrow().to_display(),
         Value::BoundMethod(o, m) => format!("<method {}.{}>", o.borrow().type_name, m.name),
+        Value::Library(m) => format!("<library {m}>"),
+        Value::LibraryFn(f) => format!("<function {}>", f.name),
     }
 }
 

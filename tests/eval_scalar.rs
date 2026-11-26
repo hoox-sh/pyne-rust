@@ -131,6 +131,8 @@ fn show(v: &Value) -> String {
         Value::BoundMethod(..) => "method".to_string(),
         Value::BoundBuiltin(..) => "bound-builtin".to_string(),
         Value::Series(_) => "series".to_string(),
+        Value::Library(m) => format!("library:{}", m.id()),
+        Value::LibraryFn(f) => format!("library-fn:{}", f.name),
     }
 }
 
@@ -490,7 +492,7 @@ fn out_of_scope_constructs_error_with_span() {
         ("x = 5\nx[0]\n", "subscripting int"),
         ("break\n", "break outside of a loop"),
         ("continue\n", "continue outside of a loop"),
-        ("import a/b/1\n", "import"),
+        ("import a/b/1\n", "no library search paths configured"),
     ] {
         let script = parse(src).unwrap();
         let err = eval_script(&script).unwrap_err();

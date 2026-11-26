@@ -480,6 +480,7 @@ fn module(code: Vec<Instr>, n_slots: u16) -> Module {
         globals: vec![],
         n_globals: 0,
         n_slots,
+        imports: vec![],
     }
 }
 

@@ -350,9 +350,14 @@ fn export_method_registers_as_function() {
 }
 
 #[test]
-fn import_errors_with_slice5_message() {
+fn import_without_search_paths_errors() {
+    // Default options have no library search paths, so any `import` fails.
     let err = run_err("import foo/bar/1\n");
-    assert!(err.message.contains("slice 5"), "{err}");
+    assert!(
+        err.message.contains("no library search paths configured"),
+        "{err}"
+    );
+    assert!(err.message.contains("foo/bar/1"), "{err}");
     assert!(err.span.is_some());
 }
 

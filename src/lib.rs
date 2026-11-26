@@ -6,5 +6,8 @@ pub mod ast;
 pub mod eval;
 pub mod ir;
 pub mod lexer;
+/// Local library resolution for `import` (slice 9a): search-path contract,
+/// loading, export collection. See the module docs for the contract.
+pub mod library;
 pub mod parser;
 pub mod unparse;

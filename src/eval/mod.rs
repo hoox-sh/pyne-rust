@@ -199,6 +199,12 @@ pub enum Value {
         std::rc::Rc<std::cell::RefCell<UdtInstance>>,
         std::rc::Rc<FunctionDef>,
     ),
+    /// A loaded library (the value an `import … as alias` binds). Member
+    /// access resolves against the library's exported symbols.
+    Library(std::rc::Rc<crate::library::LibraryModule>),
+    /// A function exported by an imported library, bound to the library's
+    /// own global frame (see `library::LibraryFn`).
+    LibraryFn(std::rc::Rc<crate::library::LibraryFn>),
 }
 
 /// A live UDT instance. Field order is declaration order (display only).
@@ -230,6 +236,8 @@ impl PartialEq for Value {
             (Value::BoundMethod(a0, a1), Value::BoundMethod(b0, b1)) => {
                 std::rc::Rc::ptr_eq(a0, b0) && std::rc::Rc::ptr_eq(a1, b1)
             }
+            (Value::Library(a), Value::Library(b)) => std::rc::Rc::ptr_eq(a, b),
+            (Value::LibraryFn(a), Value::LibraryFn(b)) => std::rc::Rc::ptr_eq(a, b),
             (Value::Function(_), _) | (_, Value::Function(_)) => false,
             (Value::Array(_), _) | (_, Value::Array(_)) => false,
             (Value::Namespace(_), _) | (_, Value::Namespace(_)) => false,
@@ -238,6 +246,8 @@ impl PartialEq for Value {
             (Value::Type(_), _) | (_, Value::Type(_)) => false,
             (Value::Object(_), _) | (_, Value::Object(_)) => false,
             (Value::BoundMethod(_, _), _) | (_, Value::BoundMethod(_, _)) => false,
+            (Value::Library(_), _) | (_, Value::Library(_)) => false,
+            (Value::LibraryFn(_), _) | (_, Value::LibraryFn(_)) => false,
             (Value::Str(a), Value::Str(b))
             | (Value::Color(a), Value::Color(b))
             | (Value::Str(a), Value::Color(b))
@@ -290,6 +300,8 @@ impl fmt::Display for Value {
             Value::Type(t) => write!(f, "<type {}>", t.name),
             Value::Object(o) => write!(f, "{}", o.borrow().to_display()),
             Value::BoundMethod(o, m) => write!(f, "<method {}.{}>", o.borrow().type_name, m.name),
+            Value::Library(m) => write!(f, "<library {m}>"),
+            Value::LibraryFn(lf) => write!(f, "<function {}>", lf.name),
             Value::Array(items) => {
                 let inner: Vec<String> = items.borrow().iter().map(|v| v.to_string()).collect();
                 write!(f, "[{}]", inner.join(", "))
@@ -321,7 +333,9 @@ impl Value {
             | Value::BoundBuiltin(..)
             | Value::Type(_)
             | Value::Object(_)
-            | Value::BoundMethod(..) => true,
+            | Value::BoundMethod(..)
+            | Value::Library(_)
+            | Value::LibraryFn(_) => true,
             Value::Array(a) => !a.borrow().is_empty(),
         }
     }
@@ -360,7 +374,7 @@ pub struct EvalError {
 }
 
 impl EvalError {
-    fn at(span: Span, msg: impl Into<String>) -> Self {
+    pub(crate) fn at(span: Span, msg: impl Into<String>) -> Self {
         Self {
             message: msg.into(),
             span: Some(span),
@@ -398,6 +412,14 @@ pub struct Env {
     bar_meta: Option<BarMeta>,
     /// Cross-bar persistence for `var`/`varip` (None outside `eval_bars`).
     session: Option<std::rc::Rc<std::cell::RefCell<BarSession>>>,
+    /// Shared import-resolution state for this run (search paths, resolution
+    /// cache, loading stack). Cloned into every library environment created
+    /// while resolving imports. `None` outside runs created via `eval_*`
+    /// entry points (created lazily with empty search paths).
+    pub(crate) import_state: Option<std::rc::Rc<std::cell::RefCell<crate::library::ImportState>>>,
+    /// alias → library id for imports bound in this environment; used to
+    /// reject two different libraries bound to one alias in one scope.
+    import_aliases: std::collections::HashMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -566,6 +588,8 @@ impl Env {
             methods: Vec::new(),
             bar_meta: Some(BarMeta::default()),
             session: None,
+            import_state: None,
+            import_aliases: std::collections::HashMap::new(),
         }
     }
 
@@ -579,6 +603,75 @@ impl Env {
 
     pub(crate) fn set_bar_meta(&mut self, meta: BarMeta) {
         self.bar_meta = Some(meta);
+    }
+
+    /// The bar metadata, if any (unlike `bar_meta_cloned` this does not
+    /// fall back to a default).
+    pub(crate) fn bar_meta_opt(&self) -> Option<BarMeta> {
+        self.bar_meta.clone()
+    }
+
+    pub(crate) fn set_import_state(
+        &mut self,
+        state: std::rc::Rc<std::cell::RefCell<crate::library::ImportState>>,
+    ) {
+        self.import_state = Some(state);
+    }
+
+    pub(crate) fn import_state_rc(
+        &self,
+    ) -> Option<std::rc::Rc<std::cell::RefCell<crate::library::ImportState>>> {
+        self.import_state.clone()
+    }
+
+    /// The run's import state, creating a fresh empty-search-path state when
+    /// missing (plain `Env::new()` users). Entry points install a shared
+    /// state so the resolution cache survives across bars and libraries.
+    pub(crate) fn import_state_or_init(
+        &mut self,
+    ) -> std::rc::Rc<std::cell::RefCell<crate::library::ImportState>> {
+        self.import_state
+            .get_or_insert_with(|| {
+                std::rc::Rc::new(std::cell::RefCell::new(
+                    crate::library::ImportState::default(),
+                ))
+            })
+            .clone()
+    }
+
+    /// Clone of the global frame's bindings (used to snapshot a library's
+    /// globals so calls can rebuild an isolated frame).
+    pub(crate) fn frame0_snapshot(&self) -> std::collections::HashMap<String, Value> {
+        self.frames[0].vars.clone()
+    }
+
+    /// Replace the global frame's bindings wholesale (no persist hooks).
+    pub(crate) fn frame0_replace(&mut self, vars: std::collections::HashMap<String, Value>) {
+        self.frames[0].vars = vars;
+        self.frames[0].persist_keys.clear();
+    }
+
+    /// Duplicate-alias rule: an alias may be (re)bound to the same library
+    /// (re-execution of the same import statement), never to a different one
+    /// within the same environment.
+    pub(crate) fn import_alias_check(
+        &mut self,
+        alias: &str,
+        module_id: &str,
+        span: Span,
+    ) -> Result<(), EvalError> {
+        match self.import_aliases.get(alias) {
+            Some(prev) if prev != module_id => Err(EvalError::at(
+                span,
+                format!("duplicate import alias `{alias}` (already bound to library `{prev}`)"),
+            )),
+            Some(_) => Ok(()),
+            None => {
+                self.import_aliases
+                    .insert(alias.to_string(), module_id.to_string());
+                Ok(())
+            }
+        }
     }
 
     pub fn depth(&self) -> usize {
@@ -785,6 +878,8 @@ fn soft_str(v: &Value) -> String {
         Value::Type(t) => format!("<type {}>", t.name),
         Value::Object(o) => o.borrow().to_display(),
         Value::BoundMethod(o, m) => format!("<method {}.{}>", o.borrow().type_name, m.name),
+        Value::Library(m) => format!("<library {m}>"),
+        Value::LibraryFn(f) => format!("<function {}>", f.name),
         Value::Array(items) => {
             let inner: Vec<String> = items.borrow().iter().map(soft_str).collect();
             format!("[{}]", inner.join(", "))
@@ -1335,6 +1430,11 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     let value = eval_call(&def, call.span, &pos, &named, env, 1)?;
                     Ok(Flow::Value(Some(value)))
                 }
+                Value::LibraryFn(f) => {
+                    let value =
+                        crate::library::call_library_fn(&f, call.span, &positional, &named, env)?;
+                    Ok(Flow::Value(Some(value)))
+                }
                 Value::Type(td) => {
                     let value = construct_udt(&td, call.span, &positional, &named, env)?;
                     Ok(Flow::Value(Some(value)))
@@ -1471,6 +1571,8 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                 Value::Namespace(ns) => {
                     builtins::namespace_member(ns, &a.attr, a.span).map(|v| Flow::Value(Some(v)))
                 }
+                Value::Library(lib) => crate::library::library_member(&lib, &a.attr, a.span)
+                    .map(|v| Flow::Value(Some(v))),
                 Value::Type(td) => {
                     if a.attr == "new" {
                         Ok(Flow::Value(Some(Value::Type(td.clone()))))
@@ -1700,6 +1802,8 @@ pub(crate) fn type_name(v: &Value) -> String {
         Value::Type(t) => format!("type {}", t.name),
         Value::Object(o) => o.borrow().type_name.clone(),
         Value::BoundMethod(_, _) => "method".into(),
+        Value::Library(_) => "library".into(),
+        Value::LibraryFn(_) => "function".into(),
     }
 }
 
@@ -1924,7 +2028,7 @@ fn eval_switch(s: &Switch, env: &mut Env) -> Result<Flow, EvalError> {
 /// Execute a function call: validate arity/binding, run the frame, return the
 /// body's value. Function frames are children of the global frame (Pine
 /// function scope: globals + params + locals, never caller's locals).
-fn eval_call(
+pub(crate) fn eval_call(
     func: &FunctionDef,
     call_span: Span,
     positional: &[Value],
@@ -2188,7 +2292,7 @@ fn construct_fields(
     Ok(out)
 }
 
-fn construct_udt(
+pub(crate) fn construct_udt(
     td: &std::rc::Rc<TypeDef>,
     span: Span,
     positional: &[Value],
@@ -2494,12 +2598,7 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
             if a.export.is_some() {
                 match &a.target {
                     Expr::Name(n) => record_export(env, n.id.clone(), plots::ExportKind::Variable),
-                    _ => {
-                        return Err(EvalError::at(
-                            span,
-                            "export requires a simple name target",
-                        ))
-                    }
+                    _ => return Err(EvalError::at(span, "export requires a simple name target")),
                 }
             }
             if let Some(ty) = &a.r#type {
@@ -2604,10 +2703,15 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
         }
         Stmt::Break(_) => Ok(Flow::Break),
         Stmt::Continue(_) => Ok(Flow::Continue),
-        Stmt::Import(i) => Err(EvalError::at(
-            i.span,
-            "import resolution is out of scope (slice 5): `import` cannot be resolved; `export` registers the name locally only",
-        )),
+        Stmt::Import(i) => {
+            let version = crate::library::version_from_constant(&i.version)
+                .map_err(|m| EvalError::at(i.span, m))?;
+            let alias = i.alias.clone().unwrap_or_else(|| i.name.clone());
+            let module = crate::library::load(&i.namespace, &i.name, version, &alias, i.span, env)?;
+            let value = Value::Library(module);
+            env.define(&alias, value.clone());
+            Ok(Flow::Value(Some(value)))
+        }
         Stmt::FunctionDef(f) => {
             if f.export == 1 {
                 record_export(env, f.name.clone(), plots::ExportKind::Function);
@@ -2675,6 +2779,12 @@ pub fn eval_expr(expr: &Expr, env: &mut Env) -> Result<Value, EvalError> {
 /// Evaluate one statement. Returns the statement's value when it has one
 /// (expressions, assignments, if/switch/loop bodies) or `None`.
 /// `break`/`continue` outside a loop is an error.
+/// Like [`eval_stmt`] but for internal use (library loading): runs one
+/// statement and discards its value.
+pub(crate) fn eval_stmt_discard(stmt: &Stmt, env: &mut Env) -> Result<(), EvalError> {
+    eval_stmt(stmt, env).map(|_| ())
+}
+
 pub fn eval_stmt(stmt: &Stmt, env: &mut Env) -> Result<Option<Value>, EvalError> {
     match eval_stmt_flow(stmt, env)? {
         Flow::Value(v) => Ok(v),
@@ -2686,7 +2796,18 @@ pub fn eval_stmt(stmt: &Stmt, env: &mut Env) -> Result<Option<Value>, EvalError>
 /// Evaluate a whole script in a fresh global environment.
 /// Returns the value of the last statement, or `na` if the script is empty.
 pub fn eval_script(script: &Script) -> Result<Value, EvalError> {
+    eval_script_with_options(script, &EvalOptions::default())
+}
+
+/// [`eval_script`] with explicit [`EvalOptions`] (library search paths).
+pub fn eval_script_with_options(
+    script: &Script,
+    options: &EvalOptions,
+) -> Result<Value, EvalError> {
     let mut env = Env::new();
+    env.set_import_state(std::rc::Rc::new(std::cell::RefCell::new(
+        crate::library::ImportState::new(options.library_paths.clone()),
+    )));
     let mut last = None;
     for stmt in &script.body {
         match eval_stmt_flow(stmt, &mut env)? {
@@ -2744,6 +2865,33 @@ pub struct EvalOutput {
     pub strategy: Option<StrategyResult>,
 }
 
+/// Options for the `eval_bars*` entry points.
+///
+/// `library_paths` are the directories searched for `import`ed libraries, in
+/// order: `import ns/name/version` resolves to `<path>/ns/name/<version>.pine`
+/// under the first path that has it. The default is empty, i.e. imports do
+/// not resolve — callers that want libraries must set the paths explicitly.
+/// (Resolution details: see the `library` module docs.)
+#[derive(Clone, Debug, Default)]
+pub struct EvalOptions {
+    /// Directories to search for local `.pine` libraries, in priority order.
+    pub library_paths: Vec<std::path::PathBuf>,
+}
+
+impl EvalOptions {
+    /// Options with no search paths (the default).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Options with the given search paths, in priority order.
+    pub fn with_library_paths(paths: Vec<std::path::PathBuf>) -> Self {
+        EvalOptions {
+            library_paths: paths,
+        }
+    }
+}
+
 /// Run a script once per bar and return only the per-bar output values.
 /// See [`eval_bars_full`] for the full output including plots and exports.
 ///
@@ -2751,6 +2899,15 @@ pub struct EvalOutput {
 /// [`eval_bars_with_timeframe`] to pick another.
 pub fn eval_bars(script: &Script, bars: &[Bar]) -> Result<Vec<Value>, EvalError> {
     Ok(eval_bars_full(script, bars)?.values)
+}
+
+/// [`eval_bars`] with explicit [`EvalOptions`] (library search paths).
+pub fn eval_bars_with_options(
+    script: &Script,
+    bars: &[Bar],
+    options: &EvalOptions,
+) -> Result<Vec<Value>, EvalError> {
+    Ok(eval_bars_full_with_options(script, bars, options)?.values)
 }
 
 /// [`eval_bars`] with an explicit chart timeframe (`timeframe.period`),
@@ -2763,10 +2920,29 @@ pub fn eval_bars_with_timeframe(
     Ok(eval_bars_full_with_timeframe(script, bars, timeframe)?.values)
 }
 
+/// [`eval_bars_with_timeframe`] with explicit [`EvalOptions`].
+pub fn eval_bars_with_timeframe_and_options(
+    script: &Script,
+    bars: &[Bar],
+    timeframe: &str,
+    options: &EvalOptions,
+) -> Result<Vec<Value>, EvalError> {
+    Ok(eval_bars_full_with_timeframe_and_options(script, bars, timeframe, options)?.values)
+}
+
 /// Run a script once per bar, as [`eval_bars_full_with_timeframe`] with the
 /// default daily chart timeframe.
 pub fn eval_bars_full(script: &Script, bars: &[Bar]) -> Result<EvalOutput, EvalError> {
     eval_bars_full_with_timeframe(script, bars, "D")
+}
+
+/// [`eval_bars_full`] with explicit [`EvalOptions`] (library search paths).
+pub fn eval_bars_full_with_options(
+    script: &Script,
+    bars: &[Bar],
+    options: &EvalOptions,
+) -> Result<EvalOutput, EvalError> {
+    eval_bars_full_with_timeframe_and_options(script, bars, "D", options)
 }
 
 /// [`eval_bars_full`] with an explicit chart timeframe (`timeframe.period`):
@@ -2784,6 +2960,18 @@ pub fn eval_bars_full_with_timeframe(
     script: &Script,
     bars: &[Bar],
     timeframe: &str,
+) -> Result<EvalOutput, EvalError> {
+    eval_bars_full_with_timeframe_and_options(script, bars, timeframe, &EvalOptions::default())
+}
+
+/// [`eval_bars_full_with_timeframe`] with explicit [`EvalOptions`]
+/// (library search paths). Pass `EvalOptions::default()` for the historical
+/// behavior (no library resolution).
+pub fn eval_bars_full_with_timeframe_and_options(
+    script: &Script,
+    bars: &[Bar],
+    timeframe: &str,
+    options: &EvalOptions,
 ) -> Result<EvalOutput, EvalError> {
     let timeframe = normalize_timeframe(timeframe);
     let opens: Vec<f64> = bars.iter().map(|b| b.open).collect();
@@ -2844,6 +3032,9 @@ pub fn eval_bars_full_with_timeframe(
         )
     })
     .collect();
+    let import_state = std::rc::Rc::new(std::cell::RefCell::new(crate::library::ImportState::new(
+        options.library_paths.clone(),
+    )));
     let mut out = Vec::with_capacity(bars.len());
 
     for (i, bar) in bars.iter().enumerate() {
@@ -2867,6 +3058,7 @@ pub fn eval_bars_full_with_timeframe(
         }
         let mut env = Env::new();
         env.session = Some(std::rc::Rc::clone(&session));
+        env.set_import_state(std::rc::Rc::clone(&import_state));
         env.bar_meta = Some(BarMeta::new(
             i,
             bars.len(),

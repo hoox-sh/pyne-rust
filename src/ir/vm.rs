@@ -24,7 +24,18 @@ pub(crate) struct Cx<'a> {
 
 /// Headless entry (no bar context): seeds globals and runs the script once.
 pub fn run(module: &Module) -> Result<Value, EvalError> {
+    run_with_options(module, &crate::eval::EvalOptions::default())
+}
+
+/// [`run`] with explicit import options (library search paths).
+pub(crate) fn run_with_options(
+    module: &Module,
+    options: &crate::eval::EvalOptions,
+) -> Result<Value, EvalError> {
     let mut env = crate::eval::Env::new();
+    env.set_import_state(std::rc::Rc::new(std::cell::RefCell::new(
+        crate::library::ImportState::new(options.library_paths.clone()),
+    )));
     let mut cx = Cx {
         env: &mut env,
         bar_index: 0,
@@ -147,6 +158,20 @@ fn run_impl(
         let span = module.spans[ins.span as usize];
         match ins.op {
             Op::Const(i) => stack.push(module.consts[i as usize].clone()),
+            Op::Import(i) => {
+                let spec = &module.imports[i as usize];
+                match crate::library::load(
+                    &spec.namespace,
+                    &spec.name,
+                    spec.version,
+                    &spec.alias,
+                    span,
+                    cx.env,
+                ) {
+                    Ok(m) => stack.push(crate::eval::Value::Library(m)),
+                    Err(e) => return Err(e),
+                }
+            }
             Op::Load(s) => stack.push(slots[frame_base(frames[cur].base) + s as usize].clone()),
             Op::Store(s) => {
                 let v = pop!(ins);
@@ -387,6 +412,16 @@ fn run_impl(
                             Err(e) => return Err(e),
                         }
                     }
+                    Value::LibraryFn(f) => {
+                        match crate::library::call_library_fn(f, span, &positional, &named, cx.env)
+                        {
+                            Ok(v) => {
+                                stack.push(v);
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
                     Value::Namespace(ns) => {
                         // Bare `input(...)` routes like the interpreter: the
                         // defval is returned unchanged.
@@ -455,10 +490,21 @@ fn run_impl(
                                 (ci, &module.functions[ci], None, 0)
                             }
                             None => {
-                                return Err(EvalError {
-                                    message: format!("unknown type `{}`", td.name),
-                                    span: Some(span),
-                                })
+                                // A `Type` value imported from a library:
+                                // construction runs through the interpreter.
+                                match crate::eval::construct_udt(
+                                    td,
+                                    span,
+                                    &positional,
+                                    &named,
+                                    cx.env,
+                                ) {
+                                    Ok(v) => {
+                                        stack.push(v);
+                                        continue;
+                                    }
+                                    Err(e) => return Err(e),
+                                }
                             }
                         }
                     }
@@ -1121,6 +1167,10 @@ fn run_impl(
                             });
                         }
                     }
+                    Value::Library(lib) => match crate::library::library_member(lib, attr, span) {
+                        Ok(v) => stack.push(v),
+                        Err(e) => return Err(e),
+                    },
                     Value::Type(td) => {
                         if attr == "new" {
                             stack.push(Value::Type(std::rc::Rc::clone(td)));
