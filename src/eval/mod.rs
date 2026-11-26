@@ -466,6 +466,7 @@ impl Env {
         global.insert("format".to_string(), Value::Namespace("format"));
         global.insert("currency".to_string(), Value::Namespace("currency"));
         global.insert("strategy".to_string(), Value::Namespace("strategy"));
+        global.insert("syminfo".to_string(), Value::Namespace("syminfo"));
         global.insert("time".to_string(), Value::Int(0));
         global.insert("bar_index".to_string(), Value::Int(0));
         Env {

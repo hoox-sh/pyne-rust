@@ -18,6 +18,9 @@
 //!   `_merge_via_kwarg_order`. Non-`defval` slots are UI metadata and are
 //!   accepted but ignored (headless). A missing `defval` yields the built-in
 //!   per-kind default.
+//!   - `input.time`: the defval unchanged, except an integral float is
+//!     tightened to `int` (PYNE `isinstance(raw, float) and raw == int(raw)`).
+//!     Default `0`. `input.timeframe`: `str(defval)` (Python spelling), default `""`.
 //! - Constant namespaces (slice 7c): `format.*`, `currency.*`, `color.*` and
 //!   `strategy.*` (declaration kwargs / enum sentinels; no order API).
 //!   - `format` is a closed set: `mintick`, `price`, `volume`, `percent`,
@@ -41,6 +44,25 @@
 //!     no strategy runtime in this engine, so a string sentinel is recorded.
 //!     PYNE's `strategy.commission.cash` does not exist (only
 //!     `cash_per_order`/`cash_per_contract` are defined).
+//! - Slice 7d — `syminfo.*` returns PYNE's *headless* defaults. PYNE has two
+//!   backends and they disagree on three members; this port follows the
+//!   interpreter (the same `ast` evaluator this engine mirrors) wherever it
+//!   defines a value, and falls back to the compiler stubs where it does
+//!   not: `session` is `"regular"` (the interpreter's `Syminfo` host-class
+//!   default; the compiler stub says `"0930-1600"`), and `period` `"1D"`,
+//!   `basecurrency` `"USD"` and `volumetype` `"base"` exist only as compiler
+//!   stubs (`_syminfo_compile_expr`). Chart-identity members are the
+//!   interpreter's default host (`Runtime(symbol="AAPL")`): `ticker`,
+//!   `tickerid`, `root` and `name` are `"AAPL"`, `prefix` is `""` (no
+//!   exchange prefix). `mintick`/`tick_size` are `0.01`, `pointvalue` `1.0`,
+//!   `currency` `"USD"`, `type` `"stock"`, `timezone` `"UTC"`, `description`
+//!   `"Apple Inc."`, `strategy_type` `"long"`, `isin` `""`, `current_contract`
+//!   `na` (Python `None`), `main_tickerid` `"UNKNOWN"` (flat context key) and
+//!   `mincontract` `1`. PYNE's `session.istrading` does not exist in either
+//!   backend — it is not exposed here. Members without a headless value in
+//!   either backend (`pricescale`, `minmove`, `target_price_*`, …) are not
+//!   exposed either; anything outside the supported set is an error listing
+//!   the supported members. Nothing here invents market data.
 //! - Nothing here mutates state; these are all pure functions.
 
 use super::{EvalError, Value};
@@ -298,6 +320,99 @@ fn replace_nth(haystack: &str, needle: &str, replacement: &str, occurrence: i64)
     out
 }
 
+/// The members of `syminfo.*` this engine exposes, with their headless
+/// (default-host) values. Anything outside this table is an error — never a
+/// silent `na`. Values and their provenance:
+///
+/// - Interpreter host (`runtime/host.py` `Syminfo` seeded with the default
+///   symbol `"AAPL"`): `ticker`/`tickerid`/`root`/`name` = `AAPL`,
+///   `prefix` = `""` (no exchange prefix in the default symbol), `timezone`
+///   = `"UTC"`, `mintick`/`tick_size` = 0.01, `pointvalue` = 1.0,
+///   `currency` = `"USD"`, `type` = `"stock"`, `session` = `"regular"`,
+///   `description` = `"Apple Inc."`, `strategy_type` = `"long"`,
+///   `mincontract` = 1, `isin` = `""`, `current_contract` = na.
+/// - Flat context keys (`ast/evaluator/base.py`): `main_tickerid` =
+///   `"UNKNOWN"`.
+/// - Compiler stubs only (`compiler.py` `_syminfo_compile_expr`) — the
+///   interpreter has no attribute for these: `basecurrency` = `"USD"`,
+///   `period` = `"1D"`, `volumetype` = `"base"`.
+///
+/// Anything else errors with the supported list. PYNE's own headless host
+/// soft-returns na for unknown attributes; this engine hard-errors instead,
+/// matching its other namespace errors (`barstate`, `timeframe`, `format`,
+/// …). `session.istrading` does not exist in PYNE (not in the host class,
+/// not in the compiler stubs) and is deliberately not invented.
+enum SyminfoDefault {
+    Str(&'static str),
+    Float(f64),
+    Int(i64),
+    Na,
+}
+
+impl SyminfoDefault {
+    fn to_value(&self) -> Value {
+        match self {
+            SyminfoDefault::Str(s) => Value::Str((*s).to_string()),
+            SyminfoDefault::Float(f) => Value::Float(*f),
+            SyminfoDefault::Int(i) => Value::Int(*i),
+            SyminfoDefault::Na => Value::Na,
+        }
+    }
+}
+
+const SYMINFO_MEMBERS: &[(&str, SyminfoDefault)] = &[
+    ("ticker", SyminfoDefault::Str("AAPL")),
+    ("tickerid", SyminfoDefault::Str("AAPL")),
+    ("root", SyminfoDefault::Str("AAPL")),
+    ("name", SyminfoDefault::Str("AAPL")),
+    ("prefix", SyminfoDefault::Str("")),
+    ("timezone", SyminfoDefault::Str("UTC")),
+    ("mintick", SyminfoDefault::Float(0.01)),
+    ("tick_size", SyminfoDefault::Float(0.01)),
+    ("pointvalue", SyminfoDefault::Float(1.0)),
+    ("currency", SyminfoDefault::Str("USD")),
+    ("type", SyminfoDefault::Str("stock")),
+    ("session", SyminfoDefault::Str("regular")),
+    ("description", SyminfoDefault::Str("Apple Inc.")),
+    ("strategy_type", SyminfoDefault::Str("long")),
+    ("mincontract", SyminfoDefault::Int(1)),
+    ("isin", SyminfoDefault::Str("")),
+    ("current_contract", SyminfoDefault::Na),
+    ("main_tickerid", SyminfoDefault::Str("UNKNOWN")),
+    ("basecurrency", SyminfoDefault::Str("USD")),
+    ("period", SyminfoDefault::Str("1D")),
+    ("volumetype", SyminfoDefault::Str("base")),
+];
+
+fn syminfo_member(member: &str, span: Span) -> Result<Value, EvalError> {
+    if let Some((_, v)) = SYMINFO_MEMBERS.iter().find(|(n, _)| *n == member) {
+        return Ok(v.to_value());
+    }
+    let supported = SYMINFO_MEMBERS
+        .iter()
+        .map(|(n, _)| *n)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(EvalError::at(
+        span,
+        format!("unknown member `syminfo.{member}` (supported: {supported})"),
+    ))
+}
+
+/// Python `str(v)` over the value shapes this engine can hold. Used for
+/// `input.timeframe` (PYNE does `str(defval)`); `Na` maps to Python's
+/// `str(None)`.
+fn python_str(v: &Value) -> String {
+    match v {
+        Value::Na => "None".to_string(),
+        Value::Bool(b) => if *b { "True" } else { "False" }.to_string(),
+        Value::Int(i) => i.to_string(),
+        Value::Float(f) => crate::ast::py_repr_float(*f),
+        Value::Str(s) | Value::Color(s) => s.clone(),
+        other => str_of_value(other),
+    }
+}
+
 pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, EvalError> {
     const MATH_FNS: &[&str] = &[
         "abs",
@@ -336,7 +451,16 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "format",
     ];
     const TA_FNS: &[&str] = crate::eval::ta::TA_MEMBERS;
-    const INPUT_FNS: &[&str] = &["int", "float", "bool", "string", "color", "source"];
+    const INPUT_FNS: &[&str] = &[
+        "int",
+        "float",
+        "bool",
+        "string",
+        "color",
+        "source",
+        "time",
+        "timeframe",
+    ];
     const ARRAY_FNS: &[&str] = &[
         "new", "from", "size", "get", "set", "push", "pop", "clear", "remove", "insert", "copy",
         "sum", "avg", "min", "max",
@@ -387,6 +511,11 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // "USD" survive intact into declaration kwargs). Open set on purpose —
         // no invented list.
         "currency" => return Ok(Value::Str(member.to_string())),
+        // syminfo.*: PYNE headless host defaults (see SYMINFO_MEMBERS). The
+        // interpreter backends disagree on `session`/`period`; this engine
+        // follows the interpreter for `session` and the compiler stubs for
+        // the three members it lacks (documented on the table).
+        "syminfo" => return syminfo_member(member, span),
         // PYNE `_NAMED_COLORS` (Pine v6 named colors) + color.new/color.rgb.
         "color" => {
             if let Some((_, hex)) = NAMED_COLORS.iter().find(|(n, _)| *n == member) {
@@ -524,6 +653,8 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("input", "string") => "input.string",
         ("input", "color") => "input.color",
         ("input", "source") => "input.source",
+        ("input", "time") => "input.time",
+        ("input", "timeframe") => "input.timeframe",
         ("array", "new") => "array.new",
         ("array", "from") => "array.from",
         ("array", "size") => "array.size",
@@ -1116,12 +1247,32 @@ fn input_typed(tag: &str, args: &[Value], span: Span) -> Result<Value, EvalError
             || Value::Str("#000000".to_string()),
             |v, _| Ok(v.clone()),
         ),
+        // PYNE `_handle_input_time`: the defval unchanged, except an integral
+        // float is tightened to int. Default 0. A NaN float would make PYNE's
+        // `int(nan)` raise; we pass it through instead (na-ish, no panic).
+        "input.time" => input_default(
+            args,
+            span,
+            || Value::Int(0),
+            |v, _| match v {
+                Value::Float(f) if f.fract() == 0.0 && f.is_finite() => Ok(Value::Int(*f as i64)),
+                other => Ok(other.clone()),
+            },
+        ),
+        // PYNE `_handle_input_timeframe`: always a string (`str(defval)`).
+        // Default is the empty string. `na` maps to Python's `str(None)`.
+        "input.timeframe" => input_default(
+            args,
+            span,
+            || Value::Str(String::new()),
+            |v, _| Ok(Value::Str(python_str(v))),
+        ),
         _ => Err(EvalError::at(span, format!("unknown builtin `{tag}`"))),
     }
 }
 
-/// PYNE `_KWARG_ORDER` tables for the `input.*` family. `input.enum`,
-/// `input.price`, `input.time*`, … are not implemented in this engine; for
+/// PYNE `_KWARG_ORDER` tables for the `input.*` family. `input.enum` and
+/// `input.price` are not implemented in this engine; for
 /// the ones we have, `step`/`options` slots are metadata we accept and drop
 /// (PYNE does not clamp or read them at runtime either). Unknown named args
 /// are dropped silently, mirroring PYNE's `_merge_via_kwarg_order`.
@@ -1133,6 +1284,9 @@ fn input_kwarg_order(tag: &str) -> Option<&'static [&'static str]> {
         "input.int" | "input.float" => Some(&[
             "defval", "title", "minval", "maxval", "step", "tooltip", "inline", "group", "confirm",
             "active",
+        ]),
+        "input.time" | "input.timeframe" => Some(&[
+            "defval", "title", "tooltip", "inline", "group", "confirm", "active",
         ]),
         _ => None,
     }
