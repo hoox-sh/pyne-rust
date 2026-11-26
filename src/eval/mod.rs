@@ -2862,7 +2862,8 @@ pub fn eval_bars_full_with_timeframe(
         // push the per-bar strategy series before the body runs.
         {
             let mut sess = session.borrow_mut();
-            sess.strategy.begin_bar(i, bar.time, bar.open, bar.close);
+            sess.strategy
+                .begin_bar(i, bar.time, bar.open, bar.high, bar.low, bar.close);
         }
         let mut env = Env::new();
         env.session = Some(std::rc::Rc::clone(&session));

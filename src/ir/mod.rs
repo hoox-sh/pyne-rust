@@ -770,8 +770,14 @@ pub fn eval_bars_ir_with_timeframe(
         // push the per-bar strategy series before the body runs.
         {
             let mut sess = session.borrow_mut();
-            sess.strategy
-                .begin_bar(i, bars[i].time, bars[i].open, bars[i].close);
+            sess.strategy.begin_bar(
+                i,
+                bars[i].time,
+                bars[i].open,
+                bars[i].high,
+                bars[i].low,
+                bars[i].close,
+            );
         }
         let mut env = crate::eval::Env::new();
         env.set_session(std::rc::Rc::clone(&session));

@@ -30,6 +30,7 @@ Terms for the pyne-rust port. Use these exactly.
 - **Strategy result** — the `StrategyResult` attached as `EvalOutput.strategy` when a script declares `strategy(...)`: closed trades, per-bar equity curve, and final aggregates. `None` for indicators/libraries. _Avoid:_ backtest report, broker state.
 - **Trade record** — one closed (or partially closed) leg: entry/exit bar, time, price, signed profit, ids. Market orders fill at the **next** bar's open (PYNE). _Avoid:_ fill, execution record.
 - **Equity curve** — one mark-to-market point per bar (`initial_capital + netprofit + openprofit`, mark = bar close). _Avoid:_ net curve, balance history.
+- **Exit bracket** — the stop/limit (or profit/loss) pair placed by one `strategy.exit` call as a single OCA-cancel group: the first leg to fill cancels its sibling; both legs target the same quantity. _Avoid:_ TP/SL pair, bracket order (unparameterized), OCA group.
 
 ## Benchmarking vocabulary
 

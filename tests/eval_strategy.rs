@@ -346,10 +346,11 @@ strategy.netprofit
 }
 
 #[test]
-fn strategy_exit_is_not_implemented() {
+fn strategy_exit_trailing_is_not_implemented() {
+    // Slice 8b: exit is implemented; trailing stops are not (slice 8c).
     let src = r#"
 strategy("t")
-strategy.exit("X", "from")
+strategy.exit("X", "from", trail_offset=5)
 "#;
     let msg = run_err(src);
     assert!(msg.contains("strategy.exit"), "{msg}");
@@ -438,7 +439,7 @@ fn ir_parity_roundtrip_and_results() {
 #[test]
 fn ir_parity_error_messages() {
     for src in [
-        "strategy(\"t\")\nstrategy.exit(\"X\")\n",
+        "strategy(\"t\")\nstrategy.exit(\"X\", trail_offset=5)\n",
         "strategy(\"t\")\nstrategy.bogus\n",
         "strategy(\"t\")\nstrategy.entry(\"L\", strategy.long, bogus=1)\n",
     ] {
