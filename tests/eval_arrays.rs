@@ -526,3 +526,240 @@ fn array_set_cap_errors() {
     assert_eq!(err.message, "array index out of range (max 100000)");
     assert_eq!(err.span.map(|s| (s.line, s.column)), Some((2, 0)));
 }
+
+// ──────────────────────── typed constructors (slice 7f)
+
+#[test]
+fn new_float_defaults_empty_and_fill() {
+    assert_eq!(run("x = array.new_float()\narray.size(x)\n"), Value::Int(0));
+    assert_eq!(
+        run("x = array.new_float(3)\narray.size(x)\n"),
+        Value::Int(3)
+    );
+    // default initial is na (SoT: all typed fills default to na)
+    assert_na(run("x = array.new_float(2)\narray.get(x, 0)\n"));
+    assert_na(run("x = array.new_float(2)\narray.get(x, 1)\n"));
+    assert_eq!(
+        run("x = array.new_float(3, 1.5)\narray.get(x, 2)\n"),
+        Value::Float(1.5)
+    );
+    // int initial coerces to float
+    assert_eq!(
+        run("x = array.new_float(2, 7)\narray.get(x, 0)\n"),
+        Value::Float(7.0)
+    );
+}
+
+#[test]
+fn new_int_defaults_empty_and_fill() {
+    assert_eq!(run("x = array.new_int()\narray.size(x)\n"), Value::Int(0));
+    assert_eq!(run("x = array.new_int(3)\narray.size(x)\n"), Value::Int(3));
+    // default initial is na (SoT: all typed fills default to na)
+    assert_na(run("x = array.new_int(3)\narray.get(x, 0)\n"));
+    assert_eq!(
+        run("x = array.new_int(2, 7)\narray.get(x, 1)\n"),
+        Value::Int(7)
+    );
+    // integral float truncates for int initial
+    assert_eq!(
+        run("x = array.new_int(1, 7.9)\narray.get(x, 0)\n"),
+        Value::Int(7)
+    );
+}
+
+#[test]
+fn new_bool_defaults_empty_and_fill() {
+    assert_eq!(run("x = array.new_bool()\narray.size(x)\n"), Value::Int(0));
+    assert_eq!(run("x = array.new_bool(3)\narray.size(x)\n"), Value::Int(3));
+    // default initial is na (SoT: all typed fills default to na)
+    assert_na(run("x = array.new_bool(3)\narray.get(x, 0)\n"));
+    assert_eq!(
+        run("x = array.new_bool(2, true)\narray.get(x, 1)\n"),
+        Value::Bool(true)
+    );
+}
+
+#[test]
+fn new_string_defaults_empty_and_fill() {
+    assert_eq!(
+        run("x = array.new_string()\narray.size(x)\n"),
+        Value::Int(0)
+    );
+    assert_eq!(
+        run("x = array.new_string(3)\narray.size(x)\n"),
+        Value::Int(3)
+    );
+    // default initial is na (SoT: all typed fills default to na)
+    assert_na(run("x = array.new_string(2)\narray.get(x, 0)\n"));
+    assert_eq!(
+        run("x = array.new_string(2, \"abc\")\narray.get(x, 1)\n"),
+        Value::Str("abc".to_string())
+    );
+}
+
+#[test]
+fn new_color_defaults_empty_and_fill() {
+    assert_eq!(run("x = array.new_color()\narray.size(x)\n"), Value::Int(0));
+    assert_eq!(
+        run("x = array.new_color(3)\narray.size(x)\n"),
+        Value::Int(3)
+    );
+    // default initial is na (SoT: all typed fills default to na)
+    assert_na(run("x = array.new_color(3)\narray.get(x, 0)\n"));
+    assert_eq!(
+        run("x = array.new_color(1, color.red)\narray.get(x, 0)\n"),
+        Value::Color("#f23645".to_string())
+    );
+}
+
+#[test]
+fn typed_constructors_na_initial_is_na() {
+    for src in [
+        "x = array.new_float(2, na)\narray.get(x, 0)\n",
+        "x = array.new_int(2, na)\narray.get(x, 0)\n",
+        "x = array.new_bool(2, na)\narray.get(x, 0)\n",
+        "x = array.new_string(2, na)\narray.get(x, 0)\n",
+        "x = array.new_color(2, na)\narray.get(x, 0)\n",
+    ] {
+        assert_na(run(src));
+    }
+}
+
+#[test]
+fn typed_constructors_fractional_size_truncates() {
+    assert_eq!(
+        run("x = array.new_float(2.9)\narray.size(x)\n"),
+        Value::Int(2)
+    );
+    assert_eq!(
+        run("x = array.new_int(2.9)\narray.size(x)\n"),
+        Value::Int(2)
+    );
+    assert_eq!(
+        run("x = array.new_bool(2.9)\narray.size(x)\n"),
+        Value::Int(2)
+    );
+    assert_eq!(
+        run("x = array.new_string(2.9)\narray.size(x)\n"),
+        Value::Int(2)
+    );
+    assert_eq!(
+        run("x = array.new_color(2.9)\narray.size(x)\n"),
+        Value::Int(2)
+    );
+    // integral float size is fine
+    assert_eq!(
+        run("x = array.new_float(2.0)\narray.size(x)\n"),
+        Value::Int(2)
+    );
+}
+
+#[test]
+fn typed_constructors_negative_size_errors() {
+    for name in [
+        "new_float",
+        "new_int",
+        "new_bool",
+        "new_string",
+        "new_color",
+    ] {
+        let err = run_err(&format!("array.{name}(-1)\n"));
+        assert!(
+            err.message.contains("size must not be negative"),
+            "{name}: {err}"
+        );
+        assert!(err.span.is_some());
+    }
+}
+
+#[test]
+fn typed_constructors_wrong_initial_type_errors() {
+    // float rejects strings
+    let err = run_err("array.new_float(1, \"x\")\n");
+    assert!(err.message.contains("initial"), "{err}");
+    // int rejects strings
+    let err = run_err("array.new_int(1, \"1\")\n");
+    assert!(err.message.contains("initial"), "{err}");
+    // string rejects numbers
+    let err = run_err("array.new_string(1, 7)\n");
+    assert!(err.message.contains("initial"), "{err}");
+    // bool rejects int
+    let err = run_err("array.new_bool(1, 1)\n");
+    assert!(err.message.contains("initial"), "{err}");
+    // color rejects strings
+    let err = run_err("array.new_color(1, \"red\")\n");
+    assert!(err.message.contains("initial"), "{err}");
+    // float rejects array initial
+    let err = run_err("array.new_float(1, array.from(1))\n");
+    assert!(err.message.contains("initial"), "{err}");
+}
+
+#[test]
+fn typed_constructors_bool_to_number_rules() {
+    // bool → int / float initial is allowed (numeric context, as int_arg)
+    assert_eq!(
+        run("x = array.new_int(1, true)\narray.get(x, 0)\n"),
+        Value::Int(1)
+    );
+    assert_eq!(
+        run("x = array.new_float(1, true)\narray.get(x, 0)\n"),
+        Value::Float(1.0)
+    );
+    // int → bool is not
+    let err = run_err("array.new_bool(1, 1)\n");
+    assert!(err.message.contains("initial"), "{err}");
+}
+
+#[test]
+fn typed_constructors_na_size_errors() {
+    let err = run_err("array.new_float(na)\n");
+    assert!(err.message.contains("size must be a number"), "{err}");
+}
+
+#[test]
+fn typed_constructors_camelcase_aliases() {
+    assert_eq!(
+        run("x = array.newfloat(2, 1.5)\narray.get(x, 0)\n"),
+        Value::Float(1.5)
+    );
+    assert_eq!(
+        run("x = array.newint(2, 7)\narray.get(x, 0)\n"),
+        Value::Int(7)
+    );
+    assert_eq!(
+        run("x = array.newbool(2, true)\narray.get(x, 0)\n"),
+        Value::Bool(true)
+    );
+    assert_eq!(
+        run("x = array.newstring(2, \"a\")\narray.get(x, 0)\n"),
+        Value::Str("a".to_string())
+    );
+    assert_eq!(
+        run("x = array.newcolor(1, color.red)\narray.get(x, 0)\n"),
+        Value::Color("#f23645".to_string())
+    );
+}
+
+#[test]
+fn unknown_array_new_members_still_error() {
+    for src in [
+        "array.new_foo()\n",
+        "array.new_double()\n",
+        "array.new_label()\n",
+        "array.new_table()\n",
+    ] {
+        let err = run_err(src);
+        assert!(err.message.contains("unknown member"), "{src}: {err}");
+    }
+}
+
+#[test]
+fn typed_constructor_set_get_roundtrip() {
+    let src = "x = array.new_float(5, 0.0)\narray.set(x, 0, 1.5)\narray.set(x, 4, 2.5)\narray.get(x, 0)\n";
+    assert_eq!(run(src), Value::Float(1.5));
+    let src2 = "x = array.new_float(5, 0.0)\narray.set(x, 0, 1.5)\narray.set(x, 4, 2.5)\narray.get(x, 4)\n";
+    assert_eq!(run(src2), Value::Float(2.5));
+    // untouched middle element keeps the initial fill
+    let src3 = "x = array.new_float(5, 0.0)\narray.set(x, 0, 1.5)\narray.get(x, 2)\n";
+    assert_eq!(run(src3), Value::Float(0.0));
+}

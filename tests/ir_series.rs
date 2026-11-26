@@ -568,3 +568,29 @@ fn derived_source_series_ir_parity() {
         ("hlcc4 > open\n", &t),
     ]);
 }
+
+// ──────────────────────────── typed array constructors (slice 7f)
+
+#[test]
+fn typed_array_constructors_ir_parity() {
+    let t = bars3();
+    battery(&[
+        (
+            "x = array.new_float(5, 0.0)\narray.set(x, 0, close)\narray.get(x, 0)\n",
+            &t,
+        ),
+        (
+            "x = array.new_float(5, 0.0)\narray.set(x, 1, close)\narray.get(x, 1)\n",
+            &t,
+        ),
+        (
+            "x = array.new_float(5, 0.0)\narray.push(x, close)\narray.size(x)\n",
+            &t,
+        ),
+        ("x = array.new_int(3, 7)\narray.get(x, 2)\n", &t),
+        ("x = array.new_string(2, \"s\")\narray.get(x, 0)\n", &t),
+        ("x = array.new_bool(2, true)\narray.get(x, 1)\n", &t),
+        ("x = array.new_color(2)\narray.get(x, 0)\n", &t),
+        ("x = array.new_float()\narray.size(x)\n", &t),
+    ]);
+}

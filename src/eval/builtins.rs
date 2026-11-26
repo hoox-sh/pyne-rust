@@ -63,6 +63,21 @@
 //!   either backend (`pricescale`, `minmove`, `target_price_*`, …) are not
 //!   exposed either; anything outside the supported set is an error listing
 //!   the supported members. Nothing here invents market data.
+//! - Typed `array.new_<T>` constructors (slice 7f) dispatch to the same
+//!   handler as PYNE's `array.new*` family (`_builtin_array_new_empty` in
+//!   `pynescript/ast/evaluator/builtins/arrays.py`). All typed fills default
+//!   to `na` when `initial` is omitted — the SoT has no per-type defaults:
+//!   `initial = args[1] if len(args) > 1 else None` / `return [initial] * size`.
+//!   Size parsing is shared with `array.new`: fractional sizes truncate, a
+//!   negative or na size is an error (PYNE's evaluator instead returns `[]`
+//!   for those — this engine keeps its long-standing strict errors), and
+//!   `initial` is validated per element type (na accepted for all kinds; a
+//!   `Series` initial is stored as-is, like `array.push`). The CamelCase
+//!   spellings (`array.newfloat` …) are accepted like PYNE; drawing-typed
+//!   constructors (`array.new_label`, …) stay unknown-member errors because
+//!   this engine has no drawing-object model. `int` is never accepted as
+//!   `color`, and `int` initial for `new_bool` is rejected; `float`→`int`
+//!   initials truncate like `int_arg`.
 //! - Nothing here mutates state; these are all pure functions.
 
 use super::{EvalError, Value};
@@ -461,9 +476,37 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "time",
         "timeframe",
     ];
+    // Scalar typed constructors (`array.new_float` …) plus the CamelCase
+    // spellings PYNE accepts (`array.newfloat` …). Drawing/object-typed
+    // constructors (label/line/box/table/…) are deliberately not exposed:
+    // this engine has no drawing-object model, so they error as unknown
+    // members instead of returning a fake array.
     const ARRAY_FNS: &[&str] = &[
-        "new", "from", "size", "get", "set", "push", "pop", "clear", "remove", "insert", "copy",
-        "sum", "avg", "min", "max",
+        "new",
+        "from",
+        "size",
+        "get",
+        "set",
+        "push",
+        "pop",
+        "clear",
+        "remove",
+        "insert",
+        "copy",
+        "sum",
+        "avg",
+        "min",
+        "max",
+        "new_float",
+        "new_int",
+        "new_bool",
+        "new_string",
+        "new_color",
+        "newfloat",
+        "newint",
+        "newbool",
+        "newstring",
+        "newcolor",
     ];
     match ns {
         "math" => {
@@ -656,6 +699,11 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("input", "time") => "input.time",
         ("input", "timeframe") => "input.timeframe",
         ("array", "new") => "array.new",
+        ("array", "new_float") | ("array", "newfloat") => "array.new_float",
+        ("array", "new_int") | ("array", "newint") => "array.new_int",
+        ("array", "new_bool") | ("array", "newbool") => "array.new_bool",
+        ("array", "new_string") | ("array", "newstring") => "array.new_string",
+        ("array", "new_color") | ("array", "newcolor") => "array.new_color",
         ("array", "from") => "array.from",
         ("array", "size") => "array.size",
         ("array", "get") => "array.get",
@@ -993,31 +1041,30 @@ pub fn call_builtin(tag: &str, args: Vec<Value>, span: Span) -> Result<Value, Ev
         }
         // ---------------- array.*
         "array.new" => {
-            if args.len() > 2 {
-                return Err(EvalError::at(
-                    span,
-                    format!("array.new takes at most 2 arguments, got {}", args.len()),
-                ));
-            }
-            let size = match args.first() {
-                None => 0usize,
-                Some(v) => match int_arg(v, "array.new size", span)? {
-                    None => {
-                        return Err(EvalError::at(
-                            span,
-                            "array.new size must be a number, not na",
-                        ));
-                    }
-                    Some(i) if i < 0 => {
-                        return Err(EvalError::at(span, "array.new size must not be negative"))
-                    }
-                    Some(i) => i as usize,
-                },
-            };
+            let size = array_new_size(&args, "array.new", span)?;
             let init = args.get(1).cloned().unwrap_or(Value::Na);
-            Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
-                vec![init; size],
-            ))))
+            Ok(make_array(vec![init; size]))
+        }
+        // Typed constructors (PYNE `_builtin_array_new_empty` path). The size
+        // rules are shared with `array.new` (integral, fractional truncates,
+        // negative errors); `initial` is validated/normalized per element type.
+        // Default `initial` when omitted is na for every type — mirroring the
+        // SoT (`initial = args[1] if len(args) > 1 else None`). See module docs.
+        "array.new_float" | "array.new_int" | "array.new_bool" | "array.new_string"
+        | "array.new_color" => {
+            let kind = match tag {
+                "array.new_float" => ArrayScalar::Float,
+                "array.new_int" => ArrayScalar::Int,
+                "array.new_bool" => ArrayScalar::Bool,
+                "array.new_string" => ArrayScalar::Str,
+                _ => ArrayScalar::Color,
+            };
+            let size = array_new_size(&args, tag, span)?;
+            let init = match args.get(1) {
+                Some(v) => coerce_array_initial(v, kind, tag, span)?,
+                None => Value::Na, // SoT: `initial = args[1] if len(args) > 1 else None`
+            };
+            Ok(make_array(vec![init; size]))
         }
         "array.from" => Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
             args,
@@ -1635,6 +1682,100 @@ fn input_default(
     match args.first() {
         None => Ok(zero()),
         Some(v) => convert(v, span),
+    }
+}
+
+/// Fresh array value.
+fn make_array(items: Vec<Value>) -> Value {
+    Value::Array(std::rc::Rc::new(std::cell::RefCell::new(items)))
+}
+
+/// Element kind of the typed `array.new_*` constructors (scalar types only;
+/// drawing/UDT element types have no representation here and stay unknown
+/// members).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArrayScalar {
+    Float,
+    Int,
+    Bool,
+    Str,
+    Color,
+}
+
+impl ArrayScalar {
+    fn expect_label(self) -> &'static str {
+        match self {
+            ArrayScalar::Float => "a float (or na)",
+            ArrayScalar::Int => "an int (or na)",
+            ArrayScalar::Bool => "a bool (or na)",
+            ArrayScalar::Str => "a string (or na)",
+            ArrayScalar::Color => "a color (or na)",
+        }
+    }
+}
+
+/// Shared size parsing for `array.new*`: at most 2 arguments, series-aware
+/// integral coercion (fractional truncates, bool → 0/1, na errors), negative
+/// sizes error. PYNE's evaluator silently returns `[]` for a bad size; this
+/// engine keeps its long-standing strict errors (documented in the card).
+fn array_new_size(args: &[Value], what: &str, span: Span) -> Result<usize, EvalError> {
+    if args.len() > 2 {
+        return Err(EvalError::at(
+            span,
+            format!("{what} takes at most 2 arguments, got {}", args.len()),
+        ));
+    }
+    match args.first() {
+        None => Ok(0),
+        Some(v) => match int_arg(v, &format!("{what} size"), span)? {
+            None => Err(EvalError::at(
+                span,
+                format!("{what} size must be a number, not na"),
+            )),
+            Some(i) if i < 0 => Err(EvalError::at(
+                span,
+                format!("{what} size must not be negative"),
+            )),
+            Some(i) => Ok(i as usize),
+        },
+    }
+}
+
+/// Validate/normalize the typed-constructor `initial` argument.
+///
+/// `na` is accepted for every kind. A `Series` initial is stored as-is
+/// (consistent with `array.push(arr, series)`). Integral floats truncate for
+/// `new_int` (same rule as `int_arg`). Everything else must match the kind.
+fn coerce_array_initial(
+    v: &Value,
+    kind: ArrayScalar,
+    tag: &str,
+    span: Span,
+) -> Result<Value, EvalError> {
+    if matches!(v, Value::Series(_)) {
+        return Ok(v.clone());
+    }
+    if is_na_value(v) {
+        return Ok(Value::Na);
+    }
+    match (kind, v) {
+        (ArrayScalar::Float, Value::Int(i)) => Ok(Value::Float(*i as f64)),
+        (ArrayScalar::Float, Value::Float(f)) => Ok(Value::Float(*f)),
+        (ArrayScalar::Float, Value::Bool(b)) => Ok(Value::Float(if *b { 1.0 } else { 0.0 })),
+        (ArrayScalar::Int, Value::Int(i)) => Ok(Value::Int(*i)),
+        (ArrayScalar::Int, Value::Bool(b)) => Ok(Value::Int(*b as i64)),
+        (ArrayScalar::Int, Value::Float(f)) => Ok(Value::Int(f.trunc() as i64)),
+        (ArrayScalar::Bool, Value::Bool(b)) => Ok(Value::Bool(*b)),
+        (ArrayScalar::Str, Value::Str(s)) => Ok(Value::Str(s.clone())),
+        (ArrayScalar::Color, Value::Color(c)) => Ok(Value::Color(c.clone())),
+        _ => Err(EvalError::at(
+            span,
+            format!(
+                "{tag} initial: expected {}, got {}",
+                kind.expect_label(),
+                super::type_name(v)
+            ),
+        )),
     }
 }
 

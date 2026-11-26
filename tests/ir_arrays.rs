@@ -658,3 +658,110 @@ fn interpreter_parity_battery() {
         }
     }
 }
+
+// ─────────────────────────── typed constructors (slice 7f)
+
+#[test]
+fn typed_new_defaults_and_fill() {
+    // SoT: all typed fills default to na (`initial = args[1] if len(args) > 1 else None`)
+    assert_na("x = array.new_float(2)\narray.get(x, 0)\n");
+    assert_eq!(
+        run_ir("x = array.new_float(2, 1.5)\narray.get(x, 1)\n").unwrap(),
+        Value::Float(1.5)
+    );
+    assert_na("x = array.new_int(2)\narray.get(x, 0)\n");
+    assert_na("x = array.new_bool(2)\narray.get(x, 0)\n");
+    assert_na("x = array.new_string(2)\narray.get(x, 0)\n");
+    // color → na default
+    assert_na("x = array.new_color(2)\narray.get(x, 0)\n");
+    // defaults size 0
+    assert_int("x = array.new_float()\narray.size(x)\n", 0);
+    assert_int("x = array.new_int()\narray.size(x)\n", 0);
+    assert_int("x = array.new_bool()\narray.size(x)\n", 0);
+    assert_int("x = array.new_string()\narray.size(x)\n", 0);
+    assert_int("x = array.new_color()\narray.size(x)\n", 0);
+}
+
+#[test]
+fn typed_new_fractional_size_truncates() {
+    assert_int("x = array.new_float(2.9)\narray.size(x)\n", 2);
+    assert_int("x = array.new_bool(2.9)\narray.size(x)\n", 2);
+}
+
+#[test]
+fn typed_new_negative_size_errors() {
+    for name in [
+        "new_float",
+        "new_int",
+        "new_bool",
+        "new_string",
+        "new_color",
+    ] {
+        let err = assert_err(&format!("array.{name}(-1)\n"), "size must not be negative");
+        assert!(err.span.is_some());
+    }
+}
+
+#[test]
+fn typed_new_wrong_initial_type_errors() {
+    assert_err("array.new_float(1, \"x\")\n", "initial");
+    assert_err("array.new_int(1, \"1\")\n", "initial");
+    assert_err("array.new_bool(1, 1)\n", "initial");
+    assert_err("array.new_string(1, 7)\n", "initial");
+    assert_err("array.new_color(1, \"red\")\n", "initial");
+}
+
+#[test]
+fn typed_new_unknown_members_still_error() {
+    assert_err("array.new_foo()\n", "unknown member");
+    assert_err("array.new_label()\n", "unknown member");
+}
+
+#[test]
+fn typed_new_set_get_roundtrip() {
+    let src = "x = array.new_float(5, 0.0)\narray.set(x, 0, 1.5)\narray.get(x, 0)\n";
+    assert_eq!(run_ir(src).unwrap(), Value::Float(1.5));
+    let src = "x = array.new_float(5, 0.0)\narray.set(x, 0, 1.5)\narray.get(x, 2)\n";
+    assert_eq!(run_ir(src).unwrap(), Value::Float(0.0));
+}
+
+// ─────────────────────────── typed constructor interpreter parity
+
+#[test]
+fn typed_constructor_parity_battery() {
+    let cases: &[&str] = &[
+        "x = array.new_float()\narray.size(x)\n",
+        "x = array.new_float(2)\narray.sum(x)\n", // na
+        "x = array.new_float(3, 1.5)\narray.sum(x)\n",
+        "x = array.new_int()\narray.size(x)\n",
+        "x = array.new_int(3)\narray.sum(x)\n",
+        "x = array.new_int(2, 7)\narray.sum(x)\n",
+        "x = array.new_bool(2, true)\narray.size(x)\n",
+        "x = array.new_string(2, \"a\")\narray.size(x)\n",
+        "x = array.new_color(2)\narray.size(x)\n",
+        "array.new_float(2.9)\n",
+        "array.new_int(1, 2.9)\n",
+        "x = array.new_float(5, 0.0)\narray.set(x, 0, 1.5)\narray.get(x, 0)\n",
+        "x = array.new_float(2, na)\narray.get(x, 0)\n",
+        "x = array.newfloat(2, 1.5)\narray.get(x, 0)\n",
+        "x = array.newint(2)\narray.get(x, 0)\n",
+        // error-message parity (both engines must fail identically)
+        "array.new_float(-1)\n",
+        "array.new_string(1, 7)\n",
+        "array.new_float(1, \"x\")\n",
+        "array.new_foo()\n",
+    ];
+    for src in cases {
+        let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
+        let interp = pyne::eval::eval_script(&script);
+        let ir = pyne::ir::eval_script_ir(&script);
+        match (&interp, &ir) {
+            (Ok(a), Ok(b)) => assert_eq!(format!("{a:?}"), format!("{b:?}"), "{src:?}"),
+            (Err(a), Err(b)) => {
+                assert_eq!(a.message, b.message, "error message diverges for {src:?}");
+                assert_eq!(a.span, b.span, "error span diverges for {src:?}");
+            }
+            _ => panic!("divergence for {src:?}\ninterp: {interp:?}\nir: {ir:?}"),
+        }
+    }
+}
