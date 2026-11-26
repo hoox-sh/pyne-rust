@@ -512,6 +512,9 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "set",
         "push",
         "pop",
+        "shift",
+        "unshift",
+        "join",
         "clear",
         "remove",
         "insert",
@@ -1104,6 +1107,9 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("array", "set") => "array.set",
         ("array", "push") => "array.push",
         ("array", "pop") => "array.pop",
+        ("array", "shift") => "array.shift",
+        ("array", "unshift") => "array.unshift",
+        ("array", "join") => "array.join",
         ("array", "clear") => "array.clear",
         ("array", "remove") => "array.remove",
         ("array", "insert") => "array.insert",
@@ -1583,6 +1589,49 @@ pub fn call_builtin(tag: &str, args: Vec<Value>, span: Span) -> Result<Value, Ev
                 let at = j.clamp(0, len) as usize; // PYNE: clamp, not pad
                 elems.insert(at, args[2].clone());
                 Ok(args[0].clone()) // returns the array (PYNE)
+            })
+        }
+        "array.shift" => {
+            arity("array.shift", &args, 1, 1, span)?;
+            with_array(&args[0], "array.shift", span, |a| {
+                let mut elems = a.borrow_mut();
+                if elems.is_empty() {
+                    // PYNE: remove first; na id / empty -> na
+                    return Ok(Value::Na);
+                }
+                Ok(elems.remove(0))
+            })
+        }
+        "array.unshift" => {
+            arity("array.unshift", &args, 2, 2, span)?;
+            with_array(&args[0], "array.unshift", span, |a| {
+                a.borrow_mut().insert(0, args[1].clone());
+                Ok(args[0].clone()) // returns the array (PYNE)
+            })
+        }
+        "array.join" => {
+            arity("array.join", &args, 1, 2, span)?;
+            with_array(&args[0], "array.join", span, |a| {
+                let separator = match args.get(1) {
+                    None => String::new(),            // PYNE: separator defaults to ""
+                    Some(Value::Na) => String::new(), // PYNE: na separator -> ""
+                    Some(Value::Str(s)) => s.clone(),
+                    // PYNE: non-string separator is str()-coerced
+                    Some(other) => str_of_value(other),
+                };
+                let elems = a.borrow();
+                // PYNE: na elements join as ""
+                let body: Vec<String> = elems
+                    .iter()
+                    .map(|v| {
+                        if is_na_value(v) {
+                            String::new()
+                        } else {
+                            str_of_value(v)
+                        }
+                    })
+                    .collect();
+                Ok(Value::Str(body.join(&separator)))
             })
         }
         "array.copy" => {

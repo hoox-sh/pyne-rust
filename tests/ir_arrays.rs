@@ -578,6 +578,108 @@ fn array_bounds_are_exact_in_errors() {
     assert_eq!(e.message, "array index out of range (max 100000)");
 }
 
+// ─────────────────────────── shift / unshift / join
+
+#[test]
+fn shift_removes_and_returns_first() {
+    assert_eq!(
+        run_ir("x = array.from(1, 2, 3)\narray.shift(x)\n").unwrap(),
+        Value::Int(1)
+    );
+    assert_int(
+        "x = array.from(1, 2, 3)\narray.shift(x)\narray.size(x)\n",
+        2,
+    );
+    assert_int(
+        "x = array.from(1, 2, 3)\narray.shift(x)\narray.shift(x)\narray.shift(x)\n",
+        3,
+    );
+}
+
+#[test]
+fn shift_on_empty_returns_na() {
+    assert_na("x = array.new<int>()\narray.shift(x)\n");
+    assert_na("x = array.from(7)\narray.shift(x)\narray.shift(x)\n");
+}
+
+#[test]
+fn shift_arity_and_type_errors() {
+    assert_err("array.shift(array.from(1), 2)\n", "argument");
+    assert_err("array.shift(5)\n", "expects an array");
+}
+
+#[test]
+fn unshift_prepends_and_returns_array() {
+    assert_eq!(
+        run_ir("x = array.from(2, 3)\narray.unshift(x, 1)\narray.get(x, 0)\n").unwrap(),
+        Value::Int(1)
+    );
+    assert_eq!(
+        run_ir("x = array.from(2, 3)\nstr.tostring(array.unshift(x, 1))\n").unwrap(),
+        Value::Str("[1, 2, 3]".into())
+    );
+    assert_eq!(
+        run_ir("x = array.new<int>()\narray.unshift(x, 9)\narray.get(x, 0)\n").unwrap(),
+        Value::Int(9)
+    );
+}
+
+#[test]
+fn unshift_arity_and_type_errors() {
+    assert_err("array.unshift(array.from(1))\n", "argument");
+    assert_err("array.unshift(array.from(1), 2, 3)\n", "argument");
+    assert_err("array.unshift(5, 1)\n", "expects an array");
+}
+
+#[test]
+fn join_basic_forms() {
+    assert_eq!(
+        run_ir("array.join(array.from(1, 2, 3))\n").unwrap(),
+        Value::Str("123".into())
+    );
+    assert_eq!(
+        run_ir("array.join(array.from(\"a\", \"b\", \"c\"), \", \")\n").unwrap(),
+        Value::Str("a, b, c".into())
+    );
+    assert_eq!(
+        run_ir("array.join(array.new<int>(), \",\")\n").unwrap(),
+        Value::Str(String::new())
+    );
+    assert_eq!(
+        run_ir("array.join(array.from(na, 1), \",\")\n").unwrap(),
+        Value::Str(",1".into())
+    );
+    assert_eq!(
+        run_ir("array.join(array.from(1, 2), na)\n").unwrap(),
+        Value::Str("12".into())
+    );
+    assert_eq!(
+        run_ir("array.join(array.from(1, 2), 5)\n").unwrap(),
+        Value::Str("152".into())
+    );
+}
+
+#[test]
+fn join_arity_and_type_errors() {
+    assert_err("array.join(array.from(1), \",\", \"x\")\n", "argument");
+    assert_err("array.join(5)\n", "expects an array");
+}
+
+// 013-style `queue_one` from DebugConsole: shift+push ring buffer, drained via join
+#[test]
+fn queue_013_shape() {
+    let src = "queue(console_id, new_line) =>\n    array.shift(console_id)\n    array.push(console_id, new_line)\nconsole = array.from(\"a\", \"b\", \"c\")\nqueue(console, \"d\")\narray.join(console, \",\")\n";
+    assert_eq!(run_ir(src).unwrap(), Value::Str("b,c,d".into()));
+}
+
+#[test]
+fn queue_one_013_shape() {
+    // Mirrors DebugConsole's `queue_one`: a `var bool` one-shot guard per
+    // call site (slice 13a per-call-site var state).
+    let src = "queue_one(console_id, new_line) =>\n    var bool _repeat = true\n    if _repeat\n        array.shift(console_id)\n        array.push(console_id, new_line)\n        _repeat := false\nconsole = array.from(\"a\", \"b\", \"c\")\nqueue_one(console, \"x\")\nqueue_one(console, \"y\")\narray.join(console, \"|\")\n";
+    assert_eq!(run_ir(src).unwrap(), Value::Str("c|x|y".into()));
+}
+
 // ─────────────────────────── interpreter parity battery
 
 #[test]
@@ -590,6 +692,17 @@ fn interpreter_parity_battery() {
         "x = array.from(1, 2, 3)\narray.push(x, 4)\narray.size(x)\n",
         "x = array.from(1, 2, 3)\narray.pop(x)\narray.pop(x)\n",
         "x = array.new<int>()\narray.pop(x)\n",
+        "x = array.from(1, 2, 3)\narray.shift(x)\narray.size(x)\n",
+        "x = array.from(1, 2, 3)\narray.shift(x)\narray.shift(x)\n",
+        "x = array.new<int>()\narray.shift(x)\n",
+        "x = array.from(2, 3)\narray.unshift(x, 1)\narray.get(x, 0)\n",
+        "x = array.from(2, 3)\narray.unshift(x, 1)\narray.size(x)\n",
+        "x = array.new<int>()\narray.unshift(x, na)\narray.get(x, 0)\n",
+        "array.join(array.from(1, 2, 3))\n",
+        "array.join(array.from(1, 2, 3), \"-\")\n",
+        "array.join(array.from(na, 2), \",\")\n",
+        "array.join(array.new<int>(), \",\")\n",
+        "array.join(array.from(1, 2), 5)\n",
         "x = array.from(1, 2, 3)\narray.clear(x)\narray.size(x)\n",
         "x = array.from(1, 2, 3, 2)\narray.remove(x, 1)\n",
         "x = array.from(1, 2, 3)\narray.remove(x, -1)\narray.size(x)\n",
@@ -640,6 +753,12 @@ fn interpreter_parity_battery() {
         "x = array.from(1)\narray.set(x, 100000, 1)\n",
         "array.new<int>(-1)\n",
         "array.remove(array.from(1, 2), na)\n",
+        "array.shift(5)\n",
+        "array.unshift(5, 1)\n",
+        "array.join(5)\n",
+        "array.shift(array.from(1), 2)\n",
+        "array.unshift(array.from(1))\n",
+        "array.join(array.from(1), \",\", \"x\")\n",
     ];
     for (n, src) in cases.iter().enumerate() {
         let script =

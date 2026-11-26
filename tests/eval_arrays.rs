@@ -295,6 +295,211 @@ fn insert_inserts_and_returns_array() {
     );
 }
 
+// ─────────────────────────────────────────────── shift / unshift / join
+
+#[test]
+fn shift_removes_and_returns_first() {
+    assert_eq!(
+        run("x = array.from(1, 2, 3)\narray.shift(x)\n"),
+        Value::Int(1)
+    );
+    assert_eq!(
+        run("x = array.from(1, 2, 3)\narray.shift(x)\narray.size(x)\n"),
+        Value::Int(2)
+    );
+    assert_eq!(
+        run("x = array.from(1, 2, 3)\narray.shift(x)\narray.shift(x)\narray.shift(x)\n"),
+        Value::Int(3)
+    );
+    assert_eq!(
+        run("x = array.from(\"a\", \"b\")\narray.shift(x)\narray.get(x, 0)\n"),
+        Value::Str("b".into())
+    );
+}
+
+#[test]
+fn shift_on_empty_returns_na() {
+    assert_na(run("x = array.new<int>()\narray.shift(x)\n"));
+    // shifting the last element then shifting again: second is na
+    assert_na(run("x = array.from(7)\narray.shift(x)\narray.shift(x)\n"));
+    // na elements shift out fine
+    assert_na(run("x = array.from(na, na)\narray.shift(x)\n"));
+    assert_eq!(
+        run("x = array.from(na, 2)\narray.shift(x)\narray.get(x, 0)\n"),
+        Value::Int(2)
+    );
+}
+
+#[test]
+fn shift_arity_and_type_errors() {
+    let err = run_err("array.shift(array.from(1), 2)\n");
+    assert!(err.message.contains("argument"), "{err}");
+    let err = run_err("array.shift(5)\n");
+    assert!(err.message.contains("expects an array"), "{err}");
+}
+
+#[test]
+fn unshift_prepends_and_returns_array() {
+    assert_eq!(
+        run("x = array.from(2, 3)\narray.unshift(x, 1)\narray.get(x, 0)\n"),
+        Value::Int(1)
+    );
+    assert_eq!(
+        run("x = array.from(2, 3)\nstr.tostring(array.unshift(x, 1))\n"),
+        Value::Str("[1, 2, 3]".into())
+    );
+    // empty array
+    assert_eq!(
+        run("x = array.new<int>()\narray.unshift(x, 9)\narray.get(x, 0)\n"),
+        Value::Int(9)
+    );
+    // successive unshifts preserve reverse insertion order
+    assert_eq!(
+        run("x = array.from(3)\narray.unshift(x, 2)\narray.unshift(x, 1)\nstr.tostring(x)\n"),
+        Value::Str("[1, 2, 3]".into())
+    );
+    // na element can be prepended and reads back as na
+    assert_na(run(
+        "x = array.from(1)\narray.unshift(x, na)\narray.get(x, 0)\n",
+    ));
+}
+
+#[test]
+fn unshift_arity_and_type_errors() {
+    let err = run_err("array.unshift(array.from(1))\n");
+    assert!(err.message.contains("argument"), "{err}");
+    let err = run_err("array.unshift(array.from(1), 2, 3)\n");
+    assert!(err.message.contains("argument"), "{err}");
+    let err = run_err("array.unshift(5, 1)\n");
+    assert!(err.message.contains("expects an array"), "{err}");
+}
+
+#[test]
+fn shift_unshift_roundtrip_restores_order() {
+    assert_eq!(
+        run("x = array.from(1, 2, 3)\narray.unshift(x, array.shift(x))\nstr.tostring(x)\n"),
+        Value::Str("[1, 2, 3]".into())
+    );
+}
+
+#[test]
+fn join_defaults_to_empty_separator() {
+    assert_eq!(
+        run("array.join(array.from(1, 2, 3))\n"),
+        Value::Str("123".into())
+    );
+    assert_eq!(
+        run("array.join(array.from(\"a\", \"b\"))\n"),
+        Value::Str("ab".into())
+    );
+}
+
+#[test]
+fn join_with_separator() {
+    assert_eq!(
+        run("array.join(array.from(\"a\", \"b\", \"c\"), \", \")\n"),
+        Value::Str("a, b, c".into())
+    );
+    assert_eq!(
+        run("array.join(array.from(1, 2, 3), \"-\")\n"),
+        Value::Str("1-2-3".into())
+    );
+    // newline separator, as in the DebugConsole library (013)
+    assert_eq!(
+        run("array.join(array.from(\"a\", \"b\"), \"\\n\")\n"),
+        Value::Str("a\nb".into())
+    );
+}
+
+#[test]
+fn join_empty_array_is_empty_string() {
+    assert_eq!(
+        run("array.join(array.new<int>(), \",\")\n"),
+        Value::Str(String::new())
+    );
+    assert_eq!(run("array.join(array.from())\n"), Value::Str(String::new()));
+}
+
+#[test]
+fn join_na_elements_become_empty() {
+    assert_eq!(
+        run("x = array.new<int>(2)\narray.join(x, \",\")\n"),
+        Value::Str(",".into())
+    );
+    assert_eq!(
+        run("array.join(array.from(\"a\", na, \"b\"), \"-\")\n"),
+        Value::Str("a--b".into())
+    );
+}
+
+#[test]
+fn join_na_separator_defaults_to_empty() {
+    assert_eq!(
+        run("array.join(array.from(1, 2), na)\n"),
+        Value::Str("12".into())
+    );
+}
+
+#[test]
+fn join_non_string_separator_is_stringified() {
+    assert_eq!(
+        run("array.join(array.from(1, 2), 5)\n"),
+        Value::Str("152".into())
+    );
+    assert_eq!(
+        run("array.join(array.from(1, 2), true)\n"),
+        Value::Str("1True2".into())
+    );
+}
+
+#[test]
+fn join_mixed_element_types() {
+    assert_eq!(
+        run("array.join(array.from(1, \"a\", true), \"|\")\n"),
+        Value::Str("1|a|True".into())
+    );
+    assert_eq!(
+        run("array.join(array.from(1.5, 2.0), \"|\")\n"),
+        Value::Str("1.5|2.0".into())
+    );
+}
+
+#[test]
+fn join_arity_and_type_errors() {
+    let err = run_err("array.join()\n");
+    assert!(err.message.contains("argument"), "{err}");
+    let err = run_err("array.join(array.from(1), \",\", \"extra\")\n");
+    assert!(err.message.contains("argument"), "{err}");
+    let err = run_err("array.join(5)\n");
+    assert!(err.message.contains("expects an array"), "{err}");
+}
+
+#[test]
+fn join_method_call_still_unknown() {
+    // arrays only expose `.copy()` as a method; everything else is a namespaced call
+    let err = run_err("x = array.from(1)\nx.join(\",\")\n");
+    assert!(
+        err.message
+            .contains("no method or property `join` on array"),
+        "{err}"
+    );
+}
+
+// 013-style `queue_one` from DebugConsole: shift+push ring buffer, drained via join
+#[test]
+fn queue_013_shape() {
+    let src = "queue(console_id, new_line) =>\n    array.shift(console_id)\n    array.push(console_id, new_line)\nconsole = array.from(\"a\", \"b\", \"c\")\nqueue(console, \"d\")\narray.join(console, \",\")\n";
+    assert_eq!(run(src), Value::Str("b,c,d".into()));
+}
+
+#[test]
+fn queue_one_013_shape() {
+    // Mirrors DebugConsole's `queue_one`: a `var bool` one-shot guard per
+    // call site (slice 13a per-call-site var state).
+    let src = "queue_one(console_id, new_line) =>\n    var bool _repeat = true\n    if _repeat\n        array.shift(console_id)\n        array.push(console_id, new_line)\n        _repeat := false\nconsole = array.from(\"a\", \"b\", \"c\")\nqueue_one(console, \"x\")\nqueue_one(console, \"y\")\narray.join(console, \"|\")\n";
+    assert_eq!(run(src), Value::Str("c|x|y".into()));
+}
+
 #[test]
 fn array_get_set_builtins() {
     assert_eq!(
