@@ -305,3 +305,142 @@ fn debug_build_refuses_timing_without_allow_flag() {
         assert!(json.contains("\"timings_emitted\":true"));
     }
 }
+
+#[test]
+fn library_path_flag_resolves_imports_and_is_repeatable() {
+    let tmp = TempDir::new("library-path");
+    // Two roots providing the same `smoke/testlib/1` coordinate with different
+    // bodies, plus one empty root, to prove repeatability and first-match-wins.
+    for (root, value) in [("root-a", "111.0"), ("root-b", "222.0")] {
+        let lib_dir = tmp.0.join(root).join("smoke").join("testlib");
+        fs::create_dir_all(&lib_dir).expect("create library dir");
+        fs::write(
+            lib_dir.join("1.pine"),
+            format!("// SPDX-License-Identifier: MPL-2.0\nlibrary(title='TestLib')\nexport answer() => {value}\n"),
+        )
+        .expect("write library");
+    }
+    let empty = tmp.0.join("empty");
+    fs::create_dir_all(&empty).expect("create empty dir");
+
+    let corpus = write_corpus(
+        &tmp.0,
+        &[(
+            "uses_lib.pine",
+            "import smoke/testlib/1 as tl\ntl.answer()\n",
+        )],
+    );
+    let corpus_s = corpus.to_str().unwrap().to_string();
+    let script_s = corpus.join("uses_lib.pine").to_str().unwrap().to_string();
+    let empty_s = empty.to_str().unwrap().to_string();
+    let root_a = tmp.0.join("root-a").to_str().unwrap().to_string();
+    let root_b = tmp.0.join("root-b").to_str().unwrap().to_string();
+
+    // No --library-path: imports do not resolve; the script fails, exit 1.
+    let out = run(&[
+        "--corpus",
+        &corpus_s,
+        "--bars-synth",
+        "4",
+        "--repeat",
+        "1",
+        "--warmup",
+        "0",
+        "--allow-debug",
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "without --library-path the import must fail\nstdout: {}\nstderr: {}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let combined = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(
+        combined.contains("no library search paths configured"),
+        "expected the missing-search-path error:\n{combined}"
+    );
+
+    // Repeatable flag; an empty first root is skipped in favor of the second.
+    let report = tmp.0.join("report.json");
+    let report_s = report.to_str().unwrap().to_string();
+    let out = run(&[
+        "--corpus",
+        &corpus_s,
+        "--bars-synth",
+        "4",
+        "--repeat",
+        "1",
+        "--warmup",
+        "0",
+        "--allow-debug",
+        "--library-path",
+        &empty_s,
+        "--library-path",
+        &root_b,
+        "--json",
+        &report_s,
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "repeated --library-path must resolve the import\nstdout: {}\nstderr: {}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let json = fs::read_to_string(&report).expect("read report.json");
+    assert!(
+        json.contains("\"status\":\"ok\""),
+        "expected the importing script to be ok:\n{json}"
+    );
+
+    // First match wins, and both engines honor the flag (checked via `emit`).
+    for backend in ["interpreter", "ir"] {
+        let out = run(&[
+            "emit",
+            "--script",
+            &script_s,
+            "--bars-synth",
+            "2",
+            "--backend",
+            backend,
+            "--library-path",
+            &root_a,
+            "--library-path",
+            &root_b,
+        ]);
+        assert!(
+            out.status.success(),
+            "emit ({backend}) failed\nstdout: {}\nstderr: {}",
+            stdout(&out),
+            stderr(&out)
+        );
+        assert!(
+            stdout(&out).contains("111,111"),
+            "first --library-path must win for {backend}: {}",
+            stdout(&out)
+        );
+        let out = run(&[
+            "emit",
+            "--script",
+            &script_s,
+            "--bars-synth",
+            "2",
+            "--backend",
+            backend,
+            "--library-path",
+            &root_b,
+        ]);
+        assert!(
+            out.status.success(),
+            "emit ({backend}) failed\nstdout: {}\nstderr: {}",
+            stdout(&out),
+            stderr(&out)
+        );
+        assert!(
+            stdout(&out).contains("222,222"),
+            "second root must serve the import for {backend}: {}",
+            stdout(&out)
+        );
+    }
+}

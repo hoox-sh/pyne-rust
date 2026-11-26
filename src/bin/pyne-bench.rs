@@ -39,6 +39,10 @@
 //!                            JSON counts as a baseline error and also gates
 //!                            timing off.
 //!   --baseline-timeout <s>   Seconds before the baseline is killed (default 60).
+//!   --library-path <dir>     Add a search path for imported libraries
+//!                            (repeatable). `import ns/name/version` resolves
+//!                            `<dir>/ns/name/<version>.pine`; first match wins.
+//!                            No network, no registry.
 //!   --json <path|->          Also write the machine-readable report to <path>;
 //!                            `-` writes it to stdout (human table goes to stderr).
 //!   --allow-debug            Allow timing in a debug build. Without it, debug
@@ -92,7 +96,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use pyne::eval::{eval_bars_full, Bar, Value};
+use pyne::eval::{eval_bars_full_with_options, Bar, EvalOptions, Value};
 use pyne::parser::parse;
 
 // ============================================================ tiny JSON
@@ -699,7 +703,12 @@ enum EngineError {
 
 /// One full end-to-end pass: parse, then run the bar loop. Any panic is
 /// caught and reported as an error so one bad script cannot abort the run.
-fn run_once(backend: Backend, src: &str, bars: &[Bar]) -> Result<Vec<Value>, EngineError> {
+fn run_once(
+    backend: Backend,
+    src: &str,
+    bars: &[Bar],
+    options: &EvalOptions,
+) -> Result<Vec<Value>, EngineError> {
     let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse(src)));
     let script = match parsed {
         Ok(Ok(script)) => script,
@@ -707,10 +716,10 @@ fn run_once(backend: Backend, src: &str, bars: &[Bar]) -> Result<Vec<Value>, Eng
         Err(_) => return Err(EngineError::Parse("panic in parser".to_string())),
     };
     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match backend {
-        Backend::Interpreter => eval_bars_full(&script, bars)
+        Backend::Interpreter => eval_bars_full_with_options(&script, bars, options)
             .map(|o| o.values)
             .map_err(|e| e.to_string()),
-        Backend::Ir => pyne::ir::eval_bars_ir(&script, bars)
+        Backend::Ir => pyne::ir::eval_bars_ir_with_options(&script, bars, options)
             .map(|o| o.values)
             .map_err(|e| e.to_string()),
     }));
@@ -1043,6 +1052,9 @@ OPTIONS:
                              Must print {\"values\":[...]} (one JSON value per bar, null = na).
                              A non-zero exit, timeout, or invalid JSON fails parity.
     --baseline-timeout <s>   Baseline timeout in seconds (default 60)
+    --library-path <dir>     Add a library search path (repeatable). Imports resolve as
+                             <dir>/<namespace>/<name>/<version>.pine; first match wins.
+                             No network, no registry.
     --json <path|->          Write the JSON report to <path> ('-' = stdout; table moves to stderr)
     --allow-debug            Permit timing in a debug build (otherwise exit 2 without timings)
     -h, --help               Show this help
@@ -1075,6 +1087,7 @@ struct Config {
     tol: f64,
     baseline_cmd: Option<String>,
     baseline_timeout: Duration,
+    library_paths: Vec<PathBuf>,
     json_out: Option<String>,
     allow_debug: bool,
 }
@@ -1093,6 +1106,7 @@ impl Default for Config {
             tol: 0.0,
             baseline_cmd: None,
             baseline_timeout: Duration::from_secs(60),
+            library_paths: Vec::new(),
             json_out: None,
             allow_debug: false,
         }
@@ -1193,6 +1207,9 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 }
                 cfg.baseline_timeout = Duration::from_secs(secs);
             }
+            "--library-path" => cfg
+                .library_paths
+                .push(PathBuf::from(take("--library-path")?)),
             "--json" => cfg.json_out = Some(take("--json")?),
             "--allow-debug" => cfg.allow_debug = true,
             other => return Err(format!("unknown option `{other}`")),
@@ -1251,7 +1268,8 @@ fn run_emit(cfg: &Config) -> i32 {
             return 2;
         }
     };
-    match run_once(cfg.backend, &src, &bars) {
+    let options = EvalOptions::with_library_paths(cfg.library_paths.clone());
+    match run_once(cfg.backend, &src, &bars, &options) {
         Ok(values) => {
             let arr = Json::Array(values.iter().map(value_to_json).collect());
             println!("{}", obj(vec![("values", arr)]).to_compact());
@@ -1303,6 +1321,7 @@ fn run_bench(cfg: &Config) -> i32 {
         }
     };
     let bars = &bars_src.bars;
+    let eval_options = EvalOptions::with_library_paths(cfg.library_paths.clone());
     let bars_desc = match bars_src.source {
         "synthetic" => format!("synthetic({})", bars.len()),
         _ => format!(
@@ -1355,7 +1374,7 @@ fn run_bench(cfg: &Config) -> i32 {
             }
         };
         let t0 = Instant::now();
-        let outcome = run_once(cfg.backend, &src, bars);
+        let outcome = run_once(cfg.backend, &src, bars, &eval_options);
         let cold_ms = t0.elapsed().as_secs_f64() * 1e3;
         match outcome {
             Err(EngineError::Parse(e)) => reports.push(ScriptReport {
@@ -1435,12 +1454,12 @@ fn run_bench(cfg: &Config) -> i32 {
                 Err(_) => continue,
             };
             for _ in 0..cfg.warmup {
-                let _ = run_once(cfg.backend, &src, bars);
+                let _ = run_once(cfg.backend, &src, bars, &eval_options);
             }
             let mut samples = Vec::with_capacity(cfg.repeat);
             for _ in 0..cfg.repeat {
                 let t = Instant::now();
-                let _ = run_once(cfg.backend, &src, bars);
+                let _ = run_once(cfg.backend, &src, bars, &eval_options);
                 samples.push(t.elapsed().as_secs_f64() * 1e3);
             }
             let med = median(samples);

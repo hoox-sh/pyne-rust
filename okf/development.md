@@ -25,6 +25,10 @@ output `{"values":[...]}`), and only then reports timings (warmup + median of
 `--repeat`; `µs/bar`, total ms, cold start, peak RSS from `/proc/self/status`).
 Parity runs before timing: any mismatch prints the first divergent bar and
 withholds all timing output. Timing refuses debug builds unless `--allow-debug`.
+Scripts that `import` local libraries resolve them with the repeatable
+`--library-path <dir>` (searched in order, `<dir>/<namespace>/<name>/<version>.pine`,
+first match wins; no network, no registry). Empty by default, so imports error
+with "no library search paths configured" unless the flag is given.
 
 ```sh
 cargo run --release --bin pyne-bench -- \
