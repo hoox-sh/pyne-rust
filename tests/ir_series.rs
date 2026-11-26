@@ -442,7 +442,7 @@ fn errors_match() {
     );
     assert_err("nope_undefined\n", &t, "bar 0:");
     assert_err("if bar_index == 2\n    unknown_call()\n", &t, "bar 2:");
-    assert_err("x = 5\nx[1]\n", &t, "subscripting int");
+    assert_err("var x = 5\nx[1]\n", &t, "subscripting int");
 }
 
 // ──────────────────────────── loose ends from review

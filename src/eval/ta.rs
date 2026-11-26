@@ -1684,10 +1684,12 @@ fn sar_args(args: &[Value], env: &Env, span: Span) -> Result<(f64, f64, f64, f64
 
 /// `ta.pivotlow` / `ta.pivothigh` arguments.
 ///
-/// 2-arg: both operands integral (bool excluded, like PYNE `_is_period_like`)
-/// → source is the context `low`/`high`. 3-arg: `(source, leftbars,
-/// rightbars)`; the bars must be integral (bool rejected); na → error,
-/// mirroring PYNE `pine_expect_int`. Negative bars are accepted here and
+/// 2-arg: both operands integral → source is the context `low`/`high`.
+/// 3-arg: `(source, leftbars, rightbars)`; the bars must be integral;
+/// na → error, mirroring PYNE `pine_expect_int`. Integral *series* (a
+/// tracked int scalar such as `lbL = input.int(2)`) are accepted and read
+/// at the current bar, mirroring PYNE's last-sample rule; scalar bools and
+/// non-integral values stay rejected. Negative bars are accepted here and
 /// mapped to na by the caller (PYNE returns na, not an error).
 fn pivot_args(
     args: &[Value],
@@ -1706,7 +1708,7 @@ fn pivot_args(
         )
     };
     match args.len() {
-        2 => match (integral_arg(&args[0]), integral_arg(&args[1])) {
+        2 => match (period_value(&args[0]), period_value(&args[1])) {
             (Some(l), Some(r)) => {
                 let ctx = if is_high { "high" } else { "low" };
                 let src = context_series_value(env, ctx, name, span)?;
@@ -1726,7 +1728,9 @@ fn pivot_args(
 }
 
 fn pivot_bars_arg(v: &Value, name: &str, span: Span, which: &str) -> Result<i64, EvalError> {
-    match integral_arg(v) {
+    // Length gates accept an integral series (tracked int scalars), reading
+    // the current bar's value — PYNE reads the last sample of a series.
+    match period_value(v) {
         Some(i) => Ok(i),
         None => Err(EvalError::at(
             span,
@@ -1897,7 +1901,7 @@ fn integral_arg(v: &Value) -> Option<i64> {
 }
 
 /// Integer value of a period/length argument: integral ints/floats, or a
-/// series whose *current* value is integral (tracked float bindings such as
+/// series whose *current* value is integral (tracked scalar bindings such as
 /// `len = input.float(14.0)`). Scalar slots read the current bar; form
 /// selection keeps using [`integral_arg`] so a series never picks a
 /// length-flavored overload.

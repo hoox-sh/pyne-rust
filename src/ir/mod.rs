@@ -139,15 +139,15 @@ pub enum Op {
     /// series, wrap it in a fresh series at this site (Pine: a conditional
     /// with a series test is a series). Pushes the (possibly wrapped) value.
     SeriesWrap,
-    /// Track a simple-name binding as a float-scalar series with bar history
-    /// (Pine: all values are series). `a` indexes the span of the binding
-    /// statement (span start keys the per-variable history buffer); `b` encodes
-    /// the target slot like `PersistDefine` (bit31 = frame-local, else global
-    /// slot index). Pops the value; pushes the value bound onward: a series
-    /// view over the variable's history buffer when the value is
+    /// Track a simple-name binding as an int/float/bool scalar series with
+    /// bar history (Pine: all values are series). `a` indexes the span of the
+    /// binding statement (span start keys the per-variable history buffer);
+    /// `b` encodes the target slot like `PersistDefine` (bit31 = frame-local,
+    /// else global slot index). Pops the value; pushes the value bound onward:
+    /// a series view over the variable's history buffer when the value is
     /// scalar-storable or the variable is already tracked, else the value
-    /// unchanged. A binding becomes tracked when a `Float`/`na` is stored;
-    /// tracked variables write through on every store.
+    /// unchanged. A binding becomes tracked when an `Int`/`Float`/`Bool` is
+    /// stored; tracked variables write through on every store.
     TrackBind,
     /// Record an `export` declaration (`a` = kind: 0=function, 1=type, 2=variable;
     /// `b` indexes the name in strings). De-duplicates like the interpreter.

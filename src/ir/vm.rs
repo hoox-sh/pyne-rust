@@ -41,7 +41,9 @@ pub(crate) fn run_with_options(
         bar_index: 0,
         bar_total: 0,
     };
-    run_impl(module, None, &mut cx)
+    // Mirror the bar-loop boundary: script consumers see scalars, not the
+    // detached series view of a tracked scalar binding.
+    Ok(crate::eval::unbox_series(run_impl(module, None, &mut cx)?))
 }
 
 /// One bar of a bar loop. `seeds` overwrites absolute global slots (OHLCV
@@ -75,7 +77,7 @@ struct Frame {
     bound: u64,
     /// var/varip bindings in this frame: slot → persist key (span start).
     persist: std::collections::HashMap<u16, usize>,
-    /// Tracked float-binding history: slot → history-buffer key (span start).
+    /// Tracked scalar-binding history: slot → history-buffer key (span start).
     /// Locals: keyed by this frame's slot; globals: frames[0]'s map, keyed by
     /// the global slot. See `Op::TrackBind`.
     tracked: std::collections::HashMap<u16, u64>,
@@ -690,11 +692,20 @@ fn run_impl(
                 let frame_idx = if local { cur } else { 0 };
                 let key = module.spans[ins.a as usize].start as u64;
                 let no_start = ins.c & 1 == 1;
-                let existing = frames[frame_idx].tracked.get(&idx).copied();
+                // `var`/`varip` bindings are scalar snapshots: never track
+                // them, even on a later `:=` (which passes no_start=false).
+                let persisted = frames[frame_idx].persist.contains_key(&idx);
+                let existing = if persisted {
+                    None
+                } else {
+                    frames[frame_idx].tracked.get(&idx).copied()
+                };
                 let out = match existing {
                     Some(k) => crate::eval::tracked_bind(cx.env, k, v),
-                    None if !no_start => match &v {
-                        crate::eval::Value::Float(_) => {
+                    None if !no_start && !persisted => match &v {
+                        crate::eval::Value::Int(_)
+                        | crate::eval::Value::Float(_)
+                        | crate::eval::Value::Bool(_) => {
                             frames[frame_idx].tracked.insert(idx, key);
                             crate::eval::tracked_bind(cx.env, key, v)
                         }

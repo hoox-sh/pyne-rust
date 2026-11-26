@@ -17,10 +17,11 @@
 //!   (the `upward := ... upward[1] ...` shape from 200_ind_range_filter);
 //! - arithmetic (`x + x[1]`) and conditions (`if x[1] > …`) read tracked history;
 //! - augmented assignment writes through an already-tracked binding;
-//! - scope lines: int/bool/string scalars stay scalar (`x = 1 + 2` is not a
-//!   series; `x[1]` errors `subscripting int`); `var`/`varip` float bindings
-//!   stay scalar snapshots (Pine var semantics); `na` alone does not start
-//!   tracking (`m = na` unboxes to plain `na`);
+//! - scope lines: int/bool scalars ARE tracked since 7j-d (type-preserved
+//!   history; see tests/eval_int_bool_scalar_series.rs); strings stay
+//!   scalar (`x = "s"`, `x[1]` errors `subscripting string`); `var`/`varip`
+//!   float bindings stay scalar snapshots (Pine var semantics); `na` alone
+//!   does not start tracking (`m = na` unboxes to plain `na`);
 //! - unboxed output values are unchanged (series unbox to their current value);
 //! - interpreter and IR agree (parity over both backends).
 //!
@@ -254,8 +255,9 @@ fn grid_bot_line_value_used_in_comparison() {
 // ──────────────────────── scope lines (must stay as-is)
 
 #[test]
-fn int_decl_stays_unsubscripted() {
-    let err = run_err("x = 1 + 2\nx[1]\n");
+fn var_int_decl_stays_unsubscripted() {
+    // 7j-d tracks simple-name int bindings; `var` stays a scalar snapshot.
+    let err = run_err("var x = 1 + 2\nx[1]\n");
     assert!(err.message.contains("subscripting int"), "{err}");
     assert!(err.span.is_some());
 }
@@ -267,8 +269,9 @@ fn string_decl_stays_unsubscripted() {
 }
 
 #[test]
-fn bool_decl_stays_unsubscripted() {
-    let err = run_err("b = false\nb[1]\n");
+fn var_bool_decl_stays_unsubscripted() {
+    // 7j-d tracks simple-name bool bindings; `var` stays a scalar snapshot.
+    let err = run_err("var b = false\nb[1]\n");
     assert!(err.message.contains("subscripting bool"), "{err}");
 }
 

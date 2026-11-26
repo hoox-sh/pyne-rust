@@ -395,7 +395,7 @@ fn empty_bar_list_returns_no_values() {
 #[test]
 fn scalar_subscript_errors() {
     // plain scalars (not series, not arrays) do not support subscripts
-    let err = run_err("x = 5\nx[1]\n");
+    let err = run_err("var x = 5\nx[1]\n");
     assert!(err.message.contains("subscripting int"), "{err}");
     let err = run_err("x = 'str'\nx[0]\n");
     assert!(err.message.contains("subscripting string"), "{err}");

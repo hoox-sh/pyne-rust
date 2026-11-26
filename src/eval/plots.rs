@@ -298,6 +298,21 @@ fn ensure_session(env: &mut Env) -> std::rc::Rc<std::cell::RefCell<BarSession>> 
     std::rc::Rc::clone(rc)
 }
 
+/// A plot/hline handle passed via a tracked int scalar binding
+/// (`p = plot(close)`) reads as a series whose current slot is the handle.
+/// Only an Int slot qualifies; float/na/bool series are rejected like any
+/// other non-int value.
+fn handle_int(v: &Value) -> Option<i64> {
+    match v {
+        Value::Int(h) => Some(*h),
+        Value::Series(sr) => match sr.current_slot() {
+            crate::eval::Slot::Int(h) => Some(h),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn type_name_of(v: &Value) -> &'static str {
     match v {
         Value::Int(_) => "int",
@@ -326,15 +341,38 @@ enum OptKind {
     SeriesNum,
 }
 
+/// A tracked int/bool scalar binding is a series whose current slot carries
+/// the scalar (`p = input.int(2)`); integral int (or fract-0 float) slots
+/// satisfy the `Int`/`IntOrStr` gates, a bool slot satisfies `Bool` — the
+/// current-value rule PYNE applies to int-typed arguments. Na slots do not
+/// pass (matching how Na scalars fail these gates).
+fn series_slot_integral(v: &Value) -> bool {
+    match v {
+        Value::Series(s) => match s.current_slot() {
+            crate::eval::Slot::Int(_) => true,
+            crate::eval::Slot::Float(f) => f.fract() == 0.0 && f.is_finite(),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn series_slot_bool(v: &Value) -> bool {
+    matches!(v, Value::Series(s) if matches!(s.current_slot(), crate::eval::Slot::Bool(_)))
+}
+
 fn opt_matches(kind: OptKind, v: &Value) -> bool {
     match (kind, v) {
         (OptKind::Any, _) => true,
         (OptKind::Str, Value::Str(_)) => true,
         (OptKind::Int, Value::Int(_)) => true,
         (OptKind::Int, Value::Float(f)) => f.fract() == 0.0,
+        (OptKind::Int, _) => series_slot_integral(v),
         (OptKind::IntOrStr, Value::Int(_)) | (OptKind::IntOrStr, Value::Str(_)) => true,
         (OptKind::IntOrStr, Value::Float(f)) => f.fract() == 0.0,
+        (OptKind::IntOrStr, _) => series_slot_integral(v),
         (OptKind::Bool, Value::Bool(_)) => true,
+        (OptKind::Bool, _) => series_slot_bool(v),
         (OptKind::SeriesNum, Value::Int(_) | Value::Float(_) | Value::Series(_)) => true,
         (OptKind::SeriesNum, Value::Na) => true,
         _ => false,
@@ -692,21 +730,23 @@ pub fn call(
             Ok(push_record(env, kind, span, Some(1), args, options))
         }
         PlotKind::Fill => {
-            let (args, options) = parse_args("fill", FILL, args, named, span)?;
+            let (mut args, options) = parse_args("fill", FILL, args, named, span)?;
             {
                 let sess = ensure_session(env);
                 let s = sess.borrow();
-                for (i, a) in args.iter().take(2).enumerate() {
+                for i in 0..args.len().min(2) {
                     let arg_name = ["hline1", "hline2"][i];
-                    let h = match a {
-                        Value::Int(h) => *h,
-                        other => {
+                    let h = match handle_int(&args[i]) {
+                        Some(h) => h,
+                        None => {
                             return Err(EvalError::at(
                                 span,
-                                format!("`fill` argument `{arg_name}` must be a plot/hline handle (int), got {}", type_name_of(other)),
+                                format!("`fill` argument `{arg_name}` must be a plot/hline handle (int), got {}", type_name_of(&args[i])),
                             ))
                         }
                     };
+                    // Record the unboxed handle, not the tracked-binding view.
+                    args[i] = Value::Int(h);
                     if h < 0 || h as usize >= s.plots.len() {
                         return Err(EvalError::at(
                             span,

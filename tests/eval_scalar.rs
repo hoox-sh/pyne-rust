@@ -488,8 +488,8 @@ fn undefined_name_errors_with_span() {
 fn out_of_scope_constructs_error_with_span() {
     for (src, needle) in [
         ("f(1)\n", "unknown function"),
-        ("x = 1\nx.y\n", "member access on int"),
-        ("x = 5\nx[0]\n", "subscripting int"),
+        ("var x = 1\nx.y\n", "member access on int"),
+        ("var x = 5\nx[0]\n", "subscripting int"),
         ("break\n", "break outside of a loop"),
         ("continue\n", "continue outside of a loop"),
         ("import a/b/1\n", "no library search paths configured"),
@@ -507,7 +507,7 @@ fn tuple_target_and_attribute_target_error() {
     let script = parse("obj.x = 1\n").unwrap();
     let err = eval_stmt(&script.body[0], &mut env).unwrap_err();
     assert!(err.message.contains("undefined name"), "{err}");
-    let script = parse("arr = 5\narr[0] = 1\n").unwrap();
+    let script = parse("var arr = 5\narr[0] = 1\n").unwrap();
     let _ = eval_stmt(&script.body[0], &mut env).unwrap();
     let err = eval_stmt(&script.body[1], &mut env).unwrap_err();
     assert!(err.message.contains("subscript assignment on int"), "{err}");

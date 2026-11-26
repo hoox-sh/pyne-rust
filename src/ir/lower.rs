@@ -1647,12 +1647,13 @@ impl Lowerer {
     }
 
     /// Emit `Op::TrackBind` before a store to a simple name so the stored
-    /// float binding carries per-variable bar history. `span` keys the
+    /// scalar binding carries per-variable bar history. `span` keys the
     /// variable's history buffer (span start); same statement → same buffer
-    /// across bars. Tracking starts on the first float bound by this statement;
-    /// with `no_start` (augmented assignment) the op only writes through to an
-    /// already-tracked binding and leaves untracked names alone (mirrors the
-    /// interpreter: an int binding promoted by `/=` is not silently retyped).
+    /// across bars. Tracking starts on the first int/float/bool bound by this
+    /// statement; with `no_start` (augmented assignment) the op only writes
+    /// through to an already-tracked binding and leaves untracked names alone
+    /// (mirrors the interpreter: an int binding promoted by `/=` is not
+    /// silently retyped).
     fn emit_track(&mut self, r: NameRef, span: Span, no_start: bool) {
         let a = self.intern_span(span);
         self.code.push(Instr {

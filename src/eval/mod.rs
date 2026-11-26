@@ -487,7 +487,7 @@ pub(crate) struct BarSession {
     /// direct operand is a series). Buffers are absolute-bar-indexed and
     /// padded with NaN up to the current bar at every bar boundary.
     series_sites: std::collections::HashMap<(usize, usize), SeriesSite>,
-    /// Per-variable history buffers for tracked float bindings (`x = 0.0`),
+    /// Per-variable history buffers for tracked scalar bindings (`x = 0.0`, `n = 0`, `b = false`),
     /// keyed by the tracking statement's span start. Same padding rules and
     /// bar-absolute indexing as `series_sites`; see `tracked_bind`.
     tracked: std::collections::HashMap<u64, SeriesSite>,
@@ -550,8 +550,8 @@ struct Frame {
     /// so every later write can write through to the session.
     persist_keys: HashMap<String, usize>,
     /// name → tracked-buffer key (tracking statement's span start) for
-    /// float-scalar bindings that carry bar history. Frame-local; rebuilt
-    /// when the assignment re-executes on a later bar.
+    /// int/float/bool-scalar bindings that carry bar history. Frame-local;
+    /// rebuilt when the assignment re-executes on a later bar.
     tracked: HashMap<String, u64>,
     parent: Option<usize>,
     kind: FrameKind,
@@ -877,6 +877,19 @@ impl Env {
             message: format!("cannot assign to `{name}`: not defined"),
             span: None,
         })
+    }
+
+    /// True when `name` is persist-registered (`var`/`varip`) in any visible
+    /// frame. Persisted bindings are scalar snapshots and must never take the
+    /// tracked path — tracking would hand callers a live series view of the
+    /// binding's shared buffer.
+    pub(crate) fn is_persisted(&self, name: &str) -> bool {
+        for i in (0..=self.current).rev() {
+            if self.frames[i].persist_keys.contains_key(name) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Nearest tracked-buffer key for `name` (innermost frame wins).
@@ -2361,6 +2374,25 @@ pub(crate) fn index_value(v: &Value, what: &str, span: Span) -> Result<Option<i6
                 format!("{what}: index must be a number, got string {s:?}"),
             )),
         },
+        // A series offset reads at the current bar (Pine: `x[i]` uses the
+        // current value of `i`). A tracked scalar int binding is a series by
+        // construction, so this is what keeps `osc[lbR]` with `lbR =
+        // input.int(5)` legal. na slot → na; mirrors the scalar rules above.
+        Value::Series(s) => match s.current_slot() {
+            Slot::Na => Ok(None),
+            Slot::Int(i) => Ok(Some(i)),
+            Slot::Bool(b) => Ok(Some(b as i64)),
+            Slot::Float(f) => {
+                if f.is_finite() {
+                    Ok(Some(f.trunc() as i64))
+                } else {
+                    Err(EvalError::at(
+                        span,
+                        format!("{what}: index must be a number, got na"),
+                    ))
+                }
+            }
+        },
         other => Err(EvalError::at(
             span,
             format!("{what}: index must be a number, got {}", type_name(other)),
@@ -2643,13 +2675,13 @@ pub(crate) fn tracked_bind(env: &mut Env, key: u64, value: Value) -> Value {
     }
 }
 
-/// Pine's "all values are series", scoped to simple-name float bindings: a
-/// `Float` bound by `=`/`:=` is tracked — every later binding of
+/// Pine's "all values are series", scoped to simple-name int/float/bool
+/// bindings: a scalar bound by `=`/`:=` is tracked — every later binding of
 /// the name writes through to the same per-variable buffer, keyed by the
 /// first tracking statement's span. The name then carries bar history
-/// (`x[1]`) no matter which assignment wrote the slot last. Non-float
-/// scalars (int/bool/string) are not tracked (they keep today's behavior);
-/// `var`/`varip` bindings are never tracked (Pine var is a scalar snapshot).
+/// (`x[1]`) no matter which assignment wrote the slot last. Strings are not
+/// tracked (they keep today's behavior, even unsubscriptable); `var`/`varip`
+/// bindings are never tracked (Pine var is a scalar snapshot).
 fn track_scalar_binding(
     env: &mut Env,
     name: &str,
@@ -2657,11 +2689,16 @@ fn track_scalar_binding(
     site: u64,
     allow_start: bool,
 ) -> Value {
+    // `var`/`varip` bindings are scalar snapshots: never track them, even on
+    // a later `:=` (the `:=` path passes allow_start=true).
+    if env.is_persisted(name) {
+        return value;
+    }
     if let Some(key) = env.tracked_lookup(name) {
         return tracked_bind(env, key, value);
     }
     match &value {
-        Value::Float(_) if allow_start => {
+        Value::Int(_) | Value::Float(_) | Value::Bool(_) if allow_start => {
             env.tracked_register(name, site);
             tracked_bind(env, site, value)
         }
@@ -2737,8 +2774,8 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
                 Some(v) => ev!(env, v),
                 None => Value::Na, // bare declaration, e.g. `int x`
             };
-            // Track simple-name float bindings so the name carries bar
-            // history (`x = 0.0` then `x[1]`); scalars keep today's behavior.
+            // Track simple-name int/float/bool bindings so the name carries
+            // bar history (`x = 0.0`, `n = 0`, `b = false`, then `x[1]`).
             let value = if is_persistent {
                 value
             } else {
@@ -2940,7 +2977,9 @@ pub fn eval_script_with_options(
             Flow::Continue => return Err(EvalError::at(stmt.span(), "continue outside of a loop")),
         }
     }
-    Ok(last.unwrap_or(Value::Na))
+    // Mirror the bar-loop boundary: script consumers see scalars, not the
+    // detached series view of a tracked scalar binding.
+    Ok(unbox_series(last.unwrap_or(Value::Na)))
 }
 
 // ------------------------------------------------------------------ bars

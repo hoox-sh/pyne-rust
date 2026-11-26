@@ -312,7 +312,7 @@ fn scalar_arithmetic_is_not_series() {
 
 #[test]
 fn scalar_subscript_errors_with_span() {
-    let err = run_err("x = 1 + 2\nx[1]\n");
+    let err = run_err("var x = 1 + 2\nx[1]\n");
     assert!(err.message.contains("subscripting int"), "{err}");
     assert!(err.span.is_some());
 
