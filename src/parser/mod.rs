@@ -818,12 +818,7 @@ fn parse_statement(c: &mut Cursor) -> Result<Vec<Stmt>, ParseError> {
         TokenKind::EXPORT => Ok(vec![parse_export_statement(c)?]),
         TokenKind::IMPORT => Ok(vec![parse_import_statement(c)?]),
         _ if looks_like_function_decl(c) => Ok(vec![Stmt::FunctionDef(parse_function_def(c)?)]),
-        _ => {
-            if let Some(res) = try_declaration(c) {
-                return res.map(|s| vec![s]);
-            }
-            parse_simple_statements(c)
-        }
+        _ => parse_simple_statements(c),
     }
 }
 
@@ -950,11 +945,41 @@ fn typed_decl_tail(
     })))
 }
 
+/// True when `e` is a structure-valued expression (`if`/`for`/`while`/
+/// `switch`). Such a statement consumes its own terminating newline, so a
+/// comma after one is an error and no NEWLINE is required after it.
+fn is_structure_expr(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::If(_) | Expr::ForTo(_) | Expr::ForIn(_) | Expr::While(_) | Expr::Switch(_)
+    )
+}
+
+/// One element of a comma-separated simple-statement line.
+///
+/// PYNE's `simple_statement` covers both (typed) declarations and plain
+/// (re)assignments/expressions, and `simple_statements` is
+/// `simple_statement (COMMA simple_statement)* COMMA? NEWLINE` — so
+/// `int[] a = na, float[] b = na` is two declarations on one line.
+/// Declarations are tried first; anything that is not a declaration falls
+/// back to [`parse_simple_statement`].
+fn parse_simple_statement_any(c: &mut Cursor) -> Result<(Stmt, bool), ParseError> {
+    if let Some(res) = try_declaration(c) {
+        let stmt = res?;
+        let structure_rhs = match &stmt {
+            Stmt::Assign(a) => a.value.as_ref().is_some_and(is_structure_expr),
+            _ => false,
+        };
+        return Ok((stmt, structure_rhs));
+    }
+    parse_simple_statement(c)
+}
+
 fn parse_simple_statements(c: &mut Cursor) -> Result<Vec<Stmt>, ParseError> {
     let mut stmts = Vec::new();
     let mut last_was_structure;
     loop {
-        let (stmt, structure_rhs) = parse_simple_statement(c)?;
+        let (stmt, structure_rhs) = parse_simple_statement_any(c)?;
         stmts.push(stmt);
         last_was_structure = structure_rhs;
         if c.eat(TokenKind::COMMA).is_some() {
@@ -982,17 +1007,10 @@ fn parse_simple_statements(c: &mut Cursor) -> Result<Vec<Stmt>, ParseError> {
 fn parse_simple_statement(c: &mut Cursor) -> Result<(Stmt, bool), ParseError> {
     let expr = expr::parse_expression(c)?;
     // assignment forms
-    fn is_structure(e: &Expr) -> bool {
-        matches!(
-            e,
-            Expr::If(_) | Expr::ForTo(_) | Expr::ForIn(_) | Expr::While(_) | Expr::Switch(_)
-        )
-    }
-
     if c.at(TokenKind::EQUAL) {
         c.bump();
         let value = parse_rhs(c)?;
-        let structure_rhs = is_structure(&value);
+        let structure_rhs = is_structure_expr(&value);
         // Attribute/subscript targets with `=` are ReAssign in PYNE;
         // plain names and (names-only) tuples are Assign.
         return match expr {
@@ -1035,7 +1053,7 @@ fn parse_simple_statement(c: &mut Cursor) -> Result<(Stmt, bool), ParseError> {
             });
         }
         let value = parse_rhs(c)?;
-        let structure_rhs = is_structure(&value);
+        let structure_rhs = is_structure_expr(&value);
         let target = as_store_target(expr, false, c)?;
         Ok((
             Stmt::ReAssign(ReAssign {
@@ -1055,7 +1073,7 @@ fn parse_simple_statement(c: &mut Cursor) -> Result<(Stmt, bool), ParseError> {
     } {
         c.bump();
         let value = parse_rhs(c)?;
-        let structure_rhs = is_structure(&value);
+        let structure_rhs = is_structure_expr(&value);
         let target = as_store_target(expr, false, c)?;
         Ok((
             Stmt::AugAssign(AugAssign {

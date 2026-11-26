@@ -24,6 +24,7 @@ Terms for the pyne-rust port. Use these exactly.
 - **Golden token dump** — the checked-in JSON array `tests/golden/lexer/<fixture>.json` holding PYNE's lexer output for a fixture (`type`, `text`, `line`, `column`, `channel`). Regenerated only via `scripts/lexer_golden.py --write`. _Avoid:_ snapshot, fixture tokens.
 - **Parity stream** — the full ordered token stream — all channels, hidden and comment included, EOF included — compared element-for-element between PYNE and the Rust lexer. _Avoid:_ token list, token dump.
 - **AST dump (golden)** — the single-line `pynescript.ast.helper.dump()` output for a fixture; the Rust parser must reproduce it byte-for-byte. Regenerated only via `scripts/ast_dump.py --write`. _Avoid:_ snapshot, tree print.
+- **Multi-declarator line** — one `simple_statements` source line carrying several declarations separated by commas (`int[] a = na, float[] b = na`); parses to one `Assign` per declarator, in source order, each with its own span. Never a single multi-target AST node. **Divergence (documented, slice 16a):** a leading `export` on a multi-declarator line is rejected by this port with `'export' applies to a single declaration`, whereas PYNE accepts it (its `EXPORT?` binds per `simple_name_initialization`) and attaches the export to the *first* declarator only. _Avoid:_ multi-assignment (that is `[a, b] = e` destructuring), comma declaration.
 
 ## Strategy vocabulary
 
