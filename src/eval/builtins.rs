@@ -23,6 +23,11 @@
 //!     Default `0`. `input.timeframe`: `str(defval)` (Python spelling), default `""`.
 //! - Constant namespaces (slice 7c): `format.*`, `currency.*`, `color.*` and
 //!   `strategy.*` (declaration kwargs / enum sentinels; no order API).
+//! - Slice 7g — plot-family constant namespaces: `plot.style_*` (value is the
+//!   `style_*` wire tag, e.g. `style_circles`), `hline.style_solid|dashed|dotted`
+//!   (PYNE has no `hline.style_line`/`style_stepline`), `shape.*` and
+//!   `location.*` (values are the member name). Unknown members error with the
+//!   supported list.
 //!   - `format` is a closed set: `mintick`, `price`, `volume`, `percent`,
 //!     `inherit`, each evaluating to its own name (PYNE `_MATH_CONSTANTS`;
 //!     `inherit` is a compiler-only fold in PYNE, kept for corpus parity).
@@ -642,6 +647,92 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                     ),
                 )),
             };
+        }
+        // PYNE `_plotting_builtin_map` (PlottingFunctionsMixin): the
+        // plot.style_* constants resolve to the `style_*` wire tags the
+        // compiler's `_coerce_folded_attr` keeps as-is on the wire.
+        "plot" => {
+            const PLOT_STYLE: &[&str] = &[
+                "style_line",
+                "style_linebr",
+                "style_stepline",
+                "style_steplinebr",
+                "style_stepline_diamond",
+                "style_histogram",
+                "style_columns",
+                "style_cross",
+                "style_area",
+                "style_areabr",
+                "style_circles",
+            ];
+            if PLOT_STYLE.contains(&member) {
+                return Ok(Value::Str(member.to_string()));
+            }
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `plot.{member}` (supported: {})",
+                    PLOT_STYLE.join(", ")
+                ),
+            ));
+        }
+        // PYNE `_MATH_CONSTANTS`: hline.style_* are the plain dash-style
+        // names (no prefix). PYNE defines no style_line/style_stepline here.
+        "hline" => {
+            const HLINE_STYLE: &[(&str, &str)] = &[
+                ("style_solid", "solid"),
+                ("style_dashed", "dashed"),
+                ("style_dotted", "dotted"),
+            ];
+            if let Some((_, v)) = HLINE_STYLE.iter().find(|(n, _)| *n == member) {
+                return Ok(Value::Str((*v).to_string()));
+            }
+            let supported = HLINE_STYLE.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ");
+            return Err(EvalError::at(
+                span,
+                format!("unknown member `hline.{member}` (supported: {supported})"),
+            ));
+        }
+        // PYNE `_MATH_CONSTANTS`: shape.* values are the member name.
+        "shape" => {
+            const SHAPES: &[&str] = &[
+                "arrowup",
+                "arrowdown",
+                "circle",
+                "cross",
+                "diamond",
+                "flag",
+                "labelup",
+                "labeldown",
+                "square",
+                "triangleup",
+                "triangledown",
+                "xcross",
+            ];
+            if SHAPES.contains(&member) {
+                return Ok(Value::Str(member.to_string()));
+            }
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `shape.{member}` (supported: {})",
+                    SHAPES.join(", ")
+                ),
+            ));
+        }
+        // PYNE `_MATH_CONSTANTS`: location.* values are the member name.
+        "location" => {
+            const LOCATIONS: &[&str] = &["abovebar", "belowbar", "top", "bottom", "absolute"];
+            if LOCATIONS.contains(&member) {
+                return Ok(Value::Str(member.to_string()));
+            }
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `location.{member}` (supported: {})",
+                    LOCATIONS.join(", ")
+                ),
+            ));
         }
         "ta" => {}
         "request" => {
