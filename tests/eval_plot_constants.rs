@@ -328,3 +328,117 @@ fn ir_parity_unknown_member_errors() {
     assert_bars_parity("plotshape(close > 12, style=shape.bogus)\n");
     assert_bars_parity("plotshape(close > 12, style=shape.circle, location=location.bogus)\n");
 }
+
+// ─────────────────────── size.* constants (slice 7h) ───────────────────
+//
+// PYNE `_MATH_CONSTANTS`: `size.auto` is the string "auto"; the rest are int
+// point sizes (v6). plotshape/plotchar record the resolved value; the IR
+// resolves these through the same `namespace_member` arm.
+
+fn size_constants() -> Vec<(&'static str, Value)> {
+    vec![
+        ("size.auto", Value::Str("auto".to_string())),
+        ("size.tiny", Value::Int(8)),
+        ("size.small", Value::Int(10)),
+        ("size.normal", Value::Int(12)),
+        ("size.large", Value::Int(16)),
+        ("size.huge", Value::Int(20)),
+    ]
+}
+
+#[test]
+fn size_namespace_is_namespace() {
+    assert_eq!(run("size\n"), Value::Namespace("size"));
+}
+
+#[test]
+fn size_constants_resolve() {
+    for (src, want) in size_constants() {
+        assert_eq!(run(&format!("{src}\n")), want, "{src}");
+    }
+}
+
+#[test]
+fn size_constants_resolve_in_ir() {
+    for (src, want) in size_constants() {
+        let script = parse(&format!("{src}\n")).unwrap();
+        let got =
+            eval_script_ir(&script).unwrap_or_else(|e| panic!("ir eval failed for {src:?}: {e}"));
+        assert_eq!(got, want, "{src}");
+    }
+}
+
+#[test]
+fn size_unknown_members_error_with_supported_list() {
+    for src in ["size.bogus", "size.MEDIUM", "size.style_small"] {
+        let err = run_err(&format!("{src}\n"));
+        assert!(
+            err.message.contains(&format!("unknown member `{src}`")),
+            "{src}: {err}"
+        );
+        assert!(err.message.contains("supported:"), "{src}: {err}");
+        for member in ["auto", "tiny", "small", "normal", "large", "huge"] {
+            assert!(
+                err.message.contains(member),
+                "{src}: missing {member} in {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn size_unknown_members_error_in_ir_too() {
+    for src in ["size.bogus", "size.MEDIUM"] {
+        let err = run_ir_err(&format!("{src}\n"));
+        assert!(
+            err.message.contains(&format!("unknown member `{src}`")),
+            "{src}: {err}"
+        );
+        assert!(err.message.contains("supported:"), "{src}: {err}");
+    }
+}
+
+#[test]
+fn plotshape_records_size_small() {
+    // PYNE `_MATH_CONSTANTS`: size.small is the int 10 (v6 point size).
+    let out = run_bars("plotshape(close > 12, size=size.small)\n");
+    assert_eq!(out.plots.len(), bars().len());
+    assert!(out
+        .plots
+        .iter()
+        .all(|r| r.kind == pyne::eval::PlotKind::PlotShape));
+    for rec in &out.plots {
+        assert_eq!(opt(rec, "size"), Some(&Value::Int(10)));
+    }
+}
+
+#[test]
+fn plotchar_records_size_auto() {
+    let out = run_bars("plotchar(close > 12, char=\"x\", size=size.auto)\n");
+    assert_eq!(out.plots.len(), bars().len());
+    assert!(out
+        .plots
+        .iter()
+        .all(|r| r.kind == pyne::eval::PlotKind::PlotChar));
+    for rec in &out.plots {
+        assert_eq!(opt(rec, "size"), Some(&Value::Str("auto".to_string())));
+    }
+}
+
+#[test]
+fn ir_parity_size_constants() {
+    for (src, _) in size_constants() {
+        assert_bars_parity(&format!("x = {src}\nplotshape(close > 12, size={src})\n"));
+    }
+    assert_bars_parity("plotshape(close > 12, size=size.small)\n");
+    assert_bars_parity("plotchar(close > 12, char=\"x\", size=size.huge)\n");
+    assert_bars_parity(
+        "plotshape(close > 12, style=shape.circle, location=location.abovebar, size=size.tiny)\n",
+    );
+}
+
+#[test]
+fn ir_parity_size_unknown_member_errors() {
+    assert_bars_parity("plotshape(close > 12, size=size.bogus)\n");
+    assert_bars_parity("plotchar(close > 12, char=\"x\", size=size.MEDIUM)\n");
+}

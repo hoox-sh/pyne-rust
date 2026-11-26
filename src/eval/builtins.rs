@@ -28,6 +28,10 @@
 //!   (PYNE has no `hline.style_line`/`style_stepline`), `shape.*` and
 //!   `location.*` (values are the member name). Unknown members error with the
 //!   supported list.
+//! - Slice 7h — `size.*` (v6 text/marker size): `size.auto` is the string
+//!   `"auto"`; `size.tiny`/`small`/`normal`/`large`/`huge` are the ints
+//!   8/10/12/16/20 (PYNE `_MATH_CONSTANTS`; v6 sizes are point sizes, `int`).
+//!   Unknown members error with the supported list.
 //!   - `format` is a closed set: `mintick`, `price`, `volume`, `percent`,
 //!     `inherit`, each evaluating to its own name (PYNE `_MATH_CONSTANTS`;
 //!     `inherit` is a compiler-only fold in PYNE, kept for corpus parity).
@@ -733,6 +737,23 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                     LOCATIONS.join(", ")
                 ),
             ));
+        }
+        // PYNE `_MATH_CONSTANTS`: v6 text sizes. `auto` is the string
+        // "auto"; the rest are int point sizes.
+        "size" => {
+            const SUPPORTED: &str = "auto, tiny, small, normal, large, huge";
+            return match member {
+                "auto" => Ok(Value::Str("auto".to_string())),
+                "tiny" => Ok(Value::Int(8)),
+                "small" => Ok(Value::Int(10)),
+                "normal" => Ok(Value::Int(12)),
+                "large" => Ok(Value::Int(16)),
+                "huge" => Ok(Value::Int(20)),
+                _ => Err(EvalError::at(
+                    span,
+                    format!("unknown member `size.{member}` (supported: {SUPPORTED})"),
+                )),
+            };
         }
         "ta" => {}
         "request" => {

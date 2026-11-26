@@ -471,6 +471,7 @@ impl Env {
         global.insert("hline".to_string(), Value::Namespace("hline"));
         global.insert("shape".to_string(), Value::Namespace("shape"));
         global.insert("location".to_string(), Value::Namespace("location"));
+        global.insert("size".to_string(), Value::Namespace("size"));
         global.insert("time".to_string(), Value::Int(0));
         global.insert("bar_index".to_string(), Value::Int(0));
         Env {
