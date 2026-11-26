@@ -4,6 +4,11 @@
 //! validated, recorded into the run's [`BarSession`], and return handles so a
 //! host can consume the records.
 //!
+//! Slice 7i: `plotshape`/`plotchar` accept the text/tooltip kwargs the corpus
+//! uses (`textcolor`, `textalign`, `tooltip`, plus `text_size` and
+//! `force_overlay`, both named in the PYNE spec/interpreter). They are recorded
+//! verbatim like any other option; no drawing semantics were added.
+//!
 //! Slice 7a: the script declaration builtins (`indicator`, `study` — the v4
 //! alias of `indicator`, `strategy`, `library`) live here too, ported from
 //! PYNE's `declarations.py`. They accept **any** kwargs (PYNE stores them
@@ -489,6 +494,12 @@ const PLOT: &[ParamSpec] = &[
     p("join", OptKind::Bool, false),
     p("step", OptKind::Int, false),
 ];
+// `text_size` is the canonical name for the size slot in PYNE's spec table
+// (`PLOT_PARAM_SPECS`, positional 7); `size` is the alias the PYNE
+// interpreter actually reads. Both are accepted. `textcolor` mirrors `color`
+// (any color value). `textalign` is a string (`text.align_*`). `tooltip` is a
+// string. `force_overlay` is read by the PYNE interpreters (`bool()` of it).
+// All five are recorded verbatim; unknown kwargs still error.
 const SHAPE: &[ParamSpec] = &[
     p("series", OptKind::Any, true),
     p("title", OptKind::Str, false),
@@ -501,6 +512,11 @@ const SHAPE: &[ParamSpec] = &[
     p("show_last", OptKind::Int, false),
     p("display", OptKind::IntOrStr, false),
     p("size", OptKind::IntOrStr, false),
+    p("text_size", OptKind::IntOrStr, false),
+    p("textcolor", OptKind::Any, false),
+    p("textalign", OptKind::Str, false),
+    p("tooltip", OptKind::Str, false),
+    p("force_overlay", OptKind::Bool, false),
 ];
 const CHAR: &[ParamSpec] = &[
     p("series", OptKind::Any, true),
@@ -514,6 +530,11 @@ const CHAR: &[ParamSpec] = &[
     p("show_last", OptKind::Int, false),
     p("display", OptKind::IntOrStr, false),
     p("size", OptKind::IntOrStr, false),
+    p("text_size", OptKind::IntOrStr, false),
+    p("textcolor", OptKind::Any, false),
+    p("textalign", OptKind::Str, false),
+    p("tooltip", OptKind::Str, false),
+    p("force_overlay", OptKind::Bool, false),
 ];
 const OHLC: &[ParamSpec] = &[
     p("open", OptKind::Any, true),

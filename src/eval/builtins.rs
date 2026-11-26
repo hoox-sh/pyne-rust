@@ -32,6 +32,10 @@
 //!   `"auto"`; `size.tiny`/`small`/`normal`/`large`/`huge` are the ints
 //!   8/10/12/16/20 (PYNE `_MATH_CONSTANTS`; v6 sizes are point sizes, `int`).
 //!   Unknown members error with the supported list.
+//! - Slice 7i — `text.*` (v6 text alignment constants for `textalign`):
+//!   `text.align_left`/`align_center`/`align_right`/`align_top`/`align_bottom`,
+//!   values are the member name (PYNE `_MATH_CONSTANTS`, the suffix after the
+//!   first dot). `text.formatting.*` is not seeded yet (nested namespace).
 //!   - `format` is a closed set: `mintick`, `price`, `volume`, `percent`,
 //!     `inherit`, each evaluating to its own name (PYNE `_MATH_CONSTANTS`;
 //!     `inherit` is a compiler-only fold in PYNE, kept for corpus parity).
@@ -754,6 +758,27 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                     format!("unknown member `size.{member}` (supported: {SUPPORTED})"),
                 )),
             };
+        }
+        // PYNE `_MATH_CONSTANTS`: v6 text alignment constants for
+        // `textalign`. Values are the member name (suffix after `text.`).
+        "text" => {
+            const TEXT_ALIGN: &[&str] = &[
+                "align_left",
+                "align_center",
+                "align_right",
+                "align_top",
+                "align_bottom",
+            ];
+            if TEXT_ALIGN.contains(&member) {
+                return Ok(Value::Str(member.to_string()));
+            }
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `text.{member}` (supported: {})",
+                    TEXT_ALIGN.join(", ")
+                ),
+            ));
         }
         "ta" => {}
         "request" => {

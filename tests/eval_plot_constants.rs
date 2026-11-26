@@ -36,6 +36,11 @@ fn run_err(src: &str) -> pyne::eval::EvalError {
     eval_script(&script).unwrap_err()
 }
 
+fn run_bars_err(src: &str) -> pyne::eval::EvalError {
+    let script = parse(src).unwrap();
+    eval_bars_full(&script, &bars()).unwrap_err()
+}
+
 fn run_ir_err(src: &str) -> pyne::eval::EvalError {
     let script = parse(src).unwrap();
     eval_script_ir(&script).unwrap_err()
@@ -441,4 +446,194 @@ fn ir_parity_size_constants() {
 fn ir_parity_size_unknown_member_errors() {
     assert_bars_parity("plotshape(close > 12, size=size.bogus)\n");
     assert_bars_parity("plotchar(close > 12, char=\"x\", size=size.MEDIUM)\n");
+}
+
+// ─────────────── slice 7i: text.* constants + plotshape/plotchar text kwargs ───────────────
+//
+// PYNE `_MATH_CONSTANTS`: `text.align_*` values are the member name (e.g.
+// `text.align_center` → `"align_center"`). plotshape/plotchar record
+// `textcolor`, `text`, `textalign`, `tooltip`, `text_size` and
+// `force_overlay` verbatim (no drawing semantics); `transp` (v4) is still an
+// unknown named argument.
+
+const TEXT_ALIGN_CONSTANTS: &[(&str, &str)] = &[
+    ("text.align_left", "align_left"),
+    ("text.align_center", "align_center"),
+    ("text.align_right", "align_right"),
+    ("text.align_top", "align_top"),
+    ("text.align_bottom", "align_bottom"),
+];
+
+#[test]
+fn text_namespace_is_namespace() {
+    assert_eq!(run("text\n"), Value::Namespace("text"));
+}
+
+#[test]
+fn text_align_constants_resolve() {
+    for (src, want) in TEXT_ALIGN_CONSTANTS {
+        assert_eq!(
+            run(&format!("{src}\n")),
+            Value::Str((*want).to_string()),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn text_align_constants_resolve_in_ir() {
+    for (src, want) in TEXT_ALIGN_CONSTANTS {
+        let script = parse(&format!("{src}\n")).unwrap();
+        let got =
+            eval_script_ir(&script).unwrap_or_else(|e| panic!("ir eval failed for {src:?}: {e}"));
+        assert_eq!(got, Value::Str((*want).to_string()), "{src}");
+    }
+}
+
+#[test]
+fn text_unknown_member_errors_with_supported_list() {
+    for src in ["text.bogus", "text.align_middle", "text.formatting"] {
+        let err = run_err(&format!("{src}\n"));
+        assert!(
+            err.message.contains(&format!("unknown member `{src}`")),
+            "{src}: {err}"
+        );
+        assert!(err.message.contains("align_center"), "{src}: {err}");
+        let ierr = run_ir_err(&format!("{src}\n"));
+        assert!(
+            ierr.message.contains(&format!("unknown member `{src}`")),
+            "{src}: {ierr}"
+        );
+    }
+}
+
+#[test]
+fn plotshape_records_textcolor_text_textalign_tooltip() {
+    let out = run_bars(
+        "plotshape(close > 12, title=\"Buy Label\", text=\"Buy\", textcolor=color.red, textalign=text.align_center, tooltip=\"entry hint\")\n",
+    );
+    assert_eq!(out.plots.len(), bars().len());
+    for rec in &out.plots {
+        assert_eq!(rec.kind, pyne::eval::PlotKind::PlotShape);
+        assert_eq!(opt(rec, "text"), Some(&Value::Str("Buy".to_string())));
+        assert_eq!(
+            opt(rec, "textcolor"),
+            Some(&Value::Color("#f23645".to_string()))
+        );
+        assert_eq!(
+            opt(rec, "textalign"),
+            Some(&Value::Str("align_center".to_string()))
+        );
+        assert_eq!(
+            opt(rec, "tooltip"),
+            Some(&Value::Str("entry hint".to_string()))
+        );
+    }
+}
+
+#[test]
+fn plotchar_records_textcolor_text_textalign_tooltip() {
+    let out = run_bars(
+        "plotchar(close > 12, char=\"x\", text=\"hi\", textcolor=color.red, textalign=text.align_left, tooltip=\"tt\")\n",
+    );
+    assert_eq!(out.plots.len(), bars().len());
+    for rec in &out.plots {
+        assert_eq!(rec.kind, pyne::eval::PlotKind::PlotChar);
+        assert_eq!(opt(rec, "text"), Some(&Value::Str("hi".to_string())));
+        assert_eq!(
+            opt(rec, "textcolor"),
+            Some(&Value::Color("#f23645".to_string()))
+        );
+        assert_eq!(
+            opt(rec, "textalign"),
+            Some(&Value::Str("align_left".to_string()))
+        );
+        assert_eq!(opt(rec, "tooltip"), Some(&Value::Str("tt".to_string())));
+    }
+}
+
+#[test]
+fn plotshape_records_text_size_and_force_overlay() {
+    let out = run_bars("plotshape(close > 12, text_size=size.small, force_overlay=true)\n");
+    for rec in &out.plots {
+        assert_eq!(opt(rec, "text_size"), Some(&Value::Int(10)));
+        assert_eq!(opt(rec, "force_overlay"), Some(&Value::Bool(true)));
+    }
+    // `size` stays the int-friendly alias PYNE's interpreter reads.
+    let out = run_bars("plotshape(close > 12, text_size=\"auto\")\n");
+    assert_eq!(
+        opt(&out.plots[0], "text_size"),
+        Some(&Value::Str("auto".to_string()))
+    );
+}
+
+#[test]
+fn plotshape_text_size_and_size_are_independent_kwargs() {
+    // `size` (legacy alias) and `text_size` (PYNE spec name) are both
+    // accepted; both are recorded verbatim.
+    let out = run_bars("plotshape(close > 12, size=size.tiny, text_size=size.large)\n");
+    assert_eq!(opt(&out.plots[0], "size"), Some(&Value::Int(8)));
+    assert_eq!(opt(&out.plots[0], "text_size"), Some(&Value::Int(16)));
+}
+
+#[test]
+fn plotshape_textcolor_wrong_type_is_accepted() {
+    // PYNE does not type-check `textcolor` (kwargs are untyped there); we
+    // accept any value the same way `color` is accepted.
+    let out = run_bars("plotshape(close > 12, textcolor=\"#ff0000\")\n");
+    assert_eq!(
+        opt(&out.plots[0], "textcolor"),
+        Some(&Value::Str("#ff0000".to_string()))
+    );
+}
+
+#[test]
+fn plotshape_textalign_and_tooltip_must_be_strings() {
+    let err = run_bars_err("plotshape(close > 12, textalign=1)\n");
+    assert!(err.message.contains("textalign"), "{err}");
+    let err = run_bars_err("plotshape(close > 12, tooltip=42)\n");
+    assert!(err.message.contains("tooltip"), "{err}");
+    let err = run_bars_err("plotshape(close > 12, force_overlay=\"yes\")\n");
+    assert!(err.message.contains("force_overlay"), "{err}");
+}
+
+#[test]
+fn plotshape_unknown_kwarg_still_errors_with_span() {
+    // `transp` is the v4 spelling; it is not in the v6/PYNE spec and must
+    // still be rejected (with a span) — same rule as every unknown kwarg.
+    let err = run_bars_err("plotshape(close > 12, transp=0)\n");
+    assert!(
+        err.message.contains("unknown named argument `transp`"),
+        "{err}"
+    );
+    assert!(err.span.is_some());
+}
+
+#[test]
+fn plotshape_parabolic_sar_corpus_pattern() {
+    // Mirror of the /tmp/pyne-smoke/111_ind_parabolic_sar.pine pattern that
+    // blocked slice 7h: `textcolor` (with a typed `const color` binding)
+    // failed with `unknown named argument `textcolor` for `plotshape``.
+    let src = "const color textColor = color.white\nplotshape(close > 12, title = 'Buy Label', text = 'Buy', location = location.absolute, style = shape.labelup, size = size.tiny, color = color.green, textcolor = textColor)\n";
+    let out = run_bars(src);
+    assert_eq!(out.plots.len(), bars().len());
+    for rec in &out.plots {
+        assert_eq!(
+            opt(rec, "textcolor"),
+            Some(&Value::Color("#ffffff".to_string()))
+        );
+        assert_eq!(opt(rec, "text"), Some(&Value::Str("Buy".to_string())));
+        assert_eq!(opt(rec, "size"), Some(&Value::Int(8)));
+    }
+}
+
+#[test]
+fn ir_parity_text_kwargs() {
+    assert_bars_parity("plotshape(close > 12, text=\"Buy\", textcolor=color.red, textalign=text.align_center, tooltip=\"hint\")\n");
+    assert_bars_parity("plotchar(close > 12, char=\"x\", text=\"hi\", textcolor=color.red, textalign=text.align_left, tooltip=\"tt\")\n");
+    assert_bars_parity("plotshape(close > 12, text_size=size.small, force_overlay=true)\n");
+    assert_bars_parity("plotshape(close > 12, text_size=\"auto\")\n");
+    assert_bars_parity("plotshape(close > 12, transp=0)\n");
+    assert_bars_parity("plotshape(close > 12, textalign=1)\n");
+    assert_bars_parity("plotchar(close > 12, char=\"x\", textcolor=\"#ff0000\")\n");
 }

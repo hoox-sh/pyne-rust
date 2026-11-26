@@ -47,6 +47,7 @@ pub(crate) const GLOBAL_SEEDS: &[(&str, Value)] = &[
     ("shape", Value::Namespace("shape")),
     ("location", Value::Namespace("location")),
     ("size", Value::Namespace("size")),
+    ("text", Value::Namespace("text")),
 ];
 
 /// Extra seed names for bar mode (slots right after `GLOBAL_SEEDS`).
