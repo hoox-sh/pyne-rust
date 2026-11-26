@@ -356,6 +356,11 @@ fn run_impl(
                             stack.push(v);
                             continue;
                         }
+                        if crate::eval::is_table_tag(tag) {
+                            let v = crate::eval::tables_call(tag, positional, named, span, cx.env)?;
+                            stack.push(v);
+                            continue;
+                        }
                         if !tag.starts_with("input.") && has_named {
                             return Err(EvalError {
                                 message: format!("builtin `{tag}` does not accept named arguments"),

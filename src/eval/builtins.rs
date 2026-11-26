@@ -836,6 +836,31 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 ))
             }
         },
+        // PYNE `base.py` (`_MATH_CONSTANTS`): `position.*` table placement
+        // constants. Values are the member name (suffix after `position.`).
+        "position" => {
+            const POSITIONS: &[&str] = &[
+                "top_left",
+                "top_center",
+                "top_right",
+                "middle_left",
+                "middle_center",
+                "middle_right",
+                "bottom_left",
+                "bottom_center",
+                "bottom_right",
+            ];
+            if POSITIONS.contains(&member) {
+                return Ok(Value::Str(member.to_string()));
+            }
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `position.{member}` (supported: {})",
+                    POSITIONS.join(", ")
+                ),
+            ));
+        }
         // PYNE `base.py` (`_MATH_CONSTANTS`): line extend constants. Values
         // are the suffix after `extend.`.
         "extend" => match member {
@@ -965,6 +990,51 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             return Err(EvalError::at(
                 span,
                 format!("unknown member `label.{member}` (supported: {supported})"),
+            ));
+        }
+        // Slice 11c: `table.*` drawing objects. No table-specific constants
+        // in Pine v6 (grid geometry is numeric); every member is a builtin
+        // tag dispatched to `tables::call`.
+        "table" => {
+            const TABLE_FNS: &[&str] = &[
+                "new",
+                "delete",
+                "cell",
+                "clear",
+                "cell_set_text",
+                "cell_set_text_color",
+                "cell_set_bgcolor",
+                "cell_set_border_color",
+                "cell_set_border_width",
+                "cell_set_width",
+                "cell_set_height",
+                "cell_set_text_halign",
+                "cell_set_text_valign",
+                "cell_set_text_size",
+                "cell_set_text_font_family",
+                "cell_set_text_formatting",
+                "cell_set_tooltip",
+                "cell_get_text",
+                "set_position",
+                "set_bgcolor",
+                "set_border_color",
+                "set_border_width",
+                "set_frame_color",
+                "set_frame_width",
+            ];
+            if TABLE_FNS.contains(&member) {
+                return Ok(Value::Builtin(Box::leak(
+                    format!("table.{member}").into_boxed_str(),
+                )));
+            }
+            let supported = TABLE_FNS
+                .iter()
+                .map(|m| format!("table.{m}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(EvalError::at(
+                span,
+                format!("unknown member `table.{member}` (supported: {supported})"),
             ));
         }
         "ta" => {}
