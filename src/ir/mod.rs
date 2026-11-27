@@ -330,6 +330,13 @@ pub struct Module {
     /// String table for `LoadNamed`/`LoadFnName` and `Trap` payloads.
     pub strings: Vec<String>,
     pub spans: Vec<Span>,
+    /// Per-span state slot for ta sites (`site_ta[i]` = slot for a call at
+    /// span `i`; dense, unique per distinct `span.start`).
+    pub site_ta: Vec<u32>,
+    /// Per-span state slot for series sites (unique per distinct
+    /// `(start, end)`). Both tables are indexed by span index; `None`/sentinel
+    /// values never occur (every span gets a slot).
+    pub site_series: Vec<u32>,
     /// The script body (frame 0).
     pub code: Vec<Instr>,
     /// Called functions. Call target is dynamic (value-based dispatch), so no
@@ -422,6 +429,17 @@ impl From<IrError> for EvalError {
 /// string indices, jumps out of range, stack underflow/overflow, and
 /// inconsistent stack depth at control-flow joins.
 pub fn verify(m: &Module) -> Result<(), IrError> {
+    if m.site_ta.len() != m.spans.len() || m.site_series.len() != m.spans.len() {
+        return Err(IrError::new(
+            None,
+            format!(
+                "site tables length mismatch (spans {}, site_ta {}, site_series {})",
+                m.spans.len(),
+                m.site_ta.len(),
+                m.site_series.len()
+            ),
+        ));
+    }
     verify_fragment(m, &m.code, m.n_slots, u16::MAX, "script")?;
     for f in m.functions.iter() {
         verify_fragment(

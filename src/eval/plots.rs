@@ -638,5 +638,9 @@ pub fn request_security(
 ) -> Result<Value, EvalError> {
     let (_args, _opts) = parse_args("request.security", SECURITY, args, named, span)?;
     let _ = env;
-    Ok(super::make_series(env, (span.start, span.end), f64::NAN))
+    Ok(super::make_series(
+        env,
+        super::SiteKey::Span(span.start, span.end),
+        f64::NAN,
+    ))
 }

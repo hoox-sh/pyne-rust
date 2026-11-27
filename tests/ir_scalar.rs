@@ -498,6 +498,8 @@ fn module(code: Vec<Instr>, n_slots: u16) -> Module {
         consts: vec![Value::Na, Value::Int(1)],
         strings: vec!["nope".to_string()],
         spans: vec![sp()],
+        site_ta: vec![0],
+        site_series: vec![0],
         code,
         functions: vec![],
         types: vec![],

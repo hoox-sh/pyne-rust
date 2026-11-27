@@ -543,10 +543,19 @@ impl<'m> Vm<'m> {
                             // via its spec table; everything else rejects them
                             // inside `call_builtin_named`.
                             if let Some(rest) = tag.strip_prefix("ta.") {
-                                let v = crate::eval::ta_call(rest, &positional, span, cx.env)?;
+                                let v = crate::eval::ta_call_site(
+                                    rest,
+                                    &positional,
+                                    span,
+                                    cx.env,
+                                    Some(module.site_ta[ins.span as usize]),
+                                    Some(module.site_series[ins.span as usize]),
+                                )?;
                                 stack.push(crate::eval::maybe_wrap_series(
                                     cx.env,
-                                    (span.start, span.end),
+                                    crate::eval::SiteKey::Slot(
+                                        module.site_series[ins.span as usize],
+                                    ),
                                     any_series,
                                     v,
                                 ));
@@ -557,7 +566,9 @@ impl<'m> Vm<'m> {
                                     crate::eval::timeframe::call(rest, &positional, span, cx.env)?;
                                 stack.push(crate::eval::maybe_wrap_series(
                                     cx.env,
-                                    (span.start, span.end),
+                                    crate::eval::SiteKey::Slot(
+                                        module.site_series[ins.span as usize],
+                                    ),
                                     any_series,
                                     v,
                                 ));
@@ -570,7 +581,9 @@ impl<'m> Vm<'m> {
                                     Ok(v) => {
                                         stack.push(crate::eval::maybe_wrap_series(
                                             cx.env,
-                                            (span.start, span.end),
+                                            crate::eval::SiteKey::Slot(
+                                                module.site_series[ins.span as usize],
+                                            ),
                                             any_series,
                                             v,
                                         ));
@@ -589,7 +602,9 @@ impl<'m> Vm<'m> {
                                 Ok(v) => {
                                     stack.push(crate::eval::maybe_wrap_series(
                                         cx.env,
-                                        (span.start, span.end),
+                                        crate::eval::SiteKey::Slot(
+                                            module.site_series[ins.span as usize],
+                                        ),
                                         any_series,
                                         v,
                                     ));
@@ -656,7 +671,9 @@ impl<'m> Vm<'m> {
                                     Ok(v) => {
                                         stack.push(crate::eval::maybe_wrap_series(
                                             cx.env,
-                                            (span.start, span.end),
+                                            crate::eval::SiteKey::Slot(
+                                                module.site_series[ins.span as usize],
+                                            ),
                                             any_series,
                                             v,
                                         ));
@@ -891,7 +908,11 @@ impl<'m> Vm<'m> {
                     let mark = pop!(ins);
                     let was_series = matches!(mark, Value::Bool(true));
                     let wrapped = if was_series && !crate::eval::value_is_series(&v) {
-                        crate::eval::make_series_typed(cx.env, (span.start, span.end), v)
+                        crate::eval::make_series_typed(
+                            cx.env,
+                            crate::eval::SiteKey::Slot(module.site_series[ins.span as usize]),
+                            v,
+                        )
                     } else {
                         v
                     };
@@ -1077,7 +1098,11 @@ impl<'m> Vm<'m> {
                             -1 => 0.0,
                             _ => f64::NAN,
                         };
-                        stack.push(crate::eval::make_series(cx.env, (span.start, span.end), f));
+                        stack.push(crate::eval::make_series(
+                            cx.env,
+                            crate::eval::SiteKey::Slot(module.site_series[ins.span as usize]),
+                            f,
+                        ));
                     } else {
                         stack.push(Value::Bool(tri == 1));
                     }
@@ -1130,7 +1155,7 @@ impl<'m> Vm<'m> {
                     })?;
                     stack.push(crate::eval::maybe_wrap_series(
                         cx.env,
-                        (span.start, span.end),
+                        crate::eval::SiteKey::Slot(module.site_series[ins.span as usize]),
                         was_series,
                         v,
                     ));
@@ -1141,7 +1166,7 @@ impl<'m> Vm<'m> {
                     let out = unary_op(&UnaryOp::USub, v, span)?;
                     stack.push(crate::eval::maybe_wrap_series(
                         cx.env,
-                        (span.start, span.end),
+                        crate::eval::SiteKey::Slot(module.site_series[ins.span as usize]),
                         ws,
                         out,
                     ));
@@ -1152,7 +1177,7 @@ impl<'m> Vm<'m> {
                     let out = unary_op(&UnaryOp::UAdd, v, span)?;
                     stack.push(crate::eval::maybe_wrap_series(
                         cx.env,
-                        (span.start, span.end),
+                        crate::eval::SiteKey::Slot(module.site_series[ins.span as usize]),
                         ws,
                         out,
                     ));
@@ -1163,7 +1188,7 @@ impl<'m> Vm<'m> {
                     let out = unary_op(&UnaryOp::Not, v, span)?;
                     stack.push(crate::eval::maybe_wrap_series(
                         cx.env,
-                        (span.start, span.end),
+                        crate::eval::SiteKey::Slot(module.site_series[ins.span as usize]),
                         ws,
                         out,
                     ));
@@ -1174,7 +1199,7 @@ impl<'m> Vm<'m> {
                     let out = unary_op(&UnaryOp::Invert, v, span)?;
                     stack.push(crate::eval::maybe_wrap_series(
                         cx.env,
-                        (span.start, span.end),
+                        crate::eval::SiteKey::Slot(module.site_series[ins.span as usize]),
                         ws,
                         out,
                     ));
@@ -1195,7 +1220,11 @@ impl<'m> Vm<'m> {
                         } else {
                             0.0
                         };
-                        stack.push(crate::eval::make_series(cx.env, (span.start, span.end), f));
+                        stack.push(crate::eval::make_series(
+                            cx.env,
+                            crate::eval::SiteKey::Slot(module.site_series[ins.span as usize]),
+                            f,
+                        ));
                     } else {
                         stack.push(Value::Bool(result));
                     }
@@ -1281,13 +1310,17 @@ impl<'m> Vm<'m> {
                                     let v = sr.value_at(i as usize);
                                     crate::eval::make_series_typed(
                                         cx.env,
-                                        (span.start, span.end),
+                                        crate::eval::SiteKey::Slot(
+                                            module.site_series[ins.span as usize],
+                                        ),
                                         v,
                                     )
                                 }
                                 Some(_) => crate::eval::make_series_typed(
                                     cx.env,
-                                    (span.start, span.end),
+                                    crate::eval::SiteKey::Slot(
+                                        module.site_series[ins.span as usize],
+                                    ),
                                     Value::Na,
                                 ),
                                 None => Value::Na,

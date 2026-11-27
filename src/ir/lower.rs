@@ -138,10 +138,34 @@ fn lower_impl(script: &Script, bar_seeds: bool) -> Result<Module, IrError> {
         .collect();
     extra.sort_by_key(|(_, s)| *s);
     globals.extend(extra);
+    // Assign dense per-span state slots for the IR's flat site tables:
+    // ta sites are shared per `span.start` (identical to the old HashMap<start>
+    // keying, including zero-width spans), series sites per (start, end).
+    // Every span gets exactly one entry in each table; the VM indexes them
+    // directly with the instruction's span index.
+    let n_spans = lx.spans.len();
+    let mut site_ta = vec![u32::MAX; n_spans];
+    let mut ta_slot_of_start: std::collections::HashMap<usize, u32> =
+        std::collections::HashMap::new();
+    for (i, sp) in lx.spans.iter().enumerate() {
+        let next = ta_slot_of_start.len() as u32;
+        site_ta[i] = *ta_slot_of_start.entry(sp.start).or_insert(next);
+    }
+    let mut site_series = vec![u32::MAX; n_spans];
+    let mut series_slot_of_pair: std::collections::HashMap<(usize, usize), u32> =
+        std::collections::HashMap::new();
+    for (i, sp) in lx.spans.iter().enumerate() {
+        let next = series_slot_of_pair.len() as u32;
+        site_series[i] = *series_slot_of_pair
+            .entry((sp.start, sp.end))
+            .or_insert(next);
+    }
     Ok(Module {
         consts: lx.consts,
         strings: lx.strings,
         spans: lx.spans,
+        site_ta,
+        site_series,
         code: lx.code,
         functions: lx.functions,
         types: lx.types,

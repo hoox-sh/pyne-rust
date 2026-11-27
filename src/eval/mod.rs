@@ -484,6 +484,41 @@ pub(crate) fn normalize_timeframe(timeframe: &str) -> String {
     }
 }
 
+/// Identity of a stateful evaluation site (a `ta.*` call, a series-producing
+/// expression, a tracked-binding anchor). Two shapes:
+///
+/// - `Span(start, end)` — the interpreter's key: raw source span bytes. Same
+///   span always maps to the same key; two sites sharing a `start` share
+///   state (the historical semantics).
+/// - `Slot(n)` — a dense per-module id assigned at lower time (indices the
+///   `ta`/`series_sites` tables directly). Assigned per distinct
+///   `(start, end)` pair for series sites and per distinct `start` for ta
+///   sites, so it reproduces the interpreter's sharing behaviour exactly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SiteKey {
+    Span(usize, usize),
+    Slot(u32),
+}
+
+/// Dense, per-run lookup tables for the IR hot path. Populated lazily on
+/// first use from the module's site slots and reused across bars; the
+/// interpreter never touches them. Indexed by the site slot the lowerer
+/// assigned; `None` until the site is first hit this run.
+#[derive(Debug, Default)]
+pub(crate) struct SiteTables {
+    ta: Vec<Option<crate::eval::ta::TaState>>,
+    ta_memo: Vec<Option<(u64, Value)>>,
+    series: Vec<Option<SeriesSite>>,
+}
+
+impl SiteTables {
+    fn ensure<T>(v: &mut Vec<Option<T>>, slot: u32) {
+        if (slot as usize) >= v.len() {
+            v.resize_with(slot as usize + 1, || None);
+        }
+    }
+}
+
 /// Key for `var`/`varip` persistence and history: the declaration
 /// statement's span start plus the call site of the enclosing function
 /// (`None` at the top level). Pine clones a UDF's `var` state once per
@@ -563,6 +598,9 @@ pub(crate) struct BarSession {
     /// mutated in place by `set_*`/`cell`/`clear`/`delete`). See
     /// [`tables::TableRecord`].
     pub(crate) tables: Vec<tables::TableRecord>,
+    /// Flat state tables for the IR path (the interpreter never touches
+    /// them). Created lazily on first IR use, sized to the site slots.
+    site_tables: SiteTables,
     /// Strategy runtime state (orders, legs, stats, per-bar series buffers).
     pub(crate) strategy: strategy::StrategyState,
     /// Per-run PRNG for `math.random` (slice 19a). Seeded from
@@ -987,24 +1025,49 @@ impl Env {
     /// Fetch (or create) the ta.* state for one call site.
     pub(crate) fn ta_state(
         &mut self,
-        key: u64,
+        key: SiteKey,
         init: impl FnOnce() -> crate::eval::ta::TaState,
     ) -> std::cell::RefMut<'_, crate::eval::ta::TaState> {
         let sess = self.session.get_or_insert_with(|| {
             std::rc::Rc::new(std::cell::RefCell::new(BarSession::default()))
         });
-        std::cell::RefMut::map(sess.borrow_mut(), |s| s.ta.entry(key).or_insert_with(init))
+        std::cell::RefMut::map(sess.borrow_mut(), |s| match key {
+            SiteKey::Slot(slot) => {
+                let tables = &mut s.site_tables;
+                SiteTables::ensure(&mut tables.ta, slot);
+                tables.ta[slot as usize].get_or_insert_with(init)
+            }
+            SiteKey::Span(start, _) => s.ta.entry(start as u64).or_insert_with(init),
+        })
     }
 
-    pub(crate) fn ta_memo_get(&self, key: u64) -> Option<(u64, Value)> {
-        self.session.as_ref()?.borrow().ta_memo.get(&key).cloned()
+    pub(crate) fn ta_memo_get(&self, key: SiteKey) -> Option<(u64, Value)> {
+        let s = self.session.as_ref()?.borrow();
+        match key {
+            SiteKey::Slot(slot) => s
+                .site_tables
+                .ta_memo
+                .get(slot as usize)
+                .and_then(|m| m.clone()),
+            SiteKey::Span(start, _) => s.ta_memo.get(&(start as u64)).cloned(),
+        }
     }
 
-    pub(crate) fn ta_memo_set(&mut self, key: u64, bar: u64, value: Value) {
+    pub(crate) fn ta_memo_set(&mut self, key: SiteKey, bar: u64, value: Value) {
         let sess = self.session.get_or_insert_with(|| {
             std::rc::Rc::new(std::cell::RefCell::new(BarSession::default()))
         });
-        sess.borrow_mut().ta_memo.insert(key, (bar, value));
+        let mut s = sess.borrow_mut();
+        match key {
+            SiteKey::Slot(slot) => {
+                let tables = &mut s.site_tables;
+                SiteTables::ensure(&mut tables.ta_memo, slot);
+                tables.ta_memo[slot as usize] = Some((bar, value));
+            }
+            SiteKey::Span(start, _) => {
+                s.ta_memo.insert(start as u64, (bar, value));
+            }
+        }
     }
 
     pub fn at_global_scope(&self) -> bool {
@@ -1519,7 +1582,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
             let out = unary_op(&u.op, v, u.span)?;
             Ok(Flow::Value(Some(maybe_wrap_series(
                 env,
-                (u.span.start, u.span.end),
+                SiteKey::Span(u.span.start, u.span.end),
                 was_series,
                 out,
             ))))
@@ -1536,7 +1599,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
             })?;
             Ok(Flow::Value(Some(maybe_wrap_series(
                 env,
-                (b.span.start, b.span.end),
+                SiteKey::Span(b.span.start, b.span.end),
                 was_series,
                 out,
             ))))
@@ -1601,7 +1664,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                 };
                 Ok(Flow::Value(Some(make_series(
                     env,
-                    (b.span.start, b.span.end),
+                    SiteKey::Span(b.span.start, b.span.end),
                     f,
                 ))))
             } else {
@@ -1633,7 +1696,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                 };
                 Ok(Flow::Value(Some(make_series(
                     env,
-                    (c.span.start, c.span.end),
+                    SiteKey::Span(c.span.start, c.span.end),
                     v,
                 ))))
             } else {
@@ -1659,7 +1722,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                 Flow::Value(Some(v)) => Ok(Flow::Value(Some(if matches!(v, Value::Series(_)) {
                     v
                 } else {
-                    make_series_typed(env, (c.span.start, c.span.end), v)
+                    make_series_typed(env, SiteKey::Span(c.span.start, c.span.end), v)
                 }))),
                 other => Ok(other),
             }
@@ -1798,7 +1861,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     // `call_builtin_named`.
                     let is_input = tag.starts_with("input.");
                     let any_series = positional.iter().any(value_is_series);
-                    let span_key = (call.span.start, call.span.end);
+                    let span_key = SiteKey::Span(call.span.start, call.span.end);
                     if let Some(rest) = tag.strip_prefix("timeframe.") {
                         let v = timeframe::call(rest, &positional, call.span, env)?;
                         return Ok(Flow::Value(Some(maybe_wrap_series(
@@ -1841,7 +1904,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     // no coercion (its type follows the defval's type).
                     if ns == "input" {
                         let any_series = positional.iter().any(value_is_series);
-                        let span_key = (call.span.start, call.span.end);
+                        let span_key = SiteKey::Span(call.span.start, call.span.end);
                         let close = env.get("close").cloned().unwrap_or(Value::Na);
                         let v =
                             builtins::call_input("input", &positional, named, call.span, close)?;
@@ -2050,7 +2113,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     };
                     Ok(Flow::Value(Some(make_series_typed(
                         env,
-                        (sub.span.start, sub.span.end),
+                        SiteKey::Span(sub.span.start, sub.span.end),
                         v,
                     ))))
                 }
@@ -2953,7 +3016,7 @@ pub(crate) fn value_is_nan(v: &Value) -> bool {
 /// `value` into the site buffer (padding with na slots first) and return a
 /// Series view onto it. Outside `eval_bars` (no session) returns a detached
 /// single-bar series.
-pub(crate) fn make_series(env: &mut Env, site: (usize, usize), value: f64) -> Value {
+pub(crate) fn make_series(env: &mut Env, site: SiteKey, value: f64) -> Value {
     make_series_slot(env, site, Slot::Float(value))
 }
 
@@ -2962,28 +3025,39 @@ pub(crate) fn make_series(env: &mut Env, site: (usize, usize), value: f64) -> Va
 /// no scalar bar payload (strings, arrays, …) are returned unwrapped —
 /// series of non-numeric scalars are out of scope (same rule as
 /// [`maybe_wrap_series`]).
-pub(crate) fn make_series_typed(env: &mut Env, site: (usize, usize), value: Value) -> Value {
+pub(crate) fn make_series_typed(env: &mut Env, site: SiteKey, value: Value) -> Value {
     match Slot::from_value(&value) {
         Some(slot) => make_series_slot(env, site, slot),
         None => value,
     }
 }
 
-fn make_series_slot(env: &mut Env, site: (usize, usize), slot: Slot) -> Value {
+fn make_series_slot(env: &mut Env, site: SiteKey, slot: Slot) -> Value {
     let bar = env.bar_index();
     let total = env.bar_total();
+    let new_site = || {
+        let mut v = Vec::with_capacity(total.max(bar + 1));
+        v.resize(bar + 1, Slot::Na);
+        let buf = std::rc::Rc::new(std::cell::RefCell::new(v));
+        SeriesSite {
+            series: Series::from_buf(std::rc::Rc::clone(&buf)),
+            buf,
+        }
+    };
     match env.session.as_ref().map(std::rc::Rc::clone) {
         Some(sess) => {
             let mut sess = sess.borrow_mut();
-            let entry = sess.series_sites.entry(site).or_insert_with(|| {
-                let mut v = Vec::with_capacity(total.max(bar + 1));
-                v.resize(bar + 1, Slot::Na);
-                let buf = std::rc::Rc::new(std::cell::RefCell::new(v));
-                SeriesSite {
-                    series: Series::from_buf(std::rc::Rc::clone(&buf)),
-                    buf,
+            let entry: &mut SeriesSite = match site {
+                SiteKey::Slot(slot) => {
+                    let tables = &mut sess.site_tables;
+                    SiteTables::ensure(&mut tables.series, slot);
+                    tables.series[slot as usize].get_or_insert_with(new_site)
                 }
-            });
+                SiteKey::Span(start, end) => sess
+                    .series_sites
+                    .entry((start, end))
+                    .or_insert_with(new_site),
+            };
             let mut b = entry.buf.borrow_mut();
             if b.len() <= bar {
                 b.resize(bar + 1, Slot::Na);
@@ -3137,12 +3211,7 @@ fn track_scalar_binding(
 /// float (0.0/1.0) representation so existing float-typed bool series are
 /// unchanged. Int/bool series also enter through `Expr::Conditional` and the
 /// subscript site, which wrap typed values directly.
-pub(crate) fn maybe_wrap_series(
-    env: &mut Env,
-    site: (usize, usize),
-    any_series: bool,
-    v: Value,
-) -> Value {
+pub(crate) fn maybe_wrap_series(env: &mut Env, site: SiteKey, any_series: bool, v: Value) -> Value {
     if !any_series {
         return v;
     }
@@ -3801,5 +3870,5 @@ pub(crate) use labels::{call as labels_call, is_label_tag};
 pub(crate) use lines::{call as lines_call, is_line_tag};
 pub(crate) use plots::{call as plots_call, plot_tag, request_security, tag_is_plot};
 pub(crate) use strategy::{call as strategy_call, member as strategy_member};
-pub(crate) use ta::call as ta_call;
+pub(crate) use ta::call_site as ta_call_site;
 pub(crate) use tables::{call as tables_call, is_table_tag};

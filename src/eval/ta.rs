@@ -296,8 +296,28 @@ pub(crate) fn call(
     span: Span,
     env: &mut Env,
 ) -> Result<Value, EvalError> {
+    call_site(tag, args, span, env, None, None)
+}
+
+/// IR entry point with pre-assigned flat state-site slots for this call
+/// (`ta_site` for the ta-state slot, `series_site` for the result series).
+pub(crate) fn call_site(
+    tag: &str,
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    ta_site: Option<u32>,
+    series_site: Option<u32>,
+) -> Result<Value, EvalError> {
     let bar = env.bar_index() as u64;
-    let key = span.start as u64;
+    let key = ta_site.map_or_else(
+        || crate::eval::SiteKey::Span(span.start, span.end),
+        crate::eval::SiteKey::Slot,
+    );
+    let series_key = series_site.map_or_else(
+        || crate::eval::SiteKey::Span(span.start, span.end),
+        crate::eval::SiteKey::Slot,
+    );
 
     if let Some((memo_bar, memo_val)) = env.ta_memo_get(key) {
         if memo_bar == bar {
@@ -305,13 +325,19 @@ pub(crate) fn call(
         }
     }
 
-    let result = dispatch(tag, args, span, env)?;
+    let result = dispatch(tag, args, span, env, key, series_key)?;
     env.ta_memo_set(key, bar, deep_clone_value(&result));
     Ok(result)
 }
 
-fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Value, EvalError> {
-    let key = span.start as u64;
+fn dispatch(
+    tag: &str,
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: crate::eval::SiteKey,
+    series_key: crate::eval::SiteKey,
+) -> Result<Value, EvalError> {
     match tag {
         "sma" => {
             let (src, len) = source_and_length(args, "ta.sma", span)?;
@@ -626,7 +652,7 @@ fn dispatch(tag: &str, args: &[Value], span: Span, env: &mut Env) -> Result<Valu
                 }
             };
             drop(st);
-            Ok(super::make_series(env, (span.start, span.end), out))
+            Ok(super::make_series(env, series_key, out))
         }
         "wma" => {
             let (src, len) = source_and_length(args, "ta.wma", span)?;
@@ -1398,7 +1424,7 @@ fn ema_seed_update(state: &mut EmaSeed, x: f64, len: usize, alpha: f64) -> f64 {
 /// Both seed from an SMA of the first `length` non-na samples (Pine v6).
 fn smoothed(
     env: &mut Env,
-    key: u64,
+    key: crate::eval::SiteKey,
     args: &[Value],
     ema_like: bool,
     name: &str,
