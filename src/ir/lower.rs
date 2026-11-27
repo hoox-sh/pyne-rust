@@ -177,7 +177,7 @@ impl ConstKey {
 }
 
 /// Where a name lives: a frame-local slot (any frame) or an absolute global slot.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum NameRef {
     Local(u16),
     Global(u16),
@@ -198,6 +198,11 @@ struct Lowerer {
     scopes: Vec<HashMap<String, NameRef>>,
     /// name → absolute slot for everything bound at top level (seeds + declarations).
     global_map: HashMap<String, u16>,
+    /// Slots whose current binding was produced by a `FunctionDef` store.
+    /// Used by `lower_call` to give user functions precedence over global
+    /// builtins of the same name (PYNE `_SITE_B`); any non-function store to
+    /// the slot drops it from the set.
+    function_bindings: std::collections::HashSet<NameRef>,
     /// next free global slot (seeds 0..N, then declaration order).
     next_global: u16,
     /// Frame-local slot counter for the function being lowered (params 0..n).
@@ -293,6 +298,18 @@ impl Lowerer {
     }
 
     fn emit_store(&mut self, r: NameRef, span: Span) {
+        // Any non-function store clears the function-binding mark.
+        self.function_bindings.remove(&r);
+        self.emit_store_op(r, span);
+    }
+
+    /// Store that records the slot as holding a `FunctionDef` value.
+    fn emit_store_function(&mut self, r: NameRef, span: Span) {
+        self.emit_store_op(r, span);
+        self.function_bindings.insert(r);
+    }
+
+    fn emit_store_op(&mut self, r: NameRef, span: Span) {
         match r {
             NameRef::Local(s) => {
                 self.emit(Op::Store(s), s as u32, span);
@@ -668,7 +685,7 @@ impl Lowerer {
                 }
                 let (bound, fidx) = self.lower_function(f, stmt.span())?;
                 self.emit(Op::FunctionValue(fidx), fidx, stmt.span());
-                self.emit_store(bound, stmt.span());
+                self.emit_store_function(bound, stmt.span());
                 if f.export == 1 {
                     let name_idx = self.intern_string(&f.name);
                     self.emit(Op::RecordExport(0, name_idx), 0, stmt.span());
@@ -1541,11 +1558,18 @@ impl Lowerer {
         }
         match callee {
             Expr::Name(n) => {
-                // Bare names that are builtins (na/nz, alertcondition, or the plot family)
-                // resolve to the builtin, not a scope lookup.
-                if let Some(tag) =
+                // A binding produced by a `FunctionDef` wins over a bare
+                // global builtin (PYNE `_SITE_B`); a non-function binding
+                // loses to the builtin.
+                let user_fn = self
+                    .resolve(&n.id)
+                    .is_some_and(|r| self.function_bindings.contains(&r));
+                let builtin = if user_fn {
+                    None
+                } else {
                     crate::eval::global_builtin(&n.id).or_else(|| crate::eval::plot_tag(&n.id))
-                {
+                };
+                if let Some(tag) = builtin {
                     let idx = self.intern_string(tag);
                     self.emit(Op::LoadBuiltin(idx), idx, n.span);
                 } else {

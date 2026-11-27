@@ -106,6 +106,18 @@
 //!   this engine has no drawing-object model. `int` is never accepted as
 //!   `color`, and `int` initial for `new_bool` is rejected; `float`→`int`
 //!   initials truncate like `int_arg`.
+//! - Slice 24a — global scalar casts `int(x)`/`float(x)`/`bool(x)` (SoT
+//!   `numeric.py` `_builtin_int`/`_builtin_float`/`_builtin_bool`): a Series
+//!   argument reads the current bar; `int` truncates toward zero (NaN/±inf→na),
+//!   bool→0/1, strings go through `float()` with any failure→na (never
+//!   errors); `float` raises a spanned `Cannot convert '<s>' to float` on a
+//!   bad string (PYNE parity — the only cast that can raise); `bool` never
+//!   returns na (na→false, NaN→true, str→true iff lowercased ∈
+//!   {true,yes,1}); other values fall back to Python truthiness (arrays by
+//!   emptiness, everything else true). Non-finite floats cast to `na` for
+//!   `int` (PYNE's `OverflowError` on infinite strings is not representable
+//!   here). Arity 1; named args rejected. PYNE `_SITE_B` resolution applies:
+//!   a user function wins over these builtins; a non-function binding loses.
 //! - Slice 23a — array statistics (`array.covariance`, `array.stdev`,
 //!   `array.median`, `array.mode`) mirror SoT `arrays.py`: na elements are
 //!   skipped; `biased` defaults to true (population); `covariance` accepts
@@ -217,6 +229,86 @@ fn int_arg(v: &Value, what: &str, span: Span) -> Result<Option<i64>, EvalError> 
                 super::type_name(other)
             ),
         )),
+    }
+}
+
+// ─────────────────────── global scalar casts (slice 24a) ───────────────
+//
+// SoT: pynescript `numeric.py` (`_builtin_int` / `_builtin_float` /
+// `_builtin_bool`). All three read a Series argument's *current bar* (like
+// every scalar builtin here) and take exactly one argument; named args are
+// rejected downstream by `call_builtin_named` (neither tag has a spec
+// table). Non-finite floats cast to `na` (PYNE raises `OverflowError` on
+// `int(float("inf"))`, which is not representable here; `na` is the
+// nearest lossless answer and keeps the casts total).
+
+/// Unwrap a Series argument to this bar's scalar (`na` if the bar is `na`).
+fn cast_scalar(v: &Value) -> Value {
+    match v {
+        Value::Series(sr) => sr.current_value(),
+        other => other.clone(),
+    }
+}
+
+/// `int(x)` — na→na; bool→0/1; int→itself; float→truncate toward zero
+/// (NaN/inf→na); str→`int(float(s))` with any failure→na (never errors);
+/// anything else→na.
+fn cast_int(v: &Value) -> Value {
+    match cast_scalar(v) {
+        Value::Na => Value::Na,
+        Value::Int(i) => Value::Int(i),
+        Value::Bool(b) => Value::Int(b as i64),
+        Value::Float(f) => {
+            if f.is_finite() {
+                Value::Int(f.trunc() as i64)
+            } else {
+                Value::Na
+            }
+        }
+        Value::Str(s) => match s.trim().parse::<f64>() {
+            Ok(f) if f.is_finite() => Value::Int(f.trunc() as i64),
+            _ => Value::Na,
+        },
+        _ => Value::Na,
+    }
+}
+
+/// `float(x)` — na→na; float→itself; bool/int→float; str→`float(s)`,
+/// failure raises a spanned `Cannot convert '<s>' to float` error;
+/// anything else→na.
+fn cast_float(v: &Value, span: Span) -> Result<Value, EvalError> {
+    match cast_scalar(v) {
+        Value::Na => Ok(Value::Na),
+        Value::Float(f) => Ok(Value::Float(f)),
+        Value::Bool(b) => Ok(Value::Float(if b { 1.0 } else { 0.0 })),
+        Value::Int(i) => Ok(Value::Float(i as f64)),
+        Value::Str(s) => match s.trim().parse::<f64>() {
+            Ok(f) => Ok(Value::Float(f)),
+            Err(_) => Err(EvalError::at(
+                span,
+                format!("Cannot convert '{s}' to float"),
+            )),
+        },
+        _ => Ok(Value::Na),
+    }
+}
+
+/// `bool(x)` — na→false; bool→itself; int/float→Python truthiness
+/// (non-zero/NaN→true); str/color→true iff the lowercase text is
+/// `true`/`yes`/`1`; anything else follows Python truthiness (non-empty
+/// array → true; everything else → true, matching Python's default).
+fn cast_bool(v: &Value) -> Value {
+    match cast_scalar(v) {
+        Value::Na => Value::Bool(false),
+        Value::Bool(b) => Value::Bool(b),
+        Value::Int(i) => Value::Bool(i != 0),
+        // NaN != 0.0 is true, matching Python `bool(float('nan'))`.
+        Value::Float(f) => Value::Bool(f != 0.0),
+        Value::Str(s) | Value::Color(s) => {
+            Value::Bool(matches!(s.to_lowercase().as_str(), "true" | "yes" | "1"))
+        }
+        Value::Array(a) => Value::Bool(!a.borrow().is_empty()),
+        _ => Value::Bool(true),
     }
 }
 
@@ -1198,6 +1290,9 @@ pub fn global_builtin(name: &str) -> Option<&'static str> {
     match name {
         "na" => Some("na"),
         "nz" => Some("nz"),
+        "int" => Some("int"),
+        "float" => Some("float"),
+        "bool" => Some("bool"),
         "alertcondition" => Some("alertcondition"),
         "timestamp" => Some("timestamp"),
         _ => None,
@@ -1434,7 +1529,20 @@ pub fn call_builtin(
             }
             Ok(rep)
         }
-        // ---------------- timestamp (slice 10a; module `timestamp.rs`)
+        // ──────────────── global scalar casts (slice 24a)
+        "int" => {
+            arity("int", &args, 1, 1, span)?;
+            Ok(cast_int(&args[0]))
+        }
+        "float" => {
+            arity("float", &args, 1, 1, span)?;
+            cast_float(&args[0], span)
+        }
+        "bool" => {
+            arity("bool", &args, 1, 1, span)?;
+            Ok(cast_bool(&args[0]))
+        }
+        // ──────────────── timestamp (slice 10a; module `timestamp.rs`)
         "timestamp" => super::timestamp::call(&args, span),
         // ---------------- math
         "math.abs" => one_num("math.abs", &args, span, |x| x.abs()),

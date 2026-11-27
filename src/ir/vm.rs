@@ -1311,6 +1311,9 @@ fn run_impl(
                 let v = match tag {
                     "na" => Some(Value::Builtin("na")),
                     "nz" => Some(Value::Builtin("nz")),
+                    "int" => Some(Value::Builtin("int")),
+                    "float" => Some(Value::Builtin("float")),
+                    "bool" => Some(Value::Builtin("bool")),
                     "plot.plot" => Some(Value::Builtin("plot.plot")),
                     "plot.plotshape" => Some(Value::Builtin("plot.plotshape")),
                     "plot.plotchar" => Some(Value::Builtin("plot.plotchar")),

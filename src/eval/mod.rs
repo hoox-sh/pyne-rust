@@ -1645,15 +1645,21 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                 Expr::Specialize(sp) => sp.value.as_ref(),
                 other => other,
             };
-            // Callee: a plain name resolves to a bare builtin (`na`/`nz`), a
-            // user function, or (via scope) a builtin namespace; anything else
-            // evaluates as an expression.
+            // Callee: a plain name resolves to a bare builtin (`na`/`nz`,
+            // the casts, the plot family), a user function, or (via scope) a
+            // builtin namespace; anything else evaluates as an expression.
+            // PYNE `_SITE_B`: a user-defined function binding wins over a
+            // global builtin of the same name; a non-function binding loses
+            // to the builtin.
             let callee_value = match callee_expr {
                 Expr::Name(n) => {
-                    match plots::plot_tag(&n.id).or_else(|| builtins::global_builtin(&n.id)) {
-                        Some(tag) => Value::Builtin(tag),
-                        None => match env.get(&n.id) {
-                            Some(v) => v.clone(),
+                    let binding = env.get(&n.id).cloned();
+                    let builtin =
+                        plots::plot_tag(&n.id).or_else(|| builtins::global_builtin(&n.id));
+                    let user_fn = matches!(&binding, Some(Value::Function(_)));
+                    match (user_fn, builtin) {
+                        (true, _) | (false, None) => match binding {
+                            Some(v) => v,
                             None => {
                                 return Err(EvalError::at(
                                     call.span,
@@ -1661,6 +1667,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                                 ))
                             }
                         },
+                        (false, Some(tag)) => Value::Builtin(tag),
                     }
                 }
                 other => ev!(env, other),
