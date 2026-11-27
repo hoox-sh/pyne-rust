@@ -223,8 +223,10 @@ mod parallel {
 
     /// Parallel sweep over the grid behind the `parallel` cargo feature.
     ///
-    /// Cells are dynamically work-stolen across the rayon pool; each cell
-    /// lowers the script independently (lowering is <1% of a cell's runtime).
+    /// Cells are dynamically work-stolen across the rayon pool. Each worker
+    /// lowers the script once (`map_init`) and reuses that module for every
+    /// cell it runs; lowering is a small fraction of a cell, but this removes
+    /// one redundant lowering per cell and matches the sequential path.
     /// Rows keep deterministic grid order (index-ordered collect).
     pub fn sweep_ir_parallel(
         script: &crate::ast::Script,
@@ -237,19 +239,21 @@ mod parallel {
 
         let cells = spec.cells();
         // Dynamic work stealing beats static chunking for uneven cell costs.
-        // Per-cell lowering is <1% of a cell's run time, so it is not worth
-        // sharing a module across cells; each cell lowers independently.
+        // `map_init` runs the init closure once per worker thread (not per
+        // cell), so a thread's module is built and dropped on the same thread.
         cells
             .par_iter()
-            .map(|cell| {
-                let opts = options_for_cell(options, cell);
-                let module = crate::ir::lower_script_bars(script).ok();
-                let outcome = run_cell(module.as_ref(), script, bars, timeframe, &opts);
-                SweepRow {
-                    params: cell.clone(),
-                    outcome,
-                }
-            })
+            .map_init(
+                || crate::ir::lower_script_bars(script).ok(),
+                |module, cell| {
+                    let opts = options_for_cell(options, cell);
+                    let outcome = run_cell(module.as_ref(), script, bars, timeframe, &opts);
+                    SweepRow {
+                        params: cell.clone(),
+                        outcome,
+                    }
+                },
+            )
             .collect()
     }
 }

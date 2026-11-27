@@ -56,6 +56,16 @@ Terms for the benchmark harness. Use these exactly.
 - **State slot** — the dense `u32` index the IR lowerer assigns to a stateful evaluation site (a `ta.*` call site or a series-producing expression) within one module; the IR's `SiteTables` are indexed by it for O(1) per-bar access. A module-local index, distinct from the `call_sites` table index and from span identity. _Avoid:_ call-site index (different table), slot (overloaded), state slot table (vague).
 - **End-to-end** — the criterion benchmark mode that times the public `eval_bars_ir_with_timeframe_and_options` call, including lowering and verification of the script. _Avoid:_ e2e, total time.
 
+## Sweep vocabulary
+
+Terms for parameter sweeps (`src/sweep.rs`). Use these exactly.
+
+- **Sweep** — one evaluation of a script over a cartesian product of input overrides, returned as ordered rows by `sweep_ir` (sequential) or `sweep_ir_parallel` (rayon, `parallel` feature). _Avoid:_ batch run, grid search.
+- **Sweep axis** — one overridden input, keyed by its **title**, with the ordered values it takes. _Avoid:_ dimension, parameter.
+- **Grid cell** — one point in the cartesian product: the `(title, value)` pairs for one run. _Avoid:_ combination, iteration.
+- **Input override** — a per-run replacement for an `input.*` defval, keyed by the input title and applied **before** coercion, so it behaves exactly like a literal defval. Inputs without a title are not sweepable. _Avoid:_ parameter injection, config override.
+- **Sweep row** — one cell's outcome: `params` plus `Result<SweepSummary, EvalError>`. Rows keep lexicographic grid order (last axis fastest) in both the sequential and parallel paths. _Avoid:_ result row.
+
 ## Engineering vocabulary
 
 Shared ground for humans and seats, adapted from the codebase-design skill.
