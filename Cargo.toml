@@ -4,12 +4,21 @@ version = "0.1.0"
 edition = "2021"
 description = "Rust port of the PYNE Pine Script v6 toolchain (lexer, parser/AST, type specs and declarations)"
 license = "AGPL-3.0-or-later OR LicenseRef-Commercial"
+rust-version = "1.95.0"
 
 [features]
 parallel = ["dep:rayon"]
+# Phase 6b spike: JIT (Cranelift) backend. Default OFF; mirrors `parallel`.
+# Never enable for untrusted scripts (see .oo/perf/phase6a-compiled-backend.md §7.3).
+jit = ["dep:cranelift-codegen", "dep:cranelift-jit", "dep:cranelift-module", "dep:cranelift-frontend", "dep:cranelift-native"]
 
 [dependencies]
 rayon = { version = "1", optional = true }
+cranelift-codegen = { version = "=0.135.10", optional = true, default-features = false, features = ["std", "x86"] }
+cranelift-jit = { version = "=0.135.10", optional = true }
+cranelift-module = { version = "=0.135.10", optional = true }
+cranelift-frontend = { version = "=0.135.10", optional = true }
+cranelift-native = { version = "=0.135.10", optional = true }
 
 [dev-dependencies]
 criterion = "0.8.2"
@@ -17,6 +26,10 @@ criterion = "0.8.2"
 [[bench]]
 name = "engine"
 harness = false
+[[bench]]
+name = "jit_floor"
+harness = false
+required-features = ["jit"]
 
 # Phase 2b-2a: release profile. No `panic = "abort"` (tests and error paths
 # rely on unwinding). `target-cpu=native` is deliberately NOT set here; for a
