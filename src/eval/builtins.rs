@@ -181,6 +181,17 @@ fn str_arg(v: &Value, what: &str, span: Span) -> Result<Option<String>, EvalErro
     }
 }
 
+/// SoT `_coerce_str_arg` (strings.py): `na` → `""`, non-strings via Python
+/// `str()` (bool → `"True"`/`"False"`, everything else stringified or, for
+/// series, the current bar's value). Never errors — the replace family
+/// soft-coerces instead of rejecting, like PYNE.
+fn replace_str_arg(v: &Value) -> String {
+    match v {
+        Value::Na => String::new(),
+        other => str_of_value(other),
+    }
+}
+
 fn int_arg(v: &Value, what: &str, span: Span) -> Result<Option<i64>, EvalError> {
     match v {
         Value::Na => Ok(None),
@@ -340,30 +351,47 @@ fn group_thousands(int_part: &str) -> String {
     }
 }
 
+/// SoT `_replace_nth` (strings.py):
+/// - `occurrence < 0` → `source` unchanged (never an error);
+/// - empty `needle` → insert at the `occurrence`-th code-point boundary
+///   (`0..=len`); `occurrence > len(source)` (in code points) → `source` unchanged;
+/// - otherwise replace the `occurrence`-th (0-based) match; no such match →
+///   `source` unchanged.
 fn replace_nth(haystack: &str, needle: &str, replacement: &str, occurrence: i64) -> String {
-    if needle.is_empty() {
-        // insert at the nth gap (occurrence 0 → at the start); sane, documented
-        let mut s = haystack.to_string();
-        let idx = (occurrence.max(0) as usize).min(s.len());
-        s.insert_str(idx, replacement);
-        return s;
+    if occurrence < 0 {
+        return haystack.to_string();
     }
-    let mut count: i64 = -1;
-    let mut out = String::with_capacity(haystack.len());
-    let mut rest = haystack;
-    while let Some(idx) = rest.find(needle) {
-        count += 1;
+    if needle.is_empty() {
+        let n_chars = haystack.chars().count();
+        if occurrence as usize > n_chars {
+            return haystack.to_string();
+        }
+        let byte_idx = haystack
+            .char_indices()
+            .nth(occurrence as usize)
+            .map(|(i, _)| i)
+            .unwrap_or(haystack.len()); // occurrence == len → insert at the end
+        let mut out = String::with_capacity(haystack.len() + replacement.len());
+        out.push_str(&haystack[..byte_idx]);
+        out.push_str(replacement);
+        out.push_str(&haystack[byte_idx..]);
+        return out;
+    }
+    let mut count: i64 = 0;
+    let mut start = 0usize;
+    while let Some(rel) = haystack[start..].find(needle) {
+        let idx = start + rel;
         if count == occurrence {
-            out.push_str(&rest[..idx]);
+            let mut out = String::with_capacity(haystack.len() + replacement.len());
+            out.push_str(&haystack[..idx]);
             out.push_str(replacement);
-            out.push_str(&rest[idx + needle.len()..]);
+            out.push_str(&haystack[idx + needle.len()..]);
             return out;
         }
-        out.push_str(&rest[..idx + needle.len()]);
-        rest = &rest[idx + needle.len()..];
+        count += 1;
+        start = idx + needle.len();
     }
-    out.push_str(rest);
-    out
+    haystack.to_string()
 }
 
 /// The members of `syminfo.*` this engine exposes, with their headless
@@ -494,6 +522,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "upper",
         "lower",
         "replace",
+        "replace_all",
         "substring",
         "format",
     ];
@@ -1095,6 +1124,7 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("str", "upper") => "str.upper",
         ("str", "lower") => "str.lower",
         ("str", "replace") => "str.replace",
+        ("str", "replace_all") => "str.replace_all",
         ("str", "substring") => "str.substring",
         ("str", "format") => "str.format",
         ("input", "int") => "input.int",
@@ -1256,10 +1286,39 @@ fn array_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
     ARRAY_SPECS.iter().find(|(t, _)| *t == tag).map(|(_, s)| *s)
 }
 
+/// Named-argument specs for the `str.*` family that carry SoT parameter
+/// names (`_KWARG_ORDER` in PYNE's `builtins/strings.py`). `OptKind::Any`
+/// for every slot: the callee owns value checks (matching the array table),
+/// so named and positional calls behave identically.
+const STR_SPECS: &[(&str, &[ParamSpec])] = &[
+    (
+        "str.replace",
+        &[
+            p("source", OptKind::Any, true),
+            p("target", OptKind::Any, true),
+            p("replacement", OptKind::Any, true),
+            p("occurrence", OptKind::Any, false),
+        ],
+    ),
+    (
+        "str.replace_all",
+        &[
+            p("source", OptKind::Any, true),
+            p("target", OptKind::Any, true),
+            p("replacement", OptKind::Any, true),
+        ],
+    ),
+];
+
+fn str_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
+    STR_SPECS.iter().find(|(t, _)| *t == tag).map(|(_, s)| *s)
+}
+
 /// Entry point for builtins that may carry named arguments: binds them to
-/// positional slots for the builtins with a spec table (currently `array.*`)
-/// and forwards to [`call_builtin`]. Everything else keeps the historical
-/// rejection. With an empty `named` this is exactly `call_builtin`.
+/// positional slots for the builtins with a spec table (`array.*` and the
+/// `str.replace`/`str.replace_all` pair) and forwards to [`call_builtin`].
+/// Everything else keeps the historical rejection. With an empty `named`
+/// this is exactly `call_builtin`.
 pub(crate) fn call_builtin_named(
     tag: &str,
     args: Vec<Value>,
@@ -1270,7 +1329,7 @@ pub(crate) fn call_builtin_named(
     if named.is_empty() {
         return call_builtin(tag, args, span, env);
     }
-    match array_named_spec(tag) {
+    match array_named_spec(tag).or_else(|| str_named_spec(tag)) {
         Some(specs) => {
             let merged = bind_positional(tag, specs, args, named, span)?;
             call_builtin(tag, merged, span, env)
@@ -1541,27 +1600,22 @@ pub fn call_builtin(
         "str.endswith" => str_pred2("str.endswith", &args, span, |s, p| s.ends_with(p)),
         "str.upper" => map_str1("str.upper", &args, span, |s| s.to_uppercase()),
         "str.lower" => map_str1("str.lower", &args, span, |s| s.to_lowercase()),
+        // SoT: `str.replace(source, target, replacement, occurrence=0)`.
+        // `na` propagates only when source, target *and* replacement are all
+        // na; otherwise na coerces to "" (`_coerce_str_arg`). Occurrence na →
+        // default 0; a negative occurrence returns the source unchanged.
         "str.replace" => {
             arity("str.replace", &args, 3, 4, span)?;
-            let source = match str_arg(&args[0], "str.replace", span)? {
-                None => return Ok(Value::Na),
-                Some(s) => s,
-            };
-            let target = match str_arg(&args[1], "str.replace", span)? {
-                None => return Ok(Value::Na),
-                Some(s) => s,
-            };
-            let replacement = match str_arg(&args[2], "str.replace", span)? {
-                None => return Ok(Value::Na),
-                Some(s) => s,
-            };
+            if args[..3].iter().all(|a| matches!(a, Value::Na)) {
+                return Ok(Value::Na);
+            }
+            let source = replace_str_arg(&args[0]);
+            let target = replace_str_arg(&args[1]);
+            let replacement = replace_str_arg(&args[2]);
             let occurrence = match args.get(3) {
                 None => 0,
-                Some(v) => match int_arg(v, "str.replace occurrence", span)? {
-                    None => 0, // na occurrence → default (documented)
-                    Some(i) if i < 0 => 0,
-                    Some(i) => i,
-                },
+                // na occurrence → default 0 (documented)
+                Some(v) => int_arg(v, "str.replace occurrence", span)?.unwrap_or_default(),
             };
             Ok(Value::Str(replace_nth(
                 &source,
@@ -1569,6 +1623,19 @@ pub fn call_builtin(
                 &replacement,
                 occurrence,
             )))
+        }
+        // SoT: `str.replace_all(source, target, replacement)` — replaces all
+        // (non-overlapping) occurrences; empty `target` inserts at every
+        // boundary, matching Python's `str.replace`. Same na rule as above.
+        "str.replace_all" => {
+            arity("str.replace_all", &args, 3, 3, span)?;
+            if args.iter().all(|a| matches!(a, Value::Na)) {
+                return Ok(Value::Na);
+            }
+            let source = replace_str_arg(&args[0]);
+            let target = replace_str_arg(&args[1]);
+            let replacement = replace_str_arg(&args[2]);
+            Ok(Value::Str(source.replace(&target, &replacement)))
         }
         "str.substring" => {
             arity("str.substring", &args, 2, 3, span)?;

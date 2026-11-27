@@ -107,6 +107,22 @@ replace_first	str.replace('aaa', 'a', 'b')	str:baa
 replace_occurrence	str.replace('aaa', 'a', 'x', 1)	str:axa
 replace_missing	str.replace('abc', 'zzz', 'x')	str:abc
 replace_empty_target	str.replace('abc', '', 'x')	str:xabc
+replace_all_basic	str.replace_all('aaa', 'a', 'x')	str:xxx
+replace_all_multi_char	str.replace_all('a-b-c', '-', ' + ')	str:a + b + c
+replace_all_missing	str.replace_all('abc', 'zzz', 'x')	str:abc
+replace_all_empty_target	str.replace_all('abc', '', '-')	str:-a-b-c-
+replace_all_empty_source	str.replace_all('', '', 'x')	str:x
+replace_all_all_na	str.replace_all(na, na, na)	na
+replace_all_na_source	str.replace_all(na, 'a', 'x')	str:
+replace_all_na_target	str.replace_all('abc', na, 'x')	str:xaxbxcx
+replace_all_na_replacement	str.replace_all('abc', 'b', na)	str:ac
+replace_na_all_na	str.replace(na, na, na)	na
+replace_na_source	str.replace(na, 'a', 'x')	str:
+replace_na_target	str.replace('abc', na, 'x')	str:xabc
+replace_na_replacement	str.replace('abc', 'b', na)	str:ac
+replace_neg_occurrence	str.replace('aaa', 'a', 'x', -1)	str:aaa
+replace_occurrence_past_end	str.replace('ab', '', 'x', 5)	str:ab
+replace_empty_at_end	str.replace('ab', '', 'x', 2)	str:abx
 format_two_args	str.format('{0}-{1}', 'a', 'b')	str:a-b
 format_repeat_index	str.format('{0} + {0}', 'x')	str:x + x
 format_int	str.format('{0}', 42)	str:42
