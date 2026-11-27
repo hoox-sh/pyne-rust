@@ -183,6 +183,15 @@ impl PartialEq for Series {
     }
 }
 
+/// Receiver + builtin name for a bound builtin (`arr.copy`). Kept behind an
+/// `Rc` so `Value` stays 24 bytes: inline storage was `Box<Value>` +
+/// `&'static str` (24 bytes payload, 32 with tag).
+#[derive(Clone, Debug)]
+pub struct BoundBuiltinDef {
+    pub receiver: Value,
+    pub name: &'static str,
+}
+
 #[derive(Clone, Debug)]
 pub enum Value {
     Int(i64),
@@ -205,7 +214,7 @@ pub enum Value {
     /// A pure builtin callable (`math.abs`, `na`, …).
     Builtin(&'static str),
     /// A builtin with a receiver bound (`arr.copy()` → `array.copy(arr)`).
-    BoundBuiltin(Box<Value>, &'static str),
+    BoundBuiltin(std::rc::Rc<BoundBuiltinDef>),
     /// A user-defined type object (`Point`); call it (or `.new`) to construct.
     Type(std::rc::Rc<TypeDef>),
     /// A live UDT instance. Reference semantics: clones share the same object.
@@ -244,7 +253,9 @@ impl PartialEq for Value {
             }
             (Value::Namespace(a), Value::Namespace(b)) => a == b,
             (Value::Builtin(a), Value::Builtin(b)) => a == b,
-            (Value::BoundBuiltin(r, a), Value::BoundBuiltin(r2, b)) => a == b && r == r2,
+            (Value::BoundBuiltin(a), Value::BoundBuiltin(b)) => {
+                a.name == b.name && a.receiver == b.receiver
+            }
             (Value::Type(a), Value::Type(b)) => std::rc::Rc::ptr_eq(a, b),
             (Value::Object(a), Value::Object(b)) => std::rc::Rc::ptr_eq(a, b),
             (Value::BoundMethod(a0, a1), Value::BoundMethod(b0, b1)) => {
@@ -256,7 +267,7 @@ impl PartialEq for Value {
             (Value::Array(_), _) | (_, Value::Array(_)) => false,
             (Value::Namespace(_), _) | (_, Value::Namespace(_)) => false,
             (Value::Builtin(_), _) | (_, Value::Builtin(_)) => false,
-            (Value::BoundBuiltin(_, _), _) | (_, Value::BoundBuiltin(_, _)) => false,
+            (Value::BoundBuiltin(_), _) | (_, Value::BoundBuiltin(_)) => false,
             (Value::Type(_), _) | (_, Value::Type(_)) => false,
             (Value::Object(_), _) | (_, Value::Object(_)) => false,
             (Value::BoundMethod(_, _), _) | (_, Value::BoundMethod(_, _)) => false,
@@ -310,7 +321,7 @@ impl fmt::Display for Value {
             Value::Namespace(ns) => write!(f, "<namespace {ns}>"),
             Value::Series(sr) => write!(f, "series({})", sr.current_value()),
             Value::Builtin(tag) => write!(f, "<builtin {tag}>"),
-            Value::BoundBuiltin(_, tag) => write!(f, "<builtin {tag}>"),
+            Value::BoundBuiltin(def) => write!(f, "<builtin {}>", def.name),
             Value::Type(t) => write!(f, "<type {}>", t.name),
             Value::Object(o) => write!(f, "{}", o.borrow().to_display()),
             Value::BoundMethod(o, m) => write!(f, "<method {}.{}>", type_name(o), m.name),
@@ -1138,7 +1149,7 @@ fn soft_str(v: &Value) -> String {
         Value::Namespace(ns) => format!("<namespace {ns}>"),
         Value::Series(sr) => crate::ast::py_repr_float(sr.current()),
         Value::Builtin(tag) => format!("<builtin {tag}>"),
-        Value::BoundBuiltin(_, tag) => format!("<builtin {tag}>"),
+        Value::BoundBuiltin(def) => format!("<builtin {}>", def.name),
         Value::Type(t) => format!("<type {}>", t.name),
         Value::Object(o) => o.borrow().to_display(),
         Value::BoundMethod(o, m) => format!("<method {}.{}>", type_name(o), m.name),
@@ -1884,18 +1895,18 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         env, span_key, any_series, v,
                     ))))
                 }
-                Value::BoundBuiltin(recv, tag) => {
+                Value::BoundBuiltin(def) => {
                     if !named.is_empty() {
                         return Err(EvalError::at(
                             call.span,
-                            format!("builtin `{tag}` does not accept named arguments"),
+                            format!("builtin `{}` does not accept named arguments", def.name),
                         ));
                     }
                     let mut pos = Vec::with_capacity(positional.len() + 1);
-                    pos.push(*recv);
+                    pos.push(def.receiver.clone());
                     pos.extend(positional);
                     Ok(Flow::Value(Some(builtins::call_builtin(
-                        tag, &pos, call.span, env,
+                        def.name, &pos, call.span, env,
                     )?)))
                 }
                 Value::Namespace(ns) => {
@@ -1959,10 +1970,12 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                 }
                 Value::Array(_) => match a.attr.as_str() {
                     // Builtin wins over user methods (PYNE array dispatch).
-                    "copy" => Ok(Flow::Value(Some(Value::BoundBuiltin(
-                        Box::new(base),
-                        "array.copy",
-                    )))),
+                    "copy" => Ok(Flow::Value(Some(Value::BoundBuiltin(std::rc::Rc::new(
+                        BoundBuiltinDef {
+                            receiver: base,
+                            name: "array.copy",
+                        },
+                    ))))),
                     _ => match methods::resolve_builtin_receiver(
                         &env.methods,
                         &a.attr,
@@ -2063,10 +2076,12 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         return Ok(Flow::Value(Some(v)));
                     }
                     if a.attr == "copy" {
-                        return Ok(Flow::Value(Some(Value::BoundBuiltin(
-                            Box::new(Value::Object(obj.clone())),
-                            "udt.copy",
-                        ))));
+                        return Ok(Flow::Value(Some(Value::BoundBuiltin(std::rc::Rc::new(
+                            BoundBuiltinDef {
+                                receiver: Value::Object(obj.clone()),
+                                name: "udt.copy",
+                            },
+                        )))));
                     }
                     Err(EvalError::at(
                         a.span,

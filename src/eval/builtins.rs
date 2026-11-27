@@ -354,7 +354,7 @@ fn str_of_value(v: &Value) -> String {
         Value::Series(sr) => crate::ast::py_repr_float(sr.current()),
         Value::Namespace(ns) => format!("<namespace {ns}>"),
         Value::Builtin(tag) => format!("<builtin {tag}>"),
-        Value::BoundBuiltin(_, tag) => format!("<builtin {tag}>"),
+        Value::BoundBuiltin(def) => format!("<builtin {}>", def.name),
         Value::Type(t) => format!("<type {}>", t.name),
         Value::Object(o) => o.borrow().to_display(),
         Value::BoundMethod(o, m) => format!("<method {}.{}>", crate::eval::type_name(o), m.name),

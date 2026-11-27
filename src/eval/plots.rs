@@ -326,7 +326,7 @@ fn type_name_of(v: &Value) -> &'static str {
         Value::Array(_) => "array",
         Value::Function(_)
         | Value::Builtin(_)
-        | Value::BoundBuiltin(_, _)
+        | Value::BoundBuiltin(_)
         | Value::BoundMethod(_, _) => "function",
         _ => "value",
     }

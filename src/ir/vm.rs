@@ -613,19 +613,20 @@ impl<'m> Vm<'m> {
                                 Err(e) => return Err(e),
                             }
                         }
-                        Value::BoundBuiltin(recv, tag) => {
+                        Value::BoundBuiltin(def) => {
                             if has_named {
                                 return Err(EvalError {
                                     message: format!(
-                                        "builtin `{tag}` does not accept named arguments"
+                                        "builtin `{}` does not accept named arguments",
+                                        def.name
                                     ),
                                     span: Some(span),
                                 });
                             }
                             let mut pos = Vec::with_capacity(positional.len() + 1);
-                            pos.push((**recv).clone());
+                            pos.push(def.receiver.clone());
                             pos.extend(positional.iter().cloned());
-                            match crate::eval::call_builtin(tag, &pos, span, cx.env) {
+                            match crate::eval::call_builtin(def.name, &pos, span, cx.env) {
                                 Ok(v) => {
                                     stack.push(v);
                                     continue;
@@ -1578,10 +1579,12 @@ impl<'m> Vm<'m> {
                         }
                         Value::Array(_) => {
                             if attr == "copy" {
-                                stack.push(Value::BoundBuiltin(
-                                    Box::new(recv.clone()),
-                                    "array.copy",
-                                ));
+                                stack.push(Value::BoundBuiltin(std::rc::Rc::new(
+                                    crate::eval::BoundBuiltinDef {
+                                        receiver: recv.clone(),
+                                        name: "array.copy",
+                                    },
+                                )));
                             } else {
                                 match crate::eval::methods::resolve_builtin_receiver(
                                 &module.methods,
@@ -1700,10 +1703,12 @@ impl<'m> Vm<'m> {
                                     if let Some(v) = obj.borrow().field(attr) {
                                         stack.push(v.clone());
                                     } else if attr == "copy" {
-                                        stack.push(Value::BoundBuiltin(
-                                            Box::new(Value::Object(std::rc::Rc::clone(obj))),
-                                            "udt.copy",
-                                        ));
+                                        stack.push(Value::BoundBuiltin(std::rc::Rc::new(
+                                            crate::eval::BoundBuiltinDef {
+                                                receiver: Value::Object(std::rc::Rc::clone(obj)),
+                                                name: "udt.copy",
+                                            },
+                                        )));
                                     } else {
                                         return Err(EvalError {
                                             message: format!(
