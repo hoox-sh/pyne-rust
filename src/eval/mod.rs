@@ -3682,6 +3682,103 @@ impl Bar {
     }
 }
 
+/// Execution backend for the bar loop (phase 6b compiled-backend spike).
+///
+/// The default is [`Backend::Vm`] and is byte-for-byte the historical path.
+/// The compiled path exists for trusted/first-party scripts or out-of-process
+/// workers only; untrusted scripts stay on the VM (see
+/// `.oo/perf/phase6a-compiled-backend.md` §7.3). Selected either by setting
+/// [`EvalOptions::backend`] explicitly or via the `PYNE_BACKEND` environment
+/// variable (`vm` | `auto` | `compiled`; unknown values are a hard error at
+/// option-construction time).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backend {
+    /// Interpreted VM — the default, unchanged behaviour.
+    #[default]
+    Vm,
+    /// Use the compiled backend when the module is eligible; otherwise fall
+    /// back to the VM for the whole run (never mid-run) and count the
+    /// fallback in [`jit_stats`].
+    Auto,
+    /// The compiled backend is mandatory: an ineligible module, a missing
+    /// `jit` feature, or a JIT failure is a hard error — never a silent
+    /// fallback to the VM.
+    Compiled,
+}
+
+impl Backend {
+    /// Parse a `PYNE_BACKEND` value. Pure and total; unknown values are an
+    /// error (the caller decides how to escalate — [`Default`] for
+    /// [`EvalOptions`] panics with the message, which is the intended
+    /// "hard error" behaviour for a misconfigured environment).
+    pub fn from_env_value(v: &str) -> Result<Backend, String> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "" | "vm" => Ok(Backend::Vm),
+            "auto" => Ok(Backend::Auto),
+            "compiled" | "jit" => Ok(Backend::Compiled),
+            other => Err(format!(
+                "PYNE_BACKEND={other:?} is not one of \"vm\", \"auto\", \"compiled\""
+            )),
+        }
+    }
+
+    fn from_env() -> Backend {
+        match std::env::var("PYNE_BACKEND") {
+            Ok(v) => match Backend::from_env_value(&v) {
+                Ok(b) => b,
+                Err(msg) => panic!("{msg}"),
+            },
+            Err(_) => Backend::Vm,
+        }
+    }
+}
+
+/// Counters for the compiled backend (phase 6b). The VM path never touches
+/// them. Reset with [`reset_jit_stats`] (tests).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JitStats {
+    /// Runs executed by the compiled backend.
+    pub compiled_runs: u64,
+    /// `Auto` runs that fell back to the VM (module ineligible, missing
+    /// `jit` feature, or JIT failure). Never counts mid-run switches (there
+    /// are none by construction).
+    pub vm_fallbacks: u64,
+}
+
+static COMPILED_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static VM_FALLBACKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FALLBACK_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Snapshot the compiled-backend counters.
+pub fn jit_stats() -> JitStats {
+    JitStats {
+        compiled_runs: COMPILED_RUNS.load(std::sync::atomic::Ordering::Relaxed),
+        vm_fallbacks: VM_FALLBACKS.load(std::sync::atomic::Ordering::Relaxed),
+    }
+}
+
+/// Zero the counters (tests only).
+pub fn reset_jit_stats() {
+    COMPILED_RUNS.store(0, std::sync::atomic::Ordering::Relaxed);
+    VM_FALLBACKS.store(0, std::sync::atomic::Ordering::Relaxed);
+    FALLBACK_LOGGED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(feature = "jit")]
+pub(crate) fn note_compiled_run() {
+    COMPILED_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn note_vm_fallback(reason: &str) {
+    VM_FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if !FALLBACK_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!(
+            "pyne: backend=auto: falling back to the VM for this run ({reason}); \
+             further fallbacks in this process are logged once only"
+        );
+    }
+}
+
 /// Output of a full bar-loop run: per-bar output values plus everything a
 /// host needs to consume the run: recorded plot calls (`plots`, one record
 /// per call site execution, in execution order, each with its bar index), the
@@ -3751,6 +3848,11 @@ pub struct EvalOptions {
     /// Empty by default; empty maps add one hash lookup per `input.*`
     /// call and nothing else.
     pub input_overrides: std::collections::HashMap<String, crate::sweep::InputScalar>,
+    /// Which backend executes the bar loop (phase 6b). Defaults from the
+    /// `PYNE_BACKEND` environment variable (`vm` | `auto` | `compiled`);
+    /// unset means `vm`. An unknown value is a hard error at construction
+    /// (panic in [`Default`]), never a silent fall-through to the VM.
+    pub backend: Backend,
 }
 
 impl Default for EvalOptions {
@@ -3759,6 +3861,7 @@ impl Default for EvalOptions {
             library_paths: Vec::new(),
             random_seed: DEFAULT_RANDOM_SEED,
             input_overrides: std::collections::HashMap::new(),
+            backend: Backend::from_env(),
         }
     }
 }
@@ -3776,6 +3879,7 @@ impl EvalOptions {
             library_paths: paths,
             random_seed: DEFAULT_RANDOM_SEED,
             input_overrides: std::collections::HashMap::new(),
+            backend: Backend::Vm,
         }
     }
 

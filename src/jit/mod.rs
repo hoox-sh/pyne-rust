@@ -13,7 +13,11 @@
 //!   used to measure the per-bar loop overhead before any real lowering
 //!   work starts. This is the kill-gate measurement (§8 of the design doc).
 
+mod compile;
 pub mod floor;
+
+pub(crate) use compile::run_compiled;
+pub use compile::{CompileError, CompiledModule};
 
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};

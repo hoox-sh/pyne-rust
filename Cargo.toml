@@ -30,6 +30,10 @@ harness = false
 name = "jit_floor"
 harness = false
 required-features = ["jit"]
+[[bench]]
+name = "jit_ema"
+harness = false
+required-features = ["jit"]
 
 # Phase 2b-2a: release profile. No `panic = "abort"` (tests and error paths
 # rely on unwinding). `target-cpu=native` is deliberately NOT set here; for a

@@ -810,6 +810,52 @@ pub fn eval_bars_module(
     timeframe: &str,
     options: &crate::eval::EvalOptions,
 ) -> Result<crate::eval::EvalOutput, EvalError> {
+    match options.backend {
+        crate::eval::Backend::Vm => eval_bars_module_vm(module, bars, timeframe, options),
+        crate::eval::Backend::Compiled => {
+            // Compiled is mandatory: eligibility/JIT failures are hard
+            // errors, never a silent fallback (phase 6a §3.6).
+            #[cfg(feature = "jit")]
+            {
+                crate::jit::run_compiled(module, bars)
+            }
+            #[cfg(not(feature = "jit"))]
+            {
+                let _ = (module, bars, timeframe, options);
+                Err(EvalError {
+                    message: "compiled backend requested (backend=compiled) but this build has no `jit` feature (rebuild with --features jit)".to_string(),
+                    span: None,
+                })
+            }
+        }
+        crate::eval::Backend::Auto => {
+            #[cfg(feature = "jit")]
+            {
+                match crate::jit::run_compiled(module, bars) {
+                    Ok(out) => {
+                        crate::eval::note_compiled_run();
+                        return Ok(out);
+                    }
+                    Err(e) => crate::eval::note_vm_fallback(&e.message),
+                }
+            }
+            #[cfg(not(feature = "jit"))]
+            {
+                crate::eval::note_vm_fallback("this build has no `jit` feature");
+            }
+            eval_bars_module_vm(module, bars, timeframe, options)
+        }
+    }
+}
+
+/// The VM implementation of the bar loop. Unchanged by the phase 6b
+/// backend work — this is the reference the compiled backend must match.
+fn eval_bars_module_vm(
+    module: &Module,
+    bars: &[crate::eval::Bar],
+    timeframe: &str,
+    options: &crate::eval::EvalOptions,
+) -> Result<crate::eval::EvalOutput, EvalError> {
     let timeframe = crate::eval::normalize_timeframe(timeframe);
     let opens: Vec<f64> = bars.iter().map(|b| b.open).collect();
     let highs: Vec<f64> = bars.iter().map(|b| b.high).collect();
