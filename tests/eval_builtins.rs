@@ -105,8 +105,8 @@ fn builtins_golden_matches_pyne() {
             (Expected::Int(e), Ok(Value::Bool(a))) => *e == *a as i64,
             (Expected::Float(e), Ok(Value::Float(a))) => *e == *a,
             (Expected::Bool(e), Ok(Value::Bool(a))) => e == a,
-            (Expected::Str(e), Ok(Value::Str(a))) => e == a,
-            (Expected::Color(e), Ok(Value::Color(a))) => e == a,
+            (Expected::Str(e), Ok(Value::Str(a))) => e.as_str() == a.as_ref(),
+            (Expected::Color(e), Ok(Value::Color(a))) => e.as_str() == a.as_ref(),
             (Expected::Na, Ok(Value::Na)) => true,
             (exp, got) => {
                 failures.push(format!("{id} [{expr}]: expected {exp:?}, got {got:?}"));
@@ -227,7 +227,7 @@ fn input_accepts_named_metadata() {
     );
     assert_eq!(
         run("input.string('x', title='T', tooltip='tip')\n"),
-        Value::Str("x".into())
+        Value::Str(std::rc::Rc::from("x"))
     );
 }
 
@@ -248,7 +248,7 @@ fn input_named_defval_int_float_bool_string() {
     assert_eq!(run("input.bool(defval=true)\n"), Value::Bool(true));
     assert_eq!(
         run("input.string(defval='abc')\n"),
-        Value::Str("abc".into())
+        Value::Str(std::rc::Rc::from("abc"))
     );
     // written order does not matter
     assert_eq!(run("input.int(title='Len', defval=20)\n"), Value::Int(20));
@@ -269,10 +269,13 @@ fn input_named_defval_missing_uses_builtin_default() {
     assert_eq!(run("input.int(minval=1)\n"), Value::Int(0));
     assert_eq!(run("input.float(minval=0.0)\n"), Value::Float(0.0));
     assert_eq!(run("input.bool(title='T')\n"), Value::Bool(false));
-    assert_eq!(run("input.string(title='T')\n"), Value::Str(String::new()));
+    assert_eq!(
+        run("input.string(title='T')\n"),
+        Value::Str(std::rc::Rc::from(String::new()))
+    );
     assert_eq!(
         run("input.color(title='T')\n"),
-        Value::Str("#000000".into())
+        Value::Str(std::rc::Rc::from("#000000"))
     );
 }
 
@@ -281,7 +284,7 @@ fn input_positional_wins_over_named_defval() {
     assert_eq!(run("input.int(7, defval=20)\n"), Value::Int(7));
     assert_eq!(
         run("input.string('a', defval='b')\n"),
-        Value::Str("a".into())
+        Value::Str(std::rc::Rc::from("a"))
     );
     assert_eq!(run("input.bool(true, defval=false)\n"), Value::Bool(true));
 }
@@ -296,7 +299,7 @@ fn input_unknown_kwarg_dropped_like_pyne() {
     assert_eq!(run("input.int(defval=20, display=1)\n"), Value::Int(20));
     assert_eq!(
         run("input.string(defval='x', options=7)\n"),
-        Value::Str("x".into())
+        Value::Str(std::rc::Rc::from("x"))
     );
     assert_eq!(
         run("input.float(1.5, title='T', bogus=true, minval=0.0)\n"),
@@ -311,8 +314,14 @@ fn input_positional_only_unchanged() {
     assert_eq!(run("input.int(2.5)\n"), Value::Float(2.5));
     assert_eq!(run("input.float()\n"), Value::Float(0.0));
     assert_eq!(run("input.bool()\n"), Value::Bool(false));
-    assert_eq!(run("input.string()\n"), Value::Str(String::new()));
-    assert_eq!(run("input.color()\n"), Value::Str("#000000".into()));
+    assert_eq!(
+        run("input.string()\n"),
+        Value::Str(std::rc::Rc::from(String::new()))
+    );
+    assert_eq!(
+        run("input.color()\n"),
+        Value::Str(std::rc::Rc::from("#000000"))
+    );
 }
 
 #[test]
@@ -322,10 +331,16 @@ fn bare_input_routes_by_defval_type() {
     assert_eq!(run("input(20)\n"), Value::Int(20));
     assert_eq!(run("input(2.5)\n"), Value::Float(2.5));
     assert_eq!(run("input(true)\n"), Value::Bool(true));
-    assert_eq!(run("input('hello')\n"), Value::Str("hello".into()));
+    assert_eq!(
+        run("input('hello')\n"),
+        Value::Str(std::rc::Rc::from("hello"))
+    );
     assert_eq!(run("input(defval=20)\n"), Value::Int(20));
     assert_eq!(run("input(defval=20, title='Len')\n"), Value::Int(20));
-    assert_eq!(run("input(defval='x', minval=0)\n"), Value::Str("x".into()));
+    assert_eq!(
+        run("input(defval='x', minval=0)\n"),
+        Value::Str(std::rc::Rc::from("x"))
+    );
     // written order does not matter
     assert_eq!(run("input(title='Len', defval=20)\n"), Value::Int(20));
     // unknown kwargs dropped (PYNE parity)
@@ -373,61 +388,67 @@ fn math_sum_variadic_extension() {
 fn tostring_format_patterns() {
     assert_eq!(
         run("str.tostring(1234.5, '#.##')\n"),
-        Value::Str("1234.5".into())
+        Value::Str(std::rc::Rc::from("1234.5"))
     );
     assert_eq!(
         run("str.tostring(2.5, '0.00')\n"),
-        Value::Str("2.50".into())
+        Value::Str(std::rc::Rc::from("2.50"))
     );
     assert_eq!(
         run("str.tostring(1234567.891, '#,###.##')\n"),
-        Value::Str("1,234,567.89".into())
+        Value::Str(std::rc::Rc::from("1,234,567.89"))
     );
     assert_eq!(
         run("str.tostring(0.125, '#.##%')\n"),
-        Value::Str("0.12%".into())
+        Value::Str(std::rc::Rc::from("0.12%"))
     );
     assert_eq!(
         run("str.tostring(2.675, '#.##')\n"),
-        Value::Str("2.67".into())
+        Value::Str(std::rc::Rc::from("2.67"))
     );
-    assert_eq!(run("str.tostring(1000, '#')\n"), Value::Str("1000".into()));
+    assert_eq!(
+        run("str.tostring(1000, '#')\n"),
+        Value::Str(std::rc::Rc::from("1000"))
+    );
 }
 
 #[test]
 fn str_replace_occurrences() {
     assert_eq!(
         run("str.replace('aaa', 'a', 'x', 0)\n"),
-        Value::Str("xaa".into())
+        Value::Str(std::rc::Rc::from("xaa"))
     );
     assert_eq!(
         run("str.replace('aaa', 'a', 'x', 1)\n"),
-        Value::Str("axa".into())
+        Value::Str(std::rc::Rc::from("axa"))
     );
     assert_eq!(
         run("str.replace('aaa', 'a', 'x', 2)\n"),
-        Value::Str("aax".into())
+        Value::Str(std::rc::Rc::from("aax"))
     );
     assert_eq!(
         run("str.replace('aaa', 'a', 'x', 5)\n"),
-        Value::Str("aaa".into())
+        Value::Str(std::rc::Rc::from("aaa"))
     );
     assert_eq!(
         run("str.replace('abc', '', '-')\n"),
-        Value::Str("-abc".into())
+        Value::Str(std::rc::Rc::from("-abc"))
     );
 }
 
 #[test]
 fn str_format_out_of_range_is_empty() {
-    assert_eq!(run("str.format('{2}', 'a', 'b')\n"), Value::Str("".into()));
+    assert_eq!(
+        run("str.format('{2}', 'a', 'b')\n"),
+        Value::Str(std::rc::Rc::from(""))
+    );
     assert_eq!(
         run("str.format('{1}-{0}', 'a', 'b')\n"),
-        Value::Str("b-a".into())
+        Value::Str(std::rc::Rc::from("b-a"))
     );
     assert_eq!(
         run("str.format('no placeholders')\n"),
-        Value::Str("no placeholders".into())
+        Value::Str(std::rc::Rc::from("no placeholders"))
     );
 }
 
@@ -435,20 +456,23 @@ fn str_format_out_of_range_is_empty() {
 fn substring_python_slicing() {
     assert_eq!(
         run("str.substring('hello', 1, 4)\n"),
-        Value::Str("ell".into())
+        Value::Str(std::rc::Rc::from("ell"))
     );
     assert_eq!(
         run("str.substring('hello', -3)\n"),
-        Value::Str("llo".into())
+        Value::Str(std::rc::Rc::from("llo"))
     );
     assert_eq!(
         run("str.substring('hello', 2, -1)\n"),
-        Value::Str("ll".into())
+        Value::Str(std::rc::Rc::from("ll"))
     );
-    assert_eq!(run("str.substring('hello', 9, 1)\n"), Value::Str("".into()));
+    assert_eq!(
+        run("str.substring('hello', 9, 1)\n"),
+        Value::Str(std::rc::Rc::from(""))
+    );
     assert_eq!(
         run("str.substring('日本語', 1, 2)\n"),
-        Value::Str("本".into())
+        Value::Str(std::rc::Rc::from("本"))
     );
 }
 
@@ -461,11 +485,26 @@ fn str_length_counts_codepoints_not_bytes() {
 
 #[test]
 fn tostring_special_values() {
-    assert_eq!(run("str.tostring(true)\n"), Value::Str("True".into()));
-    assert_eq!(run("str.tostring(false)\n"), Value::Str("False".into()));
-    assert_eq!(run("str.tostring(na)\n"), Value::Str("NaN".into()));
-    assert_eq!(run("str.tostring(2.0)\n"), Value::Str("2.0".into()));
-    assert_eq!(run("str.tostring(1e16)\n"), Value::Str("1e+16".into()));
+    assert_eq!(
+        run("str.tostring(true)\n"),
+        Value::Str(std::rc::Rc::from("True"))
+    );
+    assert_eq!(
+        run("str.tostring(false)\n"),
+        Value::Str(std::rc::Rc::from("False"))
+    );
+    assert_eq!(
+        run("str.tostring(na)\n"),
+        Value::Str(std::rc::Rc::from("NaN"))
+    );
+    assert_eq!(
+        run("str.tostring(2.0)\n"),
+        Value::Str(std::rc::Rc::from("2.0"))
+    );
+    assert_eq!(
+        run("str.tostring(1e16)\n"),
+        Value::Str(std::rc::Rc::from("1e+16"))
+    );
 }
 
 // ─────────────────────────────────────────────── na / nz
@@ -477,7 +516,7 @@ fn nz_replacement_semantics() {
     assert_na(run("nz(na, na)\n"));
     assert_eq!(run("nz(0)\n"), Value::Int(0));
     assert_eq!(run("nz(false)\n"), Value::Bool(false));
-    assert_eq!(run("nz('')\n"), Value::Str("".into()));
+    assert_eq!(run("nz('')\n"), Value::Str(std::rc::Rc::from("")));
 }
 
 #[test]
@@ -498,12 +537,18 @@ fn input_defaults_passthrough() {
     assert_eq!(run("input.float()\n"), Value::Float(0.0));
     assert!(run_err("input.float(na)\n").message.contains("input.float"));
     assert_eq!(run("input.bool()\n"), Value::Bool(false));
-    assert_eq!(run("input.string()\n"), Value::Str(String::new()));
-    assert_eq!(run("input.string(5)\n"), Value::Str("5".into()));
-    assert_eq!(run("input.color()\n"), Value::Str("#000000".into()));
+    assert_eq!(
+        run("input.string()\n"),
+        Value::Str(std::rc::Rc::from(String::new()))
+    );
+    assert_eq!(run("input.string(5)\n"), Value::Str(std::rc::Rc::from("5")));
+    assert_eq!(
+        run("input.color()\n"),
+        Value::Str(std::rc::Rc::from("#000000"))
+    );
     assert_eq!(
         run("input.color(#ff0000)\n"),
-        Value::Color("#ff0000".into())
+        Value::Color(std::rc::Rc::from("#ff0000"))
     );
 }
 
@@ -538,67 +583,115 @@ fn nz_named_args_rejected_other_builtins_too() {
 
 #[test]
 fn format_constants_resolve() {
-    assert_eq!(run("format.mintick\n"), Value::Str("mintick".into()));
-    assert_eq!(run("format.price\n"), Value::Str("price".into()));
-    assert_eq!(run("format.volume\n"), Value::Str("volume".into()));
-    assert_eq!(run("format.percent\n"), Value::Str("percent".into()));
-    assert_eq!(run("format.inherit\n"), Value::Str("inherit".into()));
+    assert_eq!(
+        run("format.mintick\n"),
+        Value::Str(std::rc::Rc::from("mintick"))
+    );
+    assert_eq!(
+        run("format.price\n"),
+        Value::Str(std::rc::Rc::from("price"))
+    );
+    assert_eq!(
+        run("format.volume\n"),
+        Value::Str(std::rc::Rc::from("volume"))
+    );
+    assert_eq!(
+        run("format.percent\n"),
+        Value::Str(std::rc::Rc::from("percent"))
+    );
+    assert_eq!(
+        run("format.inherit\n"),
+        Value::Str(std::rc::Rc::from("inherit"))
+    );
     let err = run_err("format.bogus\n");
     assert!(err.message.contains("format.bogus"), "{err}");
 }
 
 #[test]
 fn currency_constants_resolve_to_member_name() {
-    assert_eq!(run("currency.USD\n"), Value::Str("USD".into()));
-    assert_eq!(run("currency.EUR\n"), Value::Str("EUR".into()));
-    assert_eq!(run("currency.GBP\n"), Value::Str("GBP".into()));
-    assert_eq!(run("currency.JPY\n"), Value::Str("JPY".into()));
-    assert_eq!(run("currency.NONE\n"), Value::Str("NONE".into()));
-    assert_eq!(run("currency.USDT\n"), Value::Str("USDT".into()));
+    assert_eq!(run("currency.USD\n"), Value::Str(std::rc::Rc::from("USD")));
+    assert_eq!(run("currency.EUR\n"), Value::Str(std::rc::Rc::from("EUR")));
+    assert_eq!(run("currency.GBP\n"), Value::Str(std::rc::Rc::from("GBP")));
+    assert_eq!(run("currency.JPY\n"), Value::Str(std::rc::Rc::from("JPY")));
+    assert_eq!(
+        run("currency.NONE\n"),
+        Value::Str(std::rc::Rc::from("NONE"))
+    );
+    assert_eq!(
+        run("currency.USDT\n"),
+        Value::Str(std::rc::Rc::from("USDT"))
+    );
 }
 
 #[test]
 fn strategy_declaration_constants_resolve() {
     assert_eq!(
         run("strategy.percent_of_equity\n"),
-        Value::Str("percent_of_equity".into())
+        Value::Str(std::rc::Rc::from("percent_of_equity"))
     );
-    assert_eq!(run("strategy.fixed\n"), Value::Str("fixed".into()));
-    assert_eq!(run("strategy.cash\n"), Value::Str("cash".into()));
-    assert_eq!(run("strategy.long\n"), Value::Str("long".into()));
-    assert_eq!(run("strategy.short\n"), Value::Str("short".into()));
+    assert_eq!(
+        run("strategy.fixed\n"),
+        Value::Str(std::rc::Rc::from("fixed"))
+    );
+    assert_eq!(
+        run("strategy.cash\n"),
+        Value::Str(std::rc::Rc::from("cash"))
+    );
+    assert_eq!(
+        run("strategy.long\n"),
+        Value::Str(std::rc::Rc::from("long"))
+    );
+    assert_eq!(
+        run("strategy.short\n"),
+        Value::Str(std::rc::Rc::from("short"))
+    );
     assert_eq!(
         run("strategy.commission.percent\n"),
-        Value::Str("percent".into())
+        Value::Str(std::rc::Rc::from("percent"))
     );
     assert_eq!(
         run("strategy.commission.cash_per_order\n"),
-        Value::Str("cash_per_order".into())
+        Value::Str(std::rc::Rc::from("cash_per_order"))
     );
     assert_eq!(
         run("strategy.commission.cash_per_contract\n"),
-        Value::Str("cash_per_contract".into())
+        Value::Str(std::rc::Rc::from("cash_per_contract"))
     );
-    assert_eq!(run("strategy.oca.none\n"), Value::Str("none".into()));
-    assert_eq!(run("strategy.oca.cancel\n"), Value::Str("cancel".into()));
-    assert_eq!(run("strategy.oca.reduce\n"), Value::Str("reduce".into()));
-    assert_eq!(run("strategy.direction.long\n"), Value::Str("long".into()));
+    assert_eq!(
+        run("strategy.oca.none\n"),
+        Value::Str(std::rc::Rc::from("none"))
+    );
+    assert_eq!(
+        run("strategy.oca.cancel\n"),
+        Value::Str(std::rc::Rc::from("cancel"))
+    );
+    assert_eq!(
+        run("strategy.oca.reduce\n"),
+        Value::Str(std::rc::Rc::from("reduce"))
+    );
+    assert_eq!(
+        run("strategy.direction.long\n"),
+        Value::Str(std::rc::Rc::from("long"))
+    );
     assert_eq!(
         run("strategy.direction.short\n"),
-        Value::Str("short".into())
+        Value::Str(std::rc::Rc::from("short"))
     );
-    assert_eq!(run("strategy.direction.all\n"), Value::Str("all".into()));
+    assert_eq!(
+        run("strategy.direction.all\n"),
+        Value::Str(std::rc::Rc::from("all"))
+    );
     assert_eq!(
         run("strategy.avg_price_stock\n"),
-        Value::Str("stock".into())
+        Value::Str(std::rc::Rc::from("stock"))
     );
     assert_eq!(
         run("strategy.avg_price_futures\n"),
-        Value::Str("futures".into())
+        Value::Str(std::rc::Rc::from("futures"))
     );
     assert_eq!(
         run("strategy.avg_price_inverse\n"),
-        Value::Str("inverse".into())
+        Value::Str(std::rc::Rc::from("inverse"))
     );
 }
 
@@ -651,7 +744,7 @@ fn color_named_constants_resolve() {
     for (expr, hex) in cases {
         assert_eq!(
             run(&format!("{expr}\n")),
-            Value::Color(hex.to_string()),
+            Value::Color(std::rc::Rc::from(hex.to_string())),
             "{expr}"
         );
     }
@@ -663,30 +756,30 @@ fn color_named_constants_resolve() {
 fn color_rgb_builds_colors() {
     assert_eq!(
         run("color.rgb(255, 0, 0)\n"),
-        Value::Color("#ff0000".into())
+        Value::Color(std::rc::Rc::from("#ff0000"))
     );
     assert_eq!(
         run("color.rgb(242, 54, 69)\n"),
-        Value::Color("#f23645".into())
+        Value::Color(std::rc::Rc::from("#f23645"))
     );
     // transp: 100 → alpha 0 (8-digit hex), 50 → alpha round(255 * 0.5) = 128 = 0x80
     assert_eq!(
         run("color.rgb(255, 0, 0, 100)\n"),
-        Value::Color("#ff000000".into())
+        Value::Color(std::rc::Rc::from("#ff000000"))
     );
     assert_eq!(
         run("color.rgb(255, 0, 0, 50)\n"),
-        Value::Color("#ff000080".into())
+        Value::Color(std::rc::Rc::from("#ff000080"))
     );
     // out-of-range channels clamp
     assert_eq!(
         run("color.rgb(300, -5, 0)\n"),
-        Value::Color("#ff0000".into())
+        Value::Color(std::rc::Rc::from("#ff0000"))
     );
     // explicit alpha (a) wins over transp
     assert_eq!(
         run("color.rgb(255, 0, 0, 100, 255)\n"),
-        Value::Color("#ff0000".into())
+        Value::Color(std::rc::Rc::from("#ff0000"))
     );
     // na channel propagates na
     assert_na(run("color.rgb(na, 0, 0)\n"));
@@ -698,30 +791,33 @@ fn color_rgb_builds_colors() {
 fn color_new_applies_transp() {
     assert_eq!(
         run("color.new(#ff0000, 0)\n"),
-        Value::Color("#ff0000".into())
+        Value::Color(std::rc::Rc::from("#ff0000"))
     );
     // PYNE color.new truncates: 255 * (1 - 75/100) = 63.75 → 63 = 0x3f
     assert_eq!(
         run("color.new(#ff0000, 75)\n"),
-        Value::Color("#ff00003f".into())
+        Value::Color(std::rc::Rc::from("#ff00003f"))
     );
     assert_eq!(
         run("color.new(color.red, 100)\n"),
-        Value::Color("#f2364500".into())
+        Value::Color(std::rc::Rc::from("#f2364500"))
     );
     // na color → na
     assert_na(run("color.new(na, 50)\n"));
     // named color as string
-    assert_eq!(run("color.new('red', 0)\n"), Value::Color("#f23645".into()));
+    assert_eq!(
+        run("color.new('red', 0)\n"),
+        Value::Color(std::rc::Rc::from("#f23645"))
+    );
     // named constant as value
     assert_eq!(
         run("color.new(color.teal, 0)\n"),
-        Value::Color("#089981".into())
+        Value::Color(std::rc::Rc::from("#089981"))
     );
     // na transp keeps the source alpha
     assert_eq!(
         run("color.new(#ff0000, na)\n"),
-        Value::Color("#ff0000".into())
+        Value::Color(std::rc::Rc::from("#ff0000"))
     );
     // invalid color string errors
     assert!(run_err("color.new('notacolor')\n")

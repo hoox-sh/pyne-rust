@@ -188,9 +188,12 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Bool(bool),
-    Str(String),
+    /// Interned-ish string payload: shared immutable buffer. Cloning a
+    /// `Str` value bumps a refcount instead of copying bytes, which is what
+    /// makes the per-bar `Op::Const` of string literals allocation-free.
+    Str(std::rc::Rc<str>),
     /// `#rrggbb` / `#rrggbbaa`, carried as the literal text (no normalization).
-    Color(String),
+    Color(std::rc::Rc<str>),
     Na,
     Function(std::rc::Rc<FunctionDef>),
     /// A Pine array: reference semantics (aliased on clone), ordered, mutable.
@@ -497,15 +500,35 @@ pub(crate) struct VarKey {
 /// Shared buffer for one series-producing expression site (span-keyed).
 /// Slots are absolute bar indices; a site may write the same bar's slot
 /// more than once (loops) — last write wins, like an ordinary variable.
+/// `series` caches the `Series` view over `buf` so per-bar writes hand out
+/// an `Rc` clone instead of allocating a fresh `Series` each bar.
 #[derive(Debug)]
 pub(crate) struct SeriesSite {
     pub buf: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    pub series: std::rc::Rc<Series>,
+}
+
+/// A snapshot of the last script declaration the run executed
+/// (`indicator`/`study`/`strategy`/`library`), used by the VM to skip the
+/// whole re-declaration path when the declaration is re-executed unchanged
+/// on a later bar. Pine re-executes declaration statements every bar; the
+/// keyword/arguments are compile-time constants in practice. Compared by
+/// value (`args`, then each `Named` site binding in written order) — a
+/// mismatch falls back to the full declaration path, so semantics are
+/// unchanged, and NaN arguments simply never hit the cache.
+#[derive(Debug)]
+pub(crate) struct DeclCache {
+    pub tag: &'static str,
+    pub args: Vec<Value>,
+    pub named: Vec<(String, Value)>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct BarSession {
     /// var-declaration (span, call site) → persisted value (survives across bars).
     persist: std::collections::HashMap<VarKey, Value>,
+    /// See [`DeclCache`].
+    pub(crate) decl_cache: Option<DeclCache>,
     /// Per-call-site ta.* state, keyed by the call's span start.
     ta: std::collections::HashMap<u64, crate::eval::ta::TaState>,
     /// Per-bar memo: call-site → (bar index, result).
@@ -586,6 +609,37 @@ impl BarSession {
     pub(crate) fn persist_set(&mut self, key: VarKey, v: Value) {
         self.persist.insert(key, v);
     }
+}
+
+/// Borrow-only check for the script-declaration fast path: is `args` (plus
+/// the `Named` bindings in `site`, in written order) identical to the cached
+/// declaration? No allocation either way; a mismatch just means "run the
+/// normal declaration path". Series-typed arguments compare by current
+/// value, so a declaration reading a moving series never hits this cache —
+/// it takes the full path, as it must.
+pub(crate) fn decl_cache_matches(
+    sess: &BarSession,
+    tag: &str,
+    args: &[Value],
+    site: &[crate::ir::ArgBinding],
+    strings: &[String],
+) -> bool {
+    let Some(cache) = &sess.decl_cache else {
+        return false;
+    };
+    if cache.tag != tag || cache.args.len() != args.len() || cache.args[..] != args[..] {
+        return false;
+    }
+    let mut cached = cache.named.iter();
+    for (i, binding) in site.iter().enumerate() {
+        if let crate::ir::ArgBinding::Named(idx) = binding {
+            match cached.next() {
+                Some((k, v)) if k == &strings[*idx as usize] && *v == args[i] => {}
+                _ => return false,
+            }
+        }
+    }
+    cached.next().is_none()
 }
 
 /// Hard cap on nested function calls. PYNE has no limit (it hits Python's
@@ -901,6 +955,22 @@ impl Env {
         self.bar_meta.as_ref().map(|m| m.index).unwrap_or(0)
     }
 
+    /// Total bars in the run (`1` for single-shot `eval_script`). Used to
+    /// pre-size series buffers so they never re-allocate during the run.
+    pub(crate) fn bar_total(&self) -> usize {
+        self.bar_meta.as_ref().map(|m| m.total).unwrap_or(1).max(1)
+    }
+
+    /// Advance the bar position without allocating a new `BarMeta` (the
+    /// timeframe string is kept). Used by the bar loops, which mutate the
+    /// index/prev_time in place once per bar.
+    pub(crate) fn set_bar_position(&mut self, index: usize, prev_time: Option<i64>) {
+        if let Some(meta) = self.bar_meta.as_mut() {
+            meta.index = index;
+            meta.prev_time = prev_time;
+        }
+    }
+
     /// Cloned bar metadata (index/total/timeframe/prev_time).
     pub(crate) fn bar_meta_cloned(&self) -> BarMeta {
         self.bar_meta.clone().unwrap_or_default()
@@ -999,7 +1069,7 @@ fn soft_str(v: &Value) -> String {
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         Value::Int(i) => i.to_string(),
         Value::Float(f) => crate::ast::py_repr_float(*f),
-        Value::Str(s) | Value::Color(s) => s.clone(),
+        Value::Str(s) | Value::Color(s) => s.to_string(),
         Value::Na => "na".to_string(), // unreachable: na is handled before concat
         Value::Function(func) => format!("<function {}>", func.name),
         Value::Namespace(ns) => format!("<namespace {ns}>"),
@@ -1114,7 +1184,11 @@ pub(crate) fn binop(op: BinOp, lhs: &Value, rhs: &Value) -> Result<Value, EvalEr
             BinOp::Add => {
                 if lhs.is_str_like() || rhs.is_str_like() {
                     // PYNE soft concat: any side may be number/bool/color
-                    Ok(Value::Str(format!("{}{}", soft_str(lhs), soft_str(rhs))))
+                    Ok(Value::Str(std::rc::Rc::from(format!(
+                        "{}{}",
+                        soft_str(lhs),
+                        soft_str(rhs)
+                    ))))
                 } else {
                     Ok(Value::Na) // e.g. tuple operands — out of scope
                 }
@@ -1128,8 +1202,10 @@ pub(crate) fn binop(op: BinOp, lhs: &Value, rhs: &Value) -> Result<Value, EvalEr
                 };
                 if let Value::Str(s) | Value::Color(s) = s {
                     match n {
-                        Value::Int(i) => Ok(Value::Str(s.repeat((*i).max(0) as usize))),
-                        Value::Bool(b) => Ok(Value::Str(s.repeat(*b as usize))),
+                        Value::Int(i) => Ok(Value::Str(std::rc::Rc::from(
+                            s.repeat((*i).max(0) as usize),
+                        ))),
+                        Value::Bool(b) => Ok(Value::Str(std::rc::Rc::from(s.repeat(*b as usize)))),
                         _ => Ok(Value::Na),
                     }
                 } else {
@@ -1688,7 +1764,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                 }
                 Value::Builtin(tag) => {
                     if tag.starts_with("strategy.") {
-                        let v = strategy::call(tag, positional, named, call.span, env)?;
+                        let v = strategy::call(tag, &positional, named, call.span, env)?;
                         return Ok(Flow::Value(Some(v)));
                     }
                     if plots::tag_is_plot(tag) {
@@ -1724,22 +1800,22 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     let any_series = positional.iter().any(value_is_series);
                     let span_key = (call.span.start, call.span.end);
                     if let Some(rest) = tag.strip_prefix("timeframe.") {
-                        let v = timeframe::call(rest, positional, call.span, env)?;
+                        let v = timeframe::call(rest, &positional, call.span, env)?;
                         return Ok(Flow::Value(Some(maybe_wrap_series(
                             env, span_key, any_series, v,
                         ))));
                     }
                     if let Some(rest) = tag.strip_prefix("ta.") {
-                        let v = ta::call(rest, positional, call.span, env)?;
+                        let v = ta::call(rest, &positional, call.span, env)?;
                         return Ok(Flow::Value(Some(maybe_wrap_series(
                             env, span_key, any_series, v,
                         ))));
                     }
                     let v = if is_input {
                         let close = env.get("close").cloned().unwrap_or(Value::Na);
-                        builtins::call_input(tag, positional, named, call.span, close)?
+                        builtins::call_input(tag, &positional, named, call.span, close)?
                     } else {
-                        builtins::call_builtin_named(tag, positional, named, call.span, env)?
+                        builtins::call_builtin_named(tag, &positional, named, call.span, env)?
                     };
                     Ok(Flow::Value(Some(maybe_wrap_series(
                         env, span_key, any_series, v,
@@ -1756,7 +1832,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     pos.push(*recv);
                     pos.extend(positional);
                     Ok(Flow::Value(Some(builtins::call_builtin(
-                        tag, pos, call.span, env,
+                        tag, &pos, call.span, env,
                     )?)))
                 }
                 Value::Namespace(ns) => {
@@ -1767,7 +1843,8 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         let any_series = positional.iter().any(value_is_series);
                         let span_key = (call.span.start, call.span.end);
                         let close = env.get("close").cloned().unwrap_or(Value::Na);
-                        let v = builtins::call_input("input", positional, named, call.span, close)?;
+                        let v =
+                            builtins::call_input("input", &positional, named, call.span, close)?;
                         return Ok(Flow::Value(Some(maybe_wrap_series(
                             env, span_key, any_series, v,
                         ))));
@@ -2022,14 +2099,14 @@ fn eval_strict(expr: &Expr, env: &mut Env) -> Result<Value, EvalError> {
 fn const_value(c: &Constant) -> Value {
     if c.kind.as_deref() == Some("#") {
         if let ConstantValue::Str(s) = &c.value {
-            return Value::Color(s.clone());
+            return Value::Color(std::rc::Rc::from(s.clone()));
         }
     }
     match &c.value {
         ConstantValue::Int(i) => Value::Int(*i),
         ConstantValue::Float(f) => Value::Float(*f),
         ConstantValue::Bool(b) => Value::Bool(*b),
-        ConstantValue::Str(s) => Value::Str(s.clone()),
+        ConstantValue::Str(s) => Value::Str(std::rc::Rc::from(s.clone())),
     }
 }
 
@@ -2893,20 +2970,26 @@ pub(crate) fn make_series_typed(env: &mut Env, site: (usize, usize), value: Valu
 }
 
 fn make_series_slot(env: &mut Env, site: (usize, usize), slot: Slot) -> Value {
-    let bar = env.bar_index() as u64;
+    let bar = env.bar_index();
+    let total = env.bar_total();
     match env.session.as_ref().map(std::rc::Rc::clone) {
         Some(sess) => {
             let mut sess = sess.borrow_mut();
-            let bar = bar as usize;
-            let entry = sess.series_sites.entry(site).or_insert_with(|| SeriesSite {
-                buf: std::rc::Rc::new(std::cell::RefCell::new(vec![Slot::Na; bar + 1])),
+            let entry = sess.series_sites.entry(site).or_insert_with(|| {
+                let mut v = Vec::with_capacity(total.max(bar + 1));
+                v.resize(bar + 1, Slot::Na);
+                let buf = std::rc::Rc::new(std::cell::RefCell::new(v));
+                SeriesSite {
+                    series: Series::from_buf(std::rc::Rc::clone(&buf)),
+                    buf,
+                }
             });
             let mut b = entry.buf.borrow_mut();
             if b.len() <= bar {
                 b.resize(bar + 1, Slot::Na);
             }
             b[bar] = slot; // last write wins within the bar (loops)
-            Value::Series(Series::from_buf(std::rc::Rc::clone(&entry.buf)))
+            Value::Series(std::rc::Rc::clone(&entry.series))
         }
         None => Value::Series(Series::from_buf(std::rc::Rc::new(std::cell::RefCell::new(
             vec![slot],
@@ -2933,16 +3016,26 @@ pub(crate) fn slot_of_value(v: &Value) -> Option<Slot> {
 /// detached series elsewhere.
 pub(crate) fn tracked_bind(env: &mut Env, key: VarKey, value: Value) -> Value {
     let bar = env.bar_index();
+    let total = env.bar_total();
     let slot = slot_of_value(&value);
     let write_slot = slot.unwrap_or(Slot::Na);
-    let buf = match env.session_rc() {
+    let (buf, series) = match env.session_rc() {
         Some(sess) => {
-            let buf = {
+            let (buf, series) = {
                 let mut s = sess.borrow_mut();
-                let site = s.tracked.entry(key).or_insert_with(|| SeriesSite {
-                    buf: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+                let site = s.tracked.entry(key).or_insert_with(|| {
+                    let mut v = Vec::with_capacity(total.max(bar + 1));
+                    v.resize(bar + 1, Slot::Na);
+                    let buf = std::rc::Rc::new(std::cell::RefCell::new(v));
+                    SeriesSite {
+                        series: Series::from_buf(std::rc::Rc::clone(&buf)),
+                        buf,
+                    }
                 });
-                std::rc::Rc::clone(&site.buf)
+                (
+                    std::rc::Rc::clone(&site.buf),
+                    std::rc::Rc::clone(&site.series),
+                )
             };
             {
                 let mut b = buf.borrow_mut();
@@ -2951,13 +3044,17 @@ pub(crate) fn tracked_bind(env: &mut Env, key: VarKey, value: Value) -> Value {
                 }
                 b[bar] = write_slot;
             }
-            buf
+            (buf, Some(series))
         }
-        None => std::rc::Rc::new(std::cell::RefCell::new(vec![write_slot])),
+        None => (
+            std::rc::Rc::new(std::cell::RefCell::new(vec![write_slot])),
+            None,
+        ),
     };
-    match slot {
-        Some(_) => Value::Series(Series::from_buf(buf)),
-        None => value,
+    match (slot, series) {
+        (Some(_), Some(series)) => Value::Series(series),
+        (Some(_), None) => Value::Series(Series::from_buf(buf)),
+        (None, _) => value,
     }
 }
 

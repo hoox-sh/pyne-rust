@@ -6,3 +6,10 @@ description = "Rust port of the PYNE Pine Script v6 toolchain (lexer, parser/AST
 license = "AGPL-3.0-or-later OR LicenseRef-Commercial"
 
 [dependencies]
+
+[dev-dependencies]
+criterion = "0.8.2"
+
+[[bench]]
+name = "engine"
+harness = false

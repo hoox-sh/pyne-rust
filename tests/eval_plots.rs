@@ -75,7 +75,10 @@ fn plot_title_positional_and_named() {
 
     let out = run_full("plot(close, \"Pos\", color=#ff0000, linewidth=2)\n");
     let opts = &out.plots[0].options;
-    assert!(opts.contains(&("color".to_string(), Value::Color("#ff0000".to_string()))));
+    assert!(opts.contains(&(
+        "color".to_string(),
+        Value::Color(std::rc::Rc::from("#ff0000".to_string()))
+    )));
     assert!(opts.contains(&("linewidth".to_string(), Value::Int(2))));
     assert_eq!(out.plots[0].title.as_deref(), Some("Pos"));
 }
@@ -111,8 +114,14 @@ fn plotshape_named_args_recorded() {
     let rec = &out.plots[0];
     assert_eq!(rec.kind, PlotKind::PlotShape);
     let opts = &rec.options;
-    assert!(opts.contains(&("style".to_string(), Value::Str("triangleup".to_string()))));
-    assert!(opts.contains(&("location".to_string(), Value::Str("belowbar".to_string()))));
+    assert!(opts.contains(&(
+        "style".to_string(),
+        Value::Str(std::rc::Rc::from("triangleup".to_string()))
+    )));
+    assert!(opts.contains(&(
+        "location".to_string(),
+        Value::Str(std::rc::Rc::from("belowbar".to_string()))
+    )));
     assert!(opts.contains(&("offset".to_string(), Value::Int(-1))));
 }
 
@@ -121,7 +130,9 @@ fn plotchar_positional_title_and_char() {
     let out = run_full("plotchar(close, \"mark\", \"A\")\n");
     assert_eq!(out.plots[0].kind, PlotKind::PlotChar);
     assert_eq!(out.plots[0].title.as_deref(), Some("mark"));
-    assert!(out.plots[0].values.contains(&Value::Str("A".to_string())));
+    assert!(out.plots[0]
+        .values
+        .contains(&Value::Str(std::rc::Rc::from("A".to_string()))));
 }
 
 #[test]
@@ -166,7 +177,10 @@ fn hline_records_price() {
     assert_eq!(rec.kind, PlotKind::HLine);
     assert_eq!(
         rec.values,
-        vec![Value::Float(42.5), Value::Str("mid".to_string())]
+        vec![
+            Value::Float(42.5),
+            Value::Str(std::rc::Rc::from("mid".to_string()))
+        ]
     );
     assert_eq!(rec.title.as_deref(), Some("mid"));
 }
@@ -225,7 +239,7 @@ fn bgcolor_records_and_returns_na() {
     assert_eq!(out.plots[0].kind, PlotKind::BgColor);
     assert_eq!(
         out.plots[0].values,
-        vec![Value::Color("#123456".to_string())]
+        vec![Value::Color(std::rc::Rc::from("#123456".to_string()))]
     );
     assert_all_na(&out.values);
 }
@@ -235,11 +249,11 @@ fn barcolor_records_conditional_color() {
     let out = run_full("barcolor(close > 12 ? #00ff00 : #ff0000)\n");
     assert_eq!(
         out.plots[0].values,
-        vec![Value::Color("#ff0000".to_string())]
+        vec![Value::Color(std::rc::Rc::from("#ff0000".to_string()))]
     );
     assert_eq!(
         out.plots[1].values,
-        vec![Value::Color("#00ff00".to_string())]
+        vec![Value::Color(std::rc::Rc::from("#00ff00".to_string()))]
     );
 }
 

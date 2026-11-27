@@ -203,11 +203,11 @@ fn array_equality_is_by_content() {
 fn array_literal_displays() {
     assert_eq!(
         run("str.tostring(array.from(1, 2, 3))\n"),
-        Value::Str("[1, 2, 3]".into())
+        Value::Str(std::rc::Rc::from("[1, 2, 3]"))
     );
     assert_eq!(
         run("str.tostring(array.new<int>())\n"),
-        Value::Str("[]".into())
+        Value::Str(std::rc::Rc::from("[]"))
     );
 }
 
@@ -223,7 +223,7 @@ fn nested_arrays() {
 fn push_returns_the_array() {
     assert_eq!(
         run("str.tostring(array.push(array.from(1), 2))\n"),
-        Value::Str("[1, 2]".into())
+        Value::Str(std::rc::Rc::from("[1, 2]"))
     );
 }
 
@@ -291,7 +291,7 @@ fn insert_inserts_and_returns_array() {
     ); // negative wraps
     assert_eq!(
         run("x = array.from(1, 2)\nstr.tostring(array.insert(x, 0, 0))\n"),
-        Value::Str("[0, 1, 2]".into())
+        Value::Str(std::rc::Rc::from("[0, 1, 2]"))
     );
 }
 
@@ -313,7 +313,7 @@ fn shift_removes_and_returns_first() {
     );
     assert_eq!(
         run("x = array.from(\"a\", \"b\")\narray.shift(x)\narray.get(x, 0)\n"),
-        Value::Str("b".into())
+        Value::Str(std::rc::Rc::from("b"))
     );
 }
 
@@ -346,7 +346,7 @@ fn unshift_prepends_and_returns_array() {
     );
     assert_eq!(
         run("x = array.from(2, 3)\nstr.tostring(array.unshift(x, 1))\n"),
-        Value::Str("[1, 2, 3]".into())
+        Value::Str(std::rc::Rc::from("[1, 2, 3]"))
     );
     // empty array
     assert_eq!(
@@ -356,7 +356,7 @@ fn unshift_prepends_and_returns_array() {
     // successive unshifts preserve reverse insertion order
     assert_eq!(
         run("x = array.from(3)\narray.unshift(x, 2)\narray.unshift(x, 1)\nstr.tostring(x)\n"),
-        Value::Str("[1, 2, 3]".into())
+        Value::Str(std::rc::Rc::from("[1, 2, 3]"))
     );
     // na element can be prepended and reads back as na
     assert_na(run(
@@ -378,7 +378,7 @@ fn unshift_arity_and_type_errors() {
 fn shift_unshift_roundtrip_restores_order() {
     assert_eq!(
         run("x = array.from(1, 2, 3)\narray.unshift(x, array.shift(x))\nstr.tostring(x)\n"),
-        Value::Str("[1, 2, 3]".into())
+        Value::Str(std::rc::Rc::from("[1, 2, 3]"))
     );
 }
 
@@ -386,11 +386,11 @@ fn shift_unshift_roundtrip_restores_order() {
 fn join_defaults_to_empty_separator() {
     assert_eq!(
         run("array.join(array.from(1, 2, 3))\n"),
-        Value::Str("123".into())
+        Value::Str(std::rc::Rc::from("123"))
     );
     assert_eq!(
         run("array.join(array.from(\"a\", \"b\"))\n"),
-        Value::Str("ab".into())
+        Value::Str(std::rc::Rc::from("ab"))
     );
 }
 
@@ -398,16 +398,16 @@ fn join_defaults_to_empty_separator() {
 fn join_with_separator() {
     assert_eq!(
         run("array.join(array.from(\"a\", \"b\", \"c\"), \", \")\n"),
-        Value::Str("a, b, c".into())
+        Value::Str(std::rc::Rc::from("a, b, c"))
     );
     assert_eq!(
         run("array.join(array.from(1, 2, 3), \"-\")\n"),
-        Value::Str("1-2-3".into())
+        Value::Str(std::rc::Rc::from("1-2-3"))
     );
     // newline separator, as in the DebugConsole library (013)
     assert_eq!(
         run("array.join(array.from(\"a\", \"b\"), \"\\n\")\n"),
-        Value::Str("a\nb".into())
+        Value::Str(std::rc::Rc::from("a\nb"))
     );
 }
 
@@ -415,20 +415,23 @@ fn join_with_separator() {
 fn join_empty_array_is_empty_string() {
     assert_eq!(
         run("array.join(array.new<int>(), \",\")\n"),
-        Value::Str(String::new())
+        Value::Str(std::rc::Rc::from(String::new()))
     );
-    assert_eq!(run("array.join(array.from())\n"), Value::Str(String::new()));
+    assert_eq!(
+        run("array.join(array.from())\n"),
+        Value::Str(std::rc::Rc::from(String::new()))
+    );
 }
 
 #[test]
 fn join_na_elements_become_empty() {
     assert_eq!(
         run("x = array.new<int>(2)\narray.join(x, \",\")\n"),
-        Value::Str(",".into())
+        Value::Str(std::rc::Rc::from(","))
     );
     assert_eq!(
         run("array.join(array.from(\"a\", na, \"b\"), \"-\")\n"),
-        Value::Str("a--b".into())
+        Value::Str(std::rc::Rc::from("a--b"))
     );
 }
 
@@ -436,7 +439,7 @@ fn join_na_elements_become_empty() {
 fn join_na_separator_defaults_to_empty() {
     assert_eq!(
         run("array.join(array.from(1, 2), na)\n"),
-        Value::Str("12".into())
+        Value::Str(std::rc::Rc::from("12"))
     );
 }
 
@@ -444,11 +447,11 @@ fn join_na_separator_defaults_to_empty() {
 fn join_non_string_separator_is_stringified() {
     assert_eq!(
         run("array.join(array.from(1, 2), 5)\n"),
-        Value::Str("152".into())
+        Value::Str(std::rc::Rc::from("152"))
     );
     assert_eq!(
         run("array.join(array.from(1, 2), true)\n"),
-        Value::Str("1True2".into())
+        Value::Str(std::rc::Rc::from("1True2"))
     );
 }
 
@@ -456,11 +459,11 @@ fn join_non_string_separator_is_stringified() {
 fn join_mixed_element_types() {
     assert_eq!(
         run("array.join(array.from(1, \"a\", true), \"|\")\n"),
-        Value::Str("1|a|True".into())
+        Value::Str(std::rc::Rc::from("1|a|True"))
     );
     assert_eq!(
         run("array.join(array.from(1.5, 2.0), \"|\")\n"),
-        Value::Str("1.5|2.0".into())
+        Value::Str(std::rc::Rc::from("1.5|2.0"))
     );
 }
 
@@ -489,7 +492,7 @@ fn join_method_call_still_unknown() {
 #[test]
 fn queue_013_shape() {
     let src = "queue(console_id, new_line) =>\n    array.shift(console_id)\n    array.push(console_id, new_line)\nconsole = array.from(\"a\", \"b\", \"c\")\nqueue(console, \"d\")\narray.join(console, \",\")\n";
-    assert_eq!(run(src), Value::Str("b,c,d".into()));
+    assert_eq!(run(src), Value::Str(std::rc::Rc::from("b,c,d")));
 }
 
 #[test]
@@ -497,7 +500,7 @@ fn queue_one_013_shape() {
     // Mirrors DebugConsole's `queue_one`: a `var bool` one-shot guard per
     // call site (slice 13a per-call-site var state).
     let src = "queue_one(console_id, new_line) =>\n    var bool _repeat = true\n    if _repeat\n        array.shift(console_id)\n        array.push(console_id, new_line)\n        _repeat := false\nconsole = array.from(\"a\", \"b\", \"c\")\nqueue_one(console, \"x\")\nqueue_one(console, \"y\")\narray.join(console, \"|\")\n";
-    assert_eq!(run(src), Value::Str("c|x|y".into()));
+    assert_eq!(run(src), Value::Str(std::rc::Rc::from("c|x|y")));
 }
 
 #[test]
@@ -664,7 +667,10 @@ fn for_in_value_is_last_body_value() {
 fn qualifier_annotations_are_accepted_noop() {
     assert_eq!(run("series int x = 1\nx\n"), Value::Int(1));
     assert_eq!(run("simple float y = 2.5\ny\n"), Value::Float(2.5));
-    assert_eq!(run("const string s = 'hi'\ns\n"), Value::Str("hi".into()));
+    assert_eq!(
+        run("const string s = 'hi'\ns\n"),
+        Value::Str(std::rc::Rc::from("hi"))
+    );
     assert_eq!(run("input bool b = true\nb\n"), Value::Bool(true));
 }
 
@@ -709,7 +715,7 @@ fn nested_udt_copy_is_shallow() {
 fn array_in_string_context() {
     assert_eq!(
         run("'x=' + str.tostring(array.from(1, 2))\n"),
-        Value::Str("x=[1, 2]".into())
+        Value::Str(std::rc::Rc::from("x=[1, 2]"))
     );
 }
 
@@ -798,7 +804,7 @@ fn new_string_defaults_empty_and_fill() {
     assert_na(run("x = array.new_string(2)\narray.get(x, 0)\n"));
     assert_eq!(
         run("x = array.new_string(2, \"abc\")\narray.get(x, 1)\n"),
-        Value::Str("abc".to_string())
+        Value::Str(std::rc::Rc::from("abc".to_string()))
     );
 }
 
@@ -813,7 +819,7 @@ fn new_color_defaults_empty_and_fill() {
     assert_na(run("x = array.new_color(3)\narray.get(x, 0)\n"));
     assert_eq!(
         run("x = array.new_color(1, color.red)\narray.get(x, 0)\n"),
-        Value::Color("#f23645".to_string())
+        Value::Color(std::rc::Rc::from("#f23645".to_string()))
     );
 }
 
@@ -989,11 +995,11 @@ fn typed_constructors_camelcase_aliases() {
     );
     assert_eq!(
         run("x = array.newstring(2, \"a\")\narray.get(x, 0)\n"),
-        Value::Str("a".to_string())
+        Value::Str(std::rc::Rc::from("a".to_string()))
     );
     assert_eq!(
         run("x = array.newcolor(1, color.red)\narray.get(x, 0)\n"),
-        Value::Color("#f23645".to_string())
+        Value::Color(std::rc::Rc::from("#f23645".to_string()))
     );
 }
 

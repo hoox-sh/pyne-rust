@@ -14,7 +14,7 @@
 mod lower;
 mod vm;
 
-pub use lower::lower_script;
+pub use lower::{lower_script, lower_script_bars};
 pub use vm::run;
 
 use crate::ast::{BinOp, CmpOp};
@@ -753,7 +753,24 @@ pub fn eval_bars_ir_with_timeframe_and_options(
     let timeframe = crate::eval::normalize_timeframe(timeframe);
     let module = lower::lower_script_bars(script).map_err(EvalError::from)?;
     verify(&module).map_err(EvalError::from)?;
+    eval_bars_module(&module, bars, &timeframe, options)
+}
 
+/// Run an already-lowered, already-verified module across `bars`.
+///
+/// Split out so benchmarks and allocation tests can time the bar loop with
+/// lowering and verification outside the measured region. `module` must
+/// come from [`lower_script_bars`] and pass [`verify`]; the verifier is
+/// what makes the VM's unchecked indexing sound, so an unverified module
+/// has unspecified behavior.
+#[doc(hidden)]
+pub fn eval_bars_module(
+    module: &Module,
+    bars: &[crate::eval::Bar],
+    timeframe: &str,
+    options: &crate::eval::EvalOptions,
+) -> Result<crate::eval::EvalOutput, EvalError> {
+    let timeframe = crate::eval::normalize_timeframe(timeframe);
     let opens: Vec<f64> = bars.iter().map(|b| b.open).collect();
     let highs: Vec<f64> = bars.iter().map(|b| b.high).collect();
     let lows: Vec<f64> = bars.iter().map(|b| b.low).collect();
@@ -846,6 +863,68 @@ pub fn eval_bars_ir_with_timeframe_and_options(
             .expect("bar seed present")
     };
 
+    // The 13 seed values (OHLCV + derived + time/bar_index) are identical on
+    // every bar — the underlying buffers persist and are filled in place —
+    // so build the `Value`s once and reuse them for the env and the VM seeds.
+    let seed_values: Vec<crate::eval::Value> = ohlcv
+        .iter()
+        .map(|(_, buf, _)| {
+            crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(buf)))
+        })
+        .chain(derived.iter().map(|(_, buf, _)| {
+            crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(buf)))
+        }))
+        .chain([
+            crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(
+                &time_buf,
+            ))),
+            crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(
+                &bar_index_buf,
+            ))),
+        ])
+        .collect();
+    let seed_names: [&str; 11] = [
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "hl2",
+        "hlc3",
+        "ohlc4",
+        "hlcc4",
+        "time",
+        "bar_index",
+    ];
+    let seeds: Vec<(u16, crate::eval::Value)> = seed_names
+        .iter()
+        .zip(seed_values.iter())
+        .map(|(name, v)| (seed_slot(name), v.clone()))
+        .collect();
+
+    // One environment, created once: the script VM never reads env globals
+    // (it has its own slots) — env only carries the session, bar metadata and
+    // the `close` handle used by `input.*` defaults. Seed names are defined
+    // once; `set_bar_position` updates the bar index/time in place per bar.
+    let mut env = crate::eval::Env::new();
+    env.set_random_seed(options.random_seed);
+    env.set_session(std::rc::Rc::clone(&session));
+    env.set_import_state(std::rc::Rc::clone(&import_state));
+    env.set_bar_meta(crate::eval::BarMeta::new(0, bars.len(), &timeframe, None));
+    for (name, v) in seed_names.iter().zip(seed_values.iter()) {
+        env.define(name, v.clone());
+    }
+
+    // Pre-size the strategy buffers (per-bar series + equity curve).
+    {
+        let mut sess = session.borrow_mut();
+        sess.strategy.presize(bars.len());
+    }
+
+    // One VM context for the whole run; per-bar state is reset, not
+    // re-allocated.
+    let mut vm = crate::ir::vm::Vm::new(module, Some(&seeds));
+
     let mut values = Vec::with_capacity(bars.len());
     for (i, _bar) in bars.iter().enumerate() {
         // Pad every live series site buffer so skipped sites read as na.
@@ -877,66 +956,11 @@ pub fn eval_bars_ir_with_timeframe_and_options(
                 bars[i].close,
             );
         }
-        let mut env = crate::eval::Env::new();
-        env.set_random_seed(options.random_seed);
-        env.set_session(std::rc::Rc::clone(&session));
-        env.set_import_state(std::rc::Rc::clone(&import_state));
-        env.set_bar_meta(crate::eval::BarMeta::new(
-            i,
-            bars.len(),
-            &timeframe,
-            if i > 0 { Some(bars[i - 1].time) } else { None },
-        ));
-        for (name, buf, _) in &ohlcv {
-            env.define(
-                name,
-                crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(buf))),
-            );
-        }
-        for (name, buf, _) in &derived {
-            env.define(
-                name,
-                crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(buf))),
-            );
-        }
-        let time_seed = crate::eval::Value::Series(crate::eval::Series::from_buf(
-            std::rc::Rc::clone(&time_buf),
-        ));
-        let bar_index_seed = crate::eval::Value::Series(crate::eval::Series::from_buf(
-            std::rc::Rc::clone(&bar_index_buf),
-        ));
-        env.define("time", time_seed.clone());
-        env.define("bar_index", bar_index_seed.clone());
+        env.set_bar_position(i, if i > 0 { Some(bars[i - 1].time) } else { None });
 
-        let seeds: Vec<(u16, crate::eval::Value)> = ohlcv
-            .iter()
-            .map(|(name, buf, _)| {
-                (
-                    seed_slot(name),
-                    crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(
-                        buf,
-                    ))),
-                )
-            })
-            .chain(derived.iter().map(|(name, buf, _)| {
-                (
-                    seed_slot(name),
-                    crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(
-                        buf,
-                    ))),
-                )
-            }))
-            .chain([
-                (seed_slot("time"), time_seed),
-                (seed_slot("bar_index"), bar_index_seed),
-            ])
-            .collect();
-
-        let v = crate::ir::vm::run_bar(&module, &seeds, i, bars.len(), &mut env).map_err(|e| {
-            EvalError {
-                message: format!("bar {i}: {}", e.message),
-                span: e.span,
-            }
+        let v = vm.run_bar(i, bars.len(), &mut env).map_err(|e| EvalError {
+            message: format!("bar {i}: {}", e.message),
+            span: e.span,
         })?;
         {
             let mut sess = session.borrow_mut();

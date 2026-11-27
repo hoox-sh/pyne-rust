@@ -217,7 +217,7 @@ fn coord(v: Value, fname: &str, name: &str, span: Span) -> Result<Value, EvalErr
 /// pass through, everything else is stringified (PYNE uses `str()`).
 fn str_arg(v: &Value) -> String {
     match v {
-        Value::Str(s) | Value::Color(s) => s.clone(),
+        Value::Str(s) | Value::Color(s) => s.to_string(),
         Value::Na => String::new(),
         Value::Int(i) => i.to_string(),
         Value::Bool(b) => b.to_string(),
@@ -280,8 +280,8 @@ fn enum_arg(
             ))
         }
     };
-    if allowed.contains(&s.as_str()) {
-        Ok(s)
+    if allowed.contains(&&*s) {
+        Ok(s.to_string())
     } else {
         Err(EvalError::at(
             span,
@@ -400,7 +400,7 @@ fn label_new(
     // `text_size` wins when both are given (PYNE's precedence).
     let size = size_arg(
         b("text_size", 11).or_else(|| b("size", 8)),
-        Value::Str("auto".to_string()),
+        Value::Str(super::builtins::intern_const("auto")),
         "label.new",
         span,
     )?;
@@ -424,10 +424,10 @@ fn label_new(
     )?;
     let color = b("color", 5)
         .map(snapshot)
-        .unwrap_or(Value::Color("#000000".to_string()));
+        .unwrap_or(Value::Color(super::builtins::intern_const("#000000")));
     let textcolor = b("textcolor", 7)
         .map(snapshot)
-        .unwrap_or(Value::Color("#000000".to_string()));
+        .unwrap_or(Value::Color(super::builtins::intern_const("#000000")));
     let text_font_family = b("text_font_family", 14)
         .map(|v| str_arg(&snapshot(v)))
         .unwrap_or_else(|| "default".to_string());
@@ -436,7 +436,7 @@ fn label_new(
         .unwrap_or_default();
     let border_color = b("border_color", 16)
         .map(snapshot)
-        .unwrap_or(Value::Color("rgba(0,0,0,0)".to_string()));
+        .unwrap_or(Value::Color(super::builtins::intern_const("rgba(0,0,0,0)")));
     let border_width = width_arg(b("border_width", 17), 0, "label.new", "border_width", span)?;
     let border_style = enum_arg(
         b("border_style", 18),
@@ -708,7 +708,7 @@ fn set_size(
     let (args, named) = parse_args(fname, &spec, args, named, span)?;
     let value = size_arg(
         Some(bound(&args, &named, 1, "size").expect("required").clone()),
-        Value::Str("auto".to_string()),
+        Value::Str(super::builtins::intern_const("auto")),
         fname,
         span,
     )?;
@@ -801,7 +801,7 @@ fn get_text(
         "label.get_text",
         span,
     )?;
-    Ok(Value::Str(s.labels[idx].text.clone()))
+    Ok(Value::Str(std::rc::Rc::from(s.labels[idx].text.clone())))
 }
 
 /// `label.*` entry point. `tag` is the full dotted builtin (`label.new`, …).

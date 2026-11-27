@@ -239,7 +239,7 @@ fn array_get_set_roundtrip() {
 fn push_returns_the_array() {
     assert_eq!(
         run_ir("str.tostring(array.push(array.from(1), 2))\n").unwrap(),
-        Value::Str("[1, 2]".into())
+        Value::Str(std::rc::Rc::from("[1, 2]"))
     );
     assert_int("x = array.from(1, 2)\narray.push(x, 3)\narray.size(x)\n", 3);
 }
@@ -313,7 +313,7 @@ fn insert_positions() {
 fn insert_returns_the_array() {
     assert_eq!(
         run_ir("str.tostring(array.insert(array.from(1, 2), 0, 9))\n").unwrap(),
-        Value::Str("[9, 1, 2]".into())
+        Value::Str(std::rc::Rc::from("[9, 1, 2]"))
     );
 }
 
@@ -502,7 +502,7 @@ fn qualifier_annotations_are_accepted_noop() {
     );
     assert_eq!(
         run_ir("const string s = 'hi'\ns\n").unwrap(),
-        Value::Str("hi".into())
+        Value::Str(std::rc::Rc::from("hi"))
     );
 }
 
@@ -553,7 +553,7 @@ fn array_returned_from_function() {
 fn array_displays_via_shared_builtin() {
     assert_eq!(
         run_ir("str.tostring(array.from(1, 2, 3))\n").unwrap(),
-        Value::Str("[1, 2, 3]".into())
+        Value::Str(std::rc::Rc::from("[1, 2, 3]"))
     );
 }
 
@@ -635,7 +635,7 @@ fn unshift_prepends_and_returns_array() {
     );
     assert_eq!(
         run_ir("x = array.from(2, 3)\nstr.tostring(array.unshift(x, 1))\n").unwrap(),
-        Value::Str("[1, 2, 3]".into())
+        Value::Str(std::rc::Rc::from("[1, 2, 3]"))
     );
     assert_eq!(
         run_ir("x = array.new<int>()\narray.unshift(x, 9)\narray.get(x, 0)\n").unwrap(),
@@ -654,27 +654,27 @@ fn unshift_arity_and_type_errors() {
 fn join_basic_forms() {
     assert_eq!(
         run_ir("array.join(array.from(1, 2, 3))\n").unwrap(),
-        Value::Str("123".into())
+        Value::Str(std::rc::Rc::from("123"))
     );
     assert_eq!(
         run_ir("array.join(array.from(\"a\", \"b\", \"c\"), \", \")\n").unwrap(),
-        Value::Str("a, b, c".into())
+        Value::Str(std::rc::Rc::from("a, b, c"))
     );
     assert_eq!(
         run_ir("array.join(array.new<int>(), \",\")\n").unwrap(),
-        Value::Str(String::new())
+        Value::Str(std::rc::Rc::from(String::new()))
     );
     assert_eq!(
         run_ir("array.join(array.from(na, 1), \",\")\n").unwrap(),
-        Value::Str(",1".into())
+        Value::Str(std::rc::Rc::from(",1"))
     );
     assert_eq!(
         run_ir("array.join(array.from(1, 2), na)\n").unwrap(),
-        Value::Str("12".into())
+        Value::Str(std::rc::Rc::from("12"))
     );
     assert_eq!(
         run_ir("array.join(array.from(1, 2), 5)\n").unwrap(),
-        Value::Str("152".into())
+        Value::Str(std::rc::Rc::from("152"))
     );
 }
 
@@ -688,7 +688,7 @@ fn join_arity_and_type_errors() {
 #[test]
 fn queue_013_shape() {
     let src = "queue(console_id, new_line) =>\n    array.shift(console_id)\n    array.push(console_id, new_line)\nconsole = array.from(\"a\", \"b\", \"c\")\nqueue(console, \"d\")\narray.join(console, \",\")\n";
-    assert_eq!(run_ir(src).unwrap(), Value::Str("b,c,d".into()));
+    assert_eq!(run_ir(src).unwrap(), Value::Str(std::rc::Rc::from("b,c,d")));
 }
 
 #[test]
@@ -696,7 +696,7 @@ fn queue_one_013_shape() {
     // Mirrors DebugConsole's `queue_one`: a `var bool` one-shot guard per
     // call site (slice 13a per-call-site var state).
     let src = "queue_one(console_id, new_line) =>\n    var bool _repeat = true\n    if _repeat\n        array.shift(console_id)\n        array.push(console_id, new_line)\n        _repeat := false\nconsole = array.from(\"a\", \"b\", \"c\")\nqueue_one(console, \"x\")\nqueue_one(console, \"y\")\narray.join(console, \"|\")\n";
-    assert_eq!(run_ir(src).unwrap(), Value::Str("c|x|y".into()));
+    assert_eq!(run_ir(src).unwrap(), Value::Str(std::rc::Rc::from("c|x|y")));
 }
 
 // ─────────────────────────── interpreter parity battery

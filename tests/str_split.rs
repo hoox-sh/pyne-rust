@@ -77,7 +77,10 @@ fn assert_na(v: Value) {
 
 fn strs(items: &[&str]) -> Value {
     Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
-        items.iter().map(|s| Value::Str((*s).to_string())).collect(),
+        items
+            .iter()
+            .map(|s| Value::Str(std::rc::Rc::from((*s).to_string())))
+            .collect(),
     )))
 }
 
@@ -282,11 +285,11 @@ fn split_result_works_with_array_size_and_get() {
     );
     assert_eq!(
         check("array.get(str.split('a,b,c', ','), 0)\n"),
-        Value::Str("a".to_string())
+        Value::Str(std::rc::Rc::from("a".to_string()))
     );
     assert_eq!(
         check("array.get(str.split('a,b,c', ','), 2)\n"),
-        Value::Str("c".to_string())
+        Value::Str(std::rc::Rc::from("c".to_string()))
     );
 }
 
@@ -299,19 +302,22 @@ fn split_result_out_of_range_index_is_na() {
 fn split_result_works_with_array_join() {
     assert_eq!(
         check("array.join(str.split('a,b,c', ','), '-')\n"),
-        Value::Str("a-b-c".to_string())
+        Value::Str(std::rc::Rc::from("a-b-c".to_string()))
     );
     // array.join defaults the separator to "".
     assert_eq!(
         check("array.join(str.split('a,b,c', ','))\n"),
-        Value::Str("abc".to_string())
+        Value::Str(std::rc::Rc::from("abc".to_string()))
     );
 }
 
 #[test]
 fn split_result_roundtrip_through_push() {
     let src = "x = str.split('a,b', ',')\narray.push(x, 'c')\narray.join(x, '+')\n";
-    assert_eq!(check(src), Value::Str("a+b+c".to_string()));
+    assert_eq!(
+        check(src),
+        Value::Str(std::rc::Rc::from("a+b+c".to_string()))
+    );
 }
 
 // ───────────────────── named arguments
@@ -355,7 +361,10 @@ fn split_named_001_style_inside_function() {
     let src = "f(_s) => str.split(source=_s, separator=',')\n\
                array.join(f('complex a, 0, 0'), '|')\n";
     // Fields keep the spaces after the separators; split is not whitespace-trimming.
-    assert_eq!(check(src), Value::Str("complex a| 0| 0".to_string()));
+    assert_eq!(
+        check(src),
+        Value::Str(std::rc::Rc::from("complex a| 0| 0".to_string()))
+    );
 }
 
 #[test]

@@ -199,8 +199,8 @@ fn all_nums(name: &str, args: &[Value], span: Span) -> Result<Option<Vec<f64>>, 
 fn str_arg(v: &Value, what: &str, span: Span) -> Result<Option<String>, EvalError> {
     match v {
         Value::Na => Ok(None),
-        Value::Str(s) => Ok(Some(s.clone())),
-        Value::Color(s) => Ok(Some(s.clone())),
+        Value::Str(s) => Ok(Some(s.to_string())),
+        Value::Color(s) => Ok(Some(s.to_string())),
         Value::Int(i) => Ok(Some(i.to_string())),
         Value::Float(f) => Ok(Some(crate::ast::py_repr_float(*f))),
         Value::Bool(b) => Ok(Some(if *b { "true" } else { "false" }.to_string())),
@@ -345,7 +345,7 @@ fn str_of_value(v: &Value) -> String {
         Value::Float(f) => crate::ast::py_repr_float(*f),
         Value::Bool(true) => "True".to_string(), // PYNE parity (not "true")
         Value::Bool(false) => "False".to_string(),
-        Value::Str(s) | Value::Color(s) => s.clone(),
+        Value::Str(s) | Value::Color(s) => s.to_string(),
         Value::Function(f) => format!("<function {}>", f.name),
         Value::Array(items) => {
             let inner: Vec<String> = items.borrow().iter().map(str_of_value).collect();
@@ -620,7 +620,7 @@ enum SyminfoDefault {
 impl SyminfoDefault {
     fn to_value(&self) -> Value {
         match self {
-            SyminfoDefault::Str(s) => Value::Str((*s).to_string()),
+            SyminfoDefault::Str(s) => Value::Str(std::rc::Rc::from((*s).to_string())),
             SyminfoDefault::Float(f) => Value::Float(*f),
             SyminfoDefault::Int(i) => Value::Int(*i),
             SyminfoDefault::Na => Value::Na,
@@ -676,9 +676,126 @@ fn python_str(v: &Value) -> String {
         Value::Bool(b) => if *b { "True" } else { "False" }.to_string(),
         Value::Int(i) => i.to_string(),
         Value::Float(f) => crate::ast::py_repr_float(*f),
-        Value::Str(s) | Value::Color(s) => s.clone(),
+        Value::Str(s) | Value::Color(s) => s.to_string(),
         other => str_of_value(other),
     }
+}
+
+// ── interned `ns.member` builtin tags ──────────────────────────────────────
+// `Value::Builtin` carries a `&'static str`. Build the table once per
+// namespace instead of leaking a fresh string per call (this used to be one
+// 6-ish byte heap allocation per `ta.*` resolution — once per bar on hot
+// paths). Leaks are bounded: one string per listed member, ever.
+const TA_FNS: &[&str] = crate::eval::ta::TA_MEMBERS;
+const LINE_FNS: &[&str] = &[
+    "new",
+    "delete",
+    "set_x1",
+    "set_y1",
+    "set_x2",
+    "set_y2",
+    "set_xy1",
+    "set_xy2",
+    "set_extend",
+    "set_xloc",
+    "set_color",
+    "set_width",
+    "set_style",
+    "get_x1",
+    "get_y1",
+    "get_x2",
+    "get_y2",
+    "get_price",
+];
+const LABEL_FNS: &[&str] = &[
+    "new",
+    "delete",
+    "set_xy",
+    "set_x",
+    "set_y",
+    "set_text",
+    "set_textcolor",
+    "set_color",
+    "set_style",
+    "set_size",
+    "set_text_size",
+    "set_textalign",
+    "set_text_halign",
+    "set_text_valign",
+    "set_text_font_family",
+    "set_text_formatting",
+    "set_tooltip",
+    "set_xloc",
+    "set_yloc",
+    "set_border_color",
+    "set_border_width",
+    "set_border_style",
+    "get_x",
+    "get_y",
+    "get_text",
+];
+const TABLE_FNS: &[&str] = &[
+    "new",
+    "delete",
+    "cell",
+    "clear",
+    "cell_set_text",
+    "cell_set_text_color",
+    "cell_set_bgcolor",
+    "cell_set_border_color",
+    "cell_set_border_width",
+    "cell_set_width",
+    "cell_set_height",
+    "cell_set_text_halign",
+    "cell_set_text_valign",
+    "cell_set_text_size",
+    "cell_set_text_font_family",
+    "cell_set_text_formatting",
+    "cell_set_tooltip",
+    "cell_get_text",
+    "set_position",
+    "set_bgcolor",
+    "set_border_color",
+    "set_border_width",
+    "set_frame_color",
+    "set_frame_width",
+];
+
+/// `"{ns}.{member}"` as `&'static str`, interned once per member. `members`
+/// is the namespace's member list; returns `None` for unlisted members.
+fn interned_tag(
+    ns: &str,
+    members: &'static [&'static str],
+    table: &'static std::sync::OnceLock<Vec<&'static str>>,
+    member: &str,
+) -> Option<&'static str> {
+    let idx = members.iter().position(|m| *m == member)?;
+    let tags = table.get_or_init(|| {
+        members
+            .iter()
+            .map(|m| Box::leak(format!("{ns}.{m}").into_boxed_str()) as &'static str)
+            .collect()
+    });
+    Some(tags[idx])
+}
+
+/// Interns a compile-time constant string: one `Rc<str>` allocation per
+/// distinct literal per thread, ever. Namespace constant members are
+/// re-evaluated every bar, so the naive `Rc::from(lit.to_string())` form
+/// allocated twice per bar.
+pub(crate) fn intern_const(s: &'static str) -> std::rc::Rc<str> {
+    thread_local! {
+        static POOL: std::cell::RefCell<std::collections::HashMap<&'static str, std::rc::Rc<str>>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    POOL.with(|pool| {
+        if let Some(rc) = pool.borrow().get(s) {
+            return rc.clone();
+        }
+        let rc: std::rc::Rc<str> = std::rc::Rc::from(s);
+        pool.borrow_mut().insert(s, rc.clone());
+        rc
+    })
 }
 
 pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, EvalError> {
@@ -727,7 +844,6 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "split",
         "tonumber",
     ];
-    const TA_FNS: &[&str] = crate::eval::ta::TA_MEMBERS;
     const INPUT_FNS: &[&str] = &[
         "int",
         "float",
@@ -795,10 +911,11 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "array" if ARRAY_FNS.contains(&member) => {
             return Ok(Value::Builtin(builtin_tag("array", member)));
         }
-        "ta" if TA_FNS.contains(&member) => {
-            return Ok(Value::Builtin(Box::leak(
-                format!("ta.{member}").into_boxed_str(),
-            )));
+        "ta" => {
+            static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+            if let Some(tag) = interned_tag("ta", TA_FNS, &TAGS, member) {
+                return Ok(Value::Builtin(tag));
+            }
         }
         // ── constant namespaces (slice 7c) ──
         // PYNE `_MATH_CONSTANTS`: format.* map to their member name as a
@@ -806,7 +923,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // corpus uses it; the compiler folds it to "inherit", so we do too.
         "format" => match member {
             "mintick" | "price" | "volume" | "percent" | "inherit" => {
-                return Ok(Value::Str(member.to_string()));
+                return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
             }
             _ => {
                 return Err(EvalError::at(
@@ -822,7 +939,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // evaluator leaves it na. We follow the compiler arm (values like
         // "USD" survive intact into declaration kwargs). Open set on purpose —
         // no invented list.
-        "currency" => return Ok(Value::Str(member.to_string())),
+        "currency" => return Ok(Value::Str(std::rc::Rc::from(member.to_string()))),
         // syminfo.*: PYNE headless host defaults (see SYMINFO_MEMBERS). The
         // interpreter backends disagree on `session`/`period`; this engine
         // follows the interpreter for `session` and the compiler stubs for
@@ -831,7 +948,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // PYNE `_NAMED_COLORS` (Pine v6 named colors) + color.new/color.rgb.
         "color" => {
             if let Some((_, hex)) = NAMED_COLORS.iter().find(|(n, _)| *n == member) {
-                return Ok(Value::Color((*hex).to_string()));
+                return Ok(Value::Color(std::rc::Rc::from((*hex).to_string())));
             }
             return match member {
                 "new" => Ok(Value::Builtin("color.new")),
@@ -849,18 +966,18 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // strategy order/close/entry API here — constants only.
         "strategy" => {
             return match member {
-                "long" => Ok(Value::Str("long".to_string())),
-                "short" => Ok(Value::Str("short".to_string())),
+                "long" => Ok(Value::Str(crate::eval::builtins::intern_const("long"))),
+                "short" => Ok(Value::Str(crate::eval::builtins::intern_const("short"))),
                 // PYNE registers `strategy.cash` as the free-cash series
                 // (dual-tagged for default_qty_type matching); with no
                 // strategy runtime in this engine we surface the sentinel
                 // string the strategy normalizer stores. Documented.
-                "cash" => Ok(Value::Str("cash".to_string())),
-                "fixed" => Ok(Value::Str("fixed".to_string())),
-                "percent_of_equity" => Ok(Value::Str("percent_of_equity".to_string())),
-                "avg_price_stock" => Ok(Value::Str("stock".to_string())),
-                "avg_price_futures" => Ok(Value::Str("futures".to_string())),
-                "avg_price_inverse" => Ok(Value::Str("inverse".to_string())),
+                "cash" => Ok(Value::Str(crate::eval::builtins::intern_const("cash"))),
+                "fixed" => Ok(Value::Str(crate::eval::builtins::intern_const("fixed"))),
+                "percent_of_equity" => Ok(Value::Str(crate::eval::builtins::intern_const("percent_of_equity"))),
+                "avg_price_stock" => Ok(Value::Str(crate::eval::builtins::intern_const("stock"))),
+                "avg_price_futures" => Ok(Value::Str(crate::eval::builtins::intern_const("futures"))),
+                "avg_price_inverse" => Ok(Value::Str(crate::eval::builtins::intern_const("inverse"))),
                 "oca" => Ok(Value::Namespace("strategy.oca")),
                 "direction" => Ok(Value::Namespace("strategy.direction")),
                 "commission" => Ok(Value::Namespace("strategy.commission")),
@@ -874,9 +991,9 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         }
         "strategy.oca" => {
             return match member {
-                "none" => Ok(Value::Str("none".to_string())),
-                "cancel" => Ok(Value::Str("cancel".to_string())),
-                "reduce" => Ok(Value::Str("reduce".to_string())),
+                "none" => Ok(Value::Str(crate::eval::builtins::intern_const("none"))),
+                "cancel" => Ok(Value::Str(crate::eval::builtins::intern_const("cancel"))),
+                "reduce" => Ok(Value::Str(crate::eval::builtins::intern_const("reduce"))),
                 _ => Err(EvalError::at(
                     span,
                     format!(
@@ -887,9 +1004,9 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         }
         "strategy.direction" => {
             return match member {
-                "long" => Ok(Value::Str("long".to_string())),
-                "short" => Ok(Value::Str("short".to_string())),
-                "all" => Ok(Value::Str("all".to_string())),
+                "long" => Ok(Value::Str(crate::eval::builtins::intern_const("long"))),
+                "short" => Ok(Value::Str(crate::eval::builtins::intern_const("short"))),
+                "all" => Ok(Value::Str(crate::eval::builtins::intern_const("all"))),
                 _ => Err(EvalError::at(
                     span,
                     format!(
@@ -901,9 +1018,9 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "strategy.commission" => {
             // PYNE has cash_per_order / cash_per_contract (no `.cash`).
             return match member {
-                "percent" => Ok(Value::Str("percent".to_string())),
-                "cash_per_order" => Ok(Value::Str("cash_per_order".to_string())),
-                "cash_per_contract" => Ok(Value::Str("cash_per_contract".to_string())),
+                "percent" => Ok(Value::Str(crate::eval::builtins::intern_const("percent"))),
+                "cash_per_order" => Ok(Value::Str(crate::eval::builtins::intern_const("cash_per_order"))),
+                "cash_per_contract" => Ok(Value::Str(crate::eval::builtins::intern_const("cash_per_contract"))),
                 _ => Err(EvalError::at(
                     span,
                     format!(
@@ -930,7 +1047,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 "style_circles",
             ];
             if PLOT_STYLE.contains(&member) {
-                return Ok(Value::Str(member.to_string()));
+                return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
             }
             return Err(EvalError::at(
                 span,
@@ -949,7 +1066,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 ("style_dotted", "dotted"),
             ];
             if let Some((_, v)) = HLINE_STYLE.iter().find(|(n, _)| *n == member) {
-                return Ok(Value::Str((*v).to_string()));
+                return Ok(Value::Str(std::rc::Rc::from((*v).to_string())));
             }
             let supported = HLINE_STYLE.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ");
             return Err(EvalError::at(
@@ -974,7 +1091,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 "xcross",
             ];
             if SHAPES.contains(&member) {
-                return Ok(Value::Str(member.to_string()));
+                return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
             }
             return Err(EvalError::at(
                 span,
@@ -988,7 +1105,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "location" => {
             const LOCATIONS: &[&str] = &["abovebar", "belowbar", "top", "bottom", "absolute"];
             if LOCATIONS.contains(&member) {
-                return Ok(Value::Str(member.to_string()));
+                return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
             }
             return Err(EvalError::at(
                 span,
@@ -1003,7 +1120,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "size" => {
             const SUPPORTED: &str = "auto, tiny, small, normal, large, huge";
             return match member {
-                "auto" => Ok(Value::Str("auto".to_string())),
+                "auto" => Ok(Value::Str(crate::eval::builtins::intern_const("auto"))),
                 "tiny" => Ok(Value::Int(8)),
                 "small" => Ok(Value::Int(10)),
                 "normal" => Ok(Value::Int(12)),
@@ -1026,7 +1143,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 "align_bottom",
             ];
             if TEXT_ALIGN.contains(&member) {
-                return Ok(Value::Str(member.to_string()));
+                return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
             }
             return Err(EvalError::at(
                 span,
@@ -1058,8 +1175,8 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // PYNE `base.py` (`_MATH_CONSTANTS`): drawing x-axis location
         // constants. Values are the suffix after `xloc.`.
         "xloc" => match member {
-            "bar_index" => return Ok(Value::Str("bar_index".to_string())),
-            "bar_time" => return Ok(Value::Str("bar_time".to_string())),
+            "bar_index" => return Ok(Value::Str(crate::eval::builtins::intern_const("bar_index"))),
+            "bar_time" => return Ok(Value::Str(crate::eval::builtins::intern_const("bar_time"))),
             _ => {
                 return Err(EvalError::at(
                     span,
@@ -1072,7 +1189,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // PYNE `base.py` (`_MATH_CONSTANTS`): y-axis label placement
         // constants. Values are the suffix after `yloc.`.
         "yloc" => match member {
-            "price" | "abovebar" | "belowbar" => return Ok(Value::Str(member.to_string())),
+            "price" | "abovebar" | "belowbar" => return Ok(Value::Str(std::rc::Rc::from(member.to_string()))),
             _ => {
                 return Err(EvalError::at(
                     span,
@@ -1097,7 +1214,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 "bottom_right",
             ];
             if POSITIONS.contains(&member) {
-                return Ok(Value::Str(member.to_string()));
+                return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
             }
             return Err(EvalError::at(
                 span,
@@ -1110,7 +1227,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // PYNE `base.py` (`_MATH_CONSTANTS`): line extend constants. Values
         // are the suffix after `extend.`.
         "extend" => match member {
-            "none" | "left" | "right" | "both" => return Ok(Value::Str(member.to_string())),
+            "none" | "left" | "right" | "both" => return Ok(Value::Str(std::rc::Rc::from(member.to_string()))),
             _ => {
                 return Err(EvalError::at(
                     span,
@@ -1125,26 +1242,6 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // `base.py`; Pine v6 / the card define them). Everything else is a
         // builtin tag dispatched to `lines::call`.
         "line" => {
-            const LINE_FNS: &[&str] = &[
-                "new",
-                "delete",
-                "set_x1",
-                "set_y1",
-                "set_x2",
-                "set_y2",
-                "set_xy1",
-                "set_xy2",
-                "set_extend",
-                "set_xloc",
-                "set_color",
-                "set_width",
-                "set_style",
-                "get_x1",
-                "get_y1",
-                "get_x2",
-                "get_y2",
-                "get_price",
-            ];
             const LINE_STYLE: &[(&str, &str)] = &[
                 ("style_solid", "solid"),
                 ("style_dashed", "dashed"),
@@ -1152,13 +1249,12 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 ("style_arrow_left", "arrow_left"),
                 ("style_arrow_right", "arrow_right"),
             ];
-            if LINE_FNS.contains(&member) {
-                return Ok(Value::Builtin(Box::leak(
-                    format!("line.{member}").into_boxed_str(),
-                )));
+            static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+            if let Some(tag) = interned_tag("line", LINE_FNS, &TAGS, member) {
+                return Ok(Value::Builtin(tag));
             }
             if let Some((_, v)) = LINE_STYLE.iter().find(|(n, _)| *n == member) {
-                return Ok(Value::Str((*v).to_string()));
+                return Ok(Value::Str(std::rc::Rc::from((*v).to_string())));
             }
             let supported = LINE_FNS
                 .iter()
@@ -1176,33 +1272,6 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // values are the suffix after `style_`). Everything else is a
         // builtin tag dispatched to `labels::call`.
         "label" => {
-            const LABEL_FNS: &[&str] = &[
-                "new",
-                "delete",
-                "set_xy",
-                "set_x",
-                "set_y",
-                "set_text",
-                "set_textcolor",
-                "set_color",
-                "set_style",
-                "set_size",
-                "set_text_size",
-                "set_textalign",
-                "set_text_halign",
-                "set_text_valign",
-                "set_text_font_family",
-                "set_text_formatting",
-                "set_tooltip",
-                "set_xloc",
-                "set_yloc",
-                "set_border_color",
-                "set_border_width",
-                "set_border_style",
-                "get_x",
-                "get_y",
-                "get_text",
-            ];
             const LABEL_STYLE: &[(&str, &str)] = &[
                 ("style_label_up", "label_up"),
                 ("style_label_down", "label_down"),
@@ -1219,13 +1288,12 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 ("style_arrowup", "arrowup"),
                 ("style_arrowdown", "arrowdown"),
             ];
-            if LABEL_FNS.contains(&member) {
-                return Ok(Value::Builtin(Box::leak(
-                    format!("label.{member}").into_boxed_str(),
-                )));
+            static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+            if let Some(tag) = interned_tag("label", LABEL_FNS, &TAGS, member) {
+                return Ok(Value::Builtin(tag));
             }
             if let Some((_, v)) = LABEL_STYLE.iter().find(|(n, _)| *n == member) {
-                return Ok(Value::Str((*v).to_string()));
+                return Ok(Value::Str(std::rc::Rc::from((*v).to_string())));
             }
             let supported = LABEL_FNS
                 .iter()
@@ -1242,36 +1310,9 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // in Pine v6 (grid geometry is numeric); every member is a builtin
         // tag dispatched to `tables::call`.
         "table" => {
-            const TABLE_FNS: &[&str] = &[
-                "new",
-                "delete",
-                "cell",
-                "clear",
-                "cell_set_text",
-                "cell_set_text_color",
-                "cell_set_bgcolor",
-                "cell_set_border_color",
-                "cell_set_border_width",
-                "cell_set_width",
-                "cell_set_height",
-                "cell_set_text_halign",
-                "cell_set_text_valign",
-                "cell_set_text_size",
-                "cell_set_text_font_family",
-                "cell_set_text_formatting",
-                "cell_set_tooltip",
-                "cell_get_text",
-                "set_position",
-                "set_bgcolor",
-                "set_border_color",
-                "set_border_width",
-                "set_frame_color",
-                "set_frame_width",
-            ];
-            if TABLE_FNS.contains(&member) {
-                return Ok(Value::Builtin(Box::leak(
-                    format!("table.{member}").into_boxed_str(),
-                )));
+            static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+            if let Some(tag) = interned_tag("table", TABLE_FNS, &TAGS, member) {
+                return Ok(Value::Builtin(tag));
             }
             let supported = TABLE_FNS
                 .iter()
@@ -1283,7 +1324,6 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 format!("unknown member `table.{member}` (supported: {supported})"),
             ));
         }
-        "ta" => {}
         "request" => {
             if member == "security" {
                 return Ok(Value::Builtin("request.security"));
@@ -1572,7 +1612,7 @@ fn str_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
 /// this is exactly `call_builtin`.
 pub(crate) fn call_builtin_named(
     tag: &str,
-    args: Vec<Value>,
+    args: &[Value],
     named: Vec<(String, Value)>,
     span: Span,
     env: &mut Env,
@@ -1582,8 +1622,8 @@ pub(crate) fn call_builtin_named(
     }
     match array_named_spec(tag).or_else(|| str_named_spec(tag)) {
         Some(specs) => {
-            let merged = bind_positional(tag, specs, args, named, span)?;
-            call_builtin(tag, merged, span, env)
+            let merged = bind_positional(tag, specs, args.to_vec(), named, span)?;
+            call_builtin(tag, &merged, span, env)
         }
         None => Err(EvalError::at(
             span,
@@ -1597,17 +1637,17 @@ pub(crate) fn call_builtin_named(
 /// `na` out (unless the doc says otherwise); arity violations are `EvalError`.
 pub fn call_builtin(
     tag: &str,
-    args: Vec<Value>,
+    args: &[Value],
     span: Span,
     env: &mut Env,
 ) -> Result<Value, EvalError> {
     match tag {
         "na" => {
-            arity("na", &args, 1, 1, span)?;
+            arity("na", args, 1, 1, span)?;
             Ok(Value::Bool(is_na_value(&args[0])))
         }
         "nz" => {
-            arity("nz", &args, 1, 2, span)?;
+            arity("nz", args, 1, 2, span)?;
             let x = args[0].clone();
             if !is_na_value(&x) {
                 return Ok(x);
@@ -1630,28 +1670,28 @@ pub fn call_builtin(
         }
         // ──────────────── global scalar casts (slice 24a)
         "int" => {
-            arity("int", &args, 1, 1, span)?;
+            arity("int", args, 1, 1, span)?;
             Ok(cast_int(&args[0]))
         }
         "float" => {
-            arity("float", &args, 1, 1, span)?;
+            arity("float", args, 1, 1, span)?;
             cast_float(&args[0], span)
         }
         "bool" => {
-            arity("bool", &args, 1, 1, span)?;
+            arity("bool", args, 1, 1, span)?;
             Ok(cast_bool(&args[0]))
         }
         // ──────────────── timestamp (slice 10a; module `timestamp.rs`)
-        "timestamp" => super::timestamp::call(&args, span),
+        "timestamp" => super::timestamp::call(args, span),
         // ---------------- math
-        "math.abs" => one_num("math.abs", &args, span, |x| x.abs()),
-        "math.max" => variadic_minmax("math.max", &args, span, true),
-        "math.min" => variadic_minmax("math.min", &args, span, false),
+        "math.abs" => one_num("math.abs", args, span, |x| x.abs()),
+        "math.max" => variadic_minmax("math.max", args, span, true),
+        "math.min" => variadic_minmax("math.min", args, span, false),
         "math.avg" => {
             if args.is_empty() {
                 return Err(EvalError::at(span, "math.avg takes at least one argument"));
             }
-            match all_nums("math.avg", &args, span)? {
+            match all_nums("math.avg", args, span)? {
                 None => Ok(Value::Na),
                 Some(ns) => Ok(Value::Float(ns.iter().sum::<f64>() / ns.len() as f64)),
             }
@@ -1660,7 +1700,7 @@ pub fn call_builtin(
             if args.is_empty() {
                 return Err(EvalError::at(span, "math.sum takes at least one argument"));
             }
-            match all_nums("math.sum", &args, span)? {
+            match all_nums("math.sum", args, span)? {
                 None => Ok(Value::Na),
                 Some(ns) => {
                     let ints_only = args
@@ -1675,7 +1715,7 @@ pub fn call_builtin(
             }
         }
         "math.round" => {
-            arity("math.round", &args, 1, 2, span)?;
+            arity("math.round", args, 1, 2, span)?;
             let x = match num_arg(&args[0], "math.round", span)? {
                 None => return Ok(Value::Na),
                 Some(x) => x,
@@ -1691,16 +1731,16 @@ pub fn call_builtin(
                 }
             }
         }
-        "math.floor" => one_num("math.floor", &args, span, |x| x.floor()).map(|v| match v {
+        "math.floor" => one_num("math.floor", args, span, |x| x.floor()).map(|v| match v {
             Value::Float(f) => Value::Int(f as i64),
             other => other,
         }),
-        "math.ceil" => one_num("math.ceil", &args, span, |x| x.ceil()).map(|v| match v {
+        "math.ceil" => one_num("math.ceil", args, span, |x| x.ceil()).map(|v| match v {
             Value::Float(f) => Value::Int(f as i64),
             other => other,
         }),
         "math.sign" => {
-            arity("math.sign", &args, 1, 1, span)?;
+            arity("math.sign", args, 1, 1, span)?;
             match num_arg(&args[0], "math.sign", span)? {
                 None => Ok(Value::Na),
                 Some(x) => Ok(Value::Int(if x > 0.0 {
@@ -1712,7 +1752,7 @@ pub fn call_builtin(
                 })),
             }
         }
-        "math.sqrt" => one_num("math.sqrt", &args, span, |x| {
+        "math.sqrt" => one_num("math.sqrt", args, span, |x| {
             if x < 0.0 {
                 f64::NAN
             } else {
@@ -1720,7 +1760,7 @@ pub fn call_builtin(
             }
         }),
         "math.pow" => {
-            arity("math.pow", &args, 2, 2, span)?;
+            arity("math.pow", args, 2, 2, span)?;
             let b = match num_arg(&args[0], "math.pow", span)? {
                 None => return Ok(Value::Na),
                 Some(b) => b,
@@ -1737,7 +1777,7 @@ pub fn call_builtin(
             })
         }
         "math.log" => {
-            arity("math.log", &args, 1, 2, span)?;
+            arity("math.log", args, 1, 2, span)?;
             let n = match num_arg(&args[0], "math.log", span)? {
                 None => return Ok(Value::Na),
                 Some(n) => n,
@@ -1760,7 +1800,7 @@ pub fn call_builtin(
             }
         }
         "math.log10" => {
-            arity("math.log10", &args, 1, 1, span)?;
+            arity("math.log10", args, 1, 1, span)?;
             match num_arg(&args[0], "math.log10", span)? {
                 None => Ok(Value::Na),
                 Some(n) => Ok(if n <= 0.0 {
@@ -1770,7 +1810,7 @@ pub fn call_builtin(
                 }),
             }
         }
-        "math.exp" => one_num("math.exp", &args, span, |x| x.exp()).map(|v| match v {
+        "math.exp" => one_num("math.exp", args, span, |x| x.exp()).map(|v| match v {
             Value::Float(f) if !f.is_finite() => Value::Na,
             other => other,
         }),
@@ -1779,13 +1819,13 @@ pub fn call_builtin(
         // `one_num` (PYNE's `math.asin`/`math.acos` raise ValueError → None →
         // na). `atan` is total; ±inf → ±π/2, matching Python. `sin`/`cos` are
         // total except NaN propagation.
-        "math.sin" => one_num("math.sin", &args, span, f64::sin),
-        "math.cos" => one_num("math.cos", &args, span, f64::cos),
-        "math.atan" => one_num("math.atan", &args, span, f64::atan),
-        "math.asin" => one_num("math.asin", &args, span, f64::asin),
-        "math.acos" => one_num("math.acos", &args, span, f64::acos),
-        "math.todegrees" => one_num("math.todegrees", &args, span, f64::to_degrees),
-        "math.toradians" => one_num("math.toradians", &args, span, f64::to_radians),
+        "math.sin" => one_num("math.sin", args, span, f64::sin),
+        "math.cos" => one_num("math.cos", args, span, f64::cos),
+        "math.atan" => one_num("math.atan", args, span, f64::atan),
+        "math.asin" => one_num("math.asin", args, span, f64::asin),
+        "math.acos" => one_num("math.acos", args, span, f64::acos),
+        "math.todegrees" => one_num("math.todegrees", args, span, f64::to_degrees),
+        "math.toradians" => one_num("math.toradians", args, span, f64::to_radians),
         // Deterministic per-run PRNG (slice 19a). PYNE's `math.random` delegates
         // to Python's unseeded `random` module; this engine seeds one SplitMix64
         // stream per run (`EvalOptions::random_seed`, default
@@ -1796,7 +1836,7 @@ pub fn call_builtin(
         // extra args error. `min > max` is not an error (result walks from
         // min down towards max), matching `random.uniform`'s tolerance.
         "math.random" => {
-            arity("math.random", &args, 0, 2, span)?;
+            arity("math.random", args, 0, 2, span)?;
             let mut nums = Vec::with_capacity(args.len());
             for (i, arg) in args.iter().enumerate() {
                 let what = if args.len() == 2 && i == 0 {
@@ -1819,7 +1859,7 @@ pub fn call_builtin(
         }
         // ---------------- str
         "str.tostring" => {
-            arity("str.tostring", &args, 1, 2, span)?;
+            arity("str.tostring", args, 1, 2, span)?;
             let s = match args.get(1) {
                 None => str_of_value(&args[0]),
                 Some(fmt_v) => {
@@ -1859,27 +1899,27 @@ pub fn call_builtin(
                     }
                 }
             };
-            Ok(Value::Str(s))
+            Ok(Value::Str(s.into()))
         }
         "str.length" => {
-            arity("str.length", &args, 1, 1, span)?;
+            arity("str.length", args, 1, 1, span)?;
             match &args[0] {
                 Value::Na => Ok(Value::Na),
                 Value::Str(s) | Value::Color(s) => Ok(Value::Int(s.chars().count() as i64)),
                 other => Ok(Value::Int(str_of_value(other).chars().count() as i64)),
             }
         }
-        "str.contains" => str_pred2("str.contains", &args, span, |s, sub| s.contains(sub)),
-        "str.startswith" => str_pred2("str.startswith", &args, span, |s, p| s.starts_with(p)),
-        "str.endswith" => str_pred2("str.endswith", &args, span, |s, p| s.ends_with(p)),
-        "str.upper" => map_str1("str.upper", &args, span, |s| s.to_uppercase()),
-        "str.lower" => map_str1("str.lower", &args, span, |s| s.to_lowercase()),
+        "str.contains" => str_pred2("str.contains", args, span, |s, sub| s.contains(sub)),
+        "str.startswith" => str_pred2("str.startswith", args, span, |s, p| s.starts_with(p)),
+        "str.endswith" => str_pred2("str.endswith", args, span, |s, p| s.ends_with(p)),
+        "str.upper" => map_str1("str.upper", args, span, |s| s.to_uppercase()),
+        "str.lower" => map_str1("str.lower", args, span, |s| s.to_lowercase()),
         // SoT: `str.replace(source, target, replacement, occurrence=0)`.
         // `na` propagates only when source, target *and* replacement are all
         // na; otherwise na coerces to "" (`_coerce_str_arg`). Occurrence na →
         // default 0; a negative occurrence returns the source unchanged.
         "str.replace" => {
-            arity("str.replace", &args, 3, 4, span)?;
+            arity("str.replace", args, 3, 4, span)?;
             if args[..3].iter().all(|a| matches!(a, Value::Na)) {
                 return Ok(Value::Na);
             }
@@ -1891,28 +1931,30 @@ pub fn call_builtin(
                 // na occurrence → default 0 (documented)
                 Some(v) => int_arg(v, "str.replace occurrence", span)?.unwrap_or_default(),
             };
-            Ok(Value::Str(replace_nth(
+            Ok(Value::Str(std::rc::Rc::from(replace_nth(
                 &source,
                 &target,
                 &replacement,
                 occurrence,
-            )))
+            ))))
         }
         // SoT: `str.replace_all(source, target, replacement)` — replaces all
         // (non-overlapping) occurrences; empty `target` inserts at every
         // boundary, matching Python's `str.replace`. Same na rule as above.
         "str.replace_all" => {
-            arity("str.replace_all", &args, 3, 3, span)?;
+            arity("str.replace_all", args, 3, 3, span)?;
             if args.iter().all(|a| matches!(a, Value::Na)) {
                 return Ok(Value::Na);
             }
             let source = replace_str_arg(&args[0]);
             let target = replace_str_arg(&args[1]);
             let replacement = replace_str_arg(&args[2]);
-            Ok(Value::Str(source.replace(&target, &replacement)))
+            Ok(Value::Str(std::rc::Rc::from(
+                source.replace(&target, &replacement),
+            )))
         }
         "str.substring" => {
-            arity("str.substring", &args, 2, 3, span)?;
+            arity("str.substring", args, 2, 3, span)?;
             let source = match str_arg(&args[0], "str.substring", span)? {
                 None => return Ok(Value::Na),
                 Some(s) => s,
@@ -1943,18 +1985,18 @@ pub fn call_builtin(
             };
             let b = resolve(begin_raw);
             match args.get(2) {
-                None => Ok(Value::Str(slice(b, n))),
+                None => Ok(Value::Str(std::rc::Rc::from(slice(b, n)))),
                 Some(end_v) => {
                     let e = match int_arg(end_v, "str.substring end", span)? {
                         None => return Ok(Value::Na),
                         Some(e) => resolve(clamp(e)),
                     };
-                    Ok(Value::Str(slice(b, e)))
+                    Ok(Value::Str(std::rc::Rc::from(slice(b, e))))
                 }
             }
         }
         "str.format" => {
-            arity("str.format", &args, 1, 64, span)?;
+            arity("str.format", args, 1, 64, span)?;
             let fmt = str_arg(&args[0], "str.format", span)?.unwrap_or_default();
             let rest = &args[1..];
             let mut out = String::with_capacity(fmt.len() + 16);
@@ -1980,7 +2022,7 @@ pub fn call_builtin(
                 out.push(bytes[i] as char);
                 i += 1;
             }
-            Ok(Value::Str(out))
+            Ok(Value::Str(out.into()))
         }
         // SoT: `str.split(source, separator?)` → array of strings
         // (pynescript `builtins/strings.py` `_builtin_str_split`):
@@ -1995,7 +2037,7 @@ pub fn call_builtin(
         // Non-string arguments are `str()`-coerced (never an error); the
         // result is always `array<string>`.
         "str.split" => {
-            arity("str.split", &args, 1, 2, span)?;
+            arity("str.split", args, 1, 2, span)?;
             let source = match &args[0] {
                 Value::Na => String::new(),
                 other => str_of_value(other),
@@ -2003,7 +2045,7 @@ pub fn call_builtin(
             let sep = match args.get(1) {
                 None | Some(Value::Na) => None,
                 Some(v) => Some(match v {
-                    Value::Str(s) => s.clone(),
+                    Value::Str(s) => s.to_string(),
                     other => str_of_value(other),
                 }),
             };
@@ -2011,10 +2053,16 @@ pub fn call_builtin(
                 None => source
                     .split(is_python_space)
                     .filter(|s| !s.is_empty())
-                    .map(|s| Value::Str(s.to_string()))
+                    .map(|s| Value::Str(std::rc::Rc::from(s.to_string())))
                     .collect(),
-                Some("") => source.chars().map(|c| Value::Str(c.to_string())).collect(),
-                Some(s) => source.split(s).map(|s| Value::Str(s.to_string())).collect(),
+                Some("") => source
+                    .chars()
+                    .map(|c| Value::Str(std::rc::Rc::from(c.to_string())))
+                    .collect(),
+                Some(s) => source
+                    .split(s)
+                    .map(|s| Value::Str(std::rc::Rc::from(s.to_string())))
+                    .collect(),
             };
             Ok(make_array(parts))
         }
@@ -2023,12 +2071,12 @@ pub fn call_builtin(
         // sources coerce (see `str_tonumber`). Pine types the result
         // `series float` — the call sites wrap it when an arg was a series.
         "str.tonumber" => {
-            arity("str.tonumber", &args, 1, 1, span)?;
+            arity("str.tonumber", args, 1, 1, span)?;
             Ok(str_tonumber(&args[0]))
         }
         // ---------------- array.*
         "array.new" => {
-            let size = array_new_size(&args, "array.new", span)?;
+            let size = array_new_size(args, "array.new", span)?;
             let init = args.get(1).cloned().unwrap_or(Value::Na);
             Ok(make_array(vec![init; size]))
         }
@@ -2047,7 +2095,7 @@ pub fn call_builtin(
                 "array.new_string" => ArrayScalar::Str,
                 _ => ArrayScalar::Color,
             };
-            let size = array_new_size(&args, tag, span)?;
+            let size = array_new_size(args, tag, span)?;
             // An na/0 size yields an empty array; `initial` is ignored then
             // (PYNE `[initial] * 0 == []`).
             let init = if size == 0 {
@@ -2061,16 +2109,16 @@ pub fn call_builtin(
             Ok(make_array(vec![init; size]))
         }
         "array.from" => Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
-            args,
+            args.to_vec(),
         )))),
         "array.size" => {
-            arity("array.size", &args, 1, 1, span)?;
+            arity("array.size", args, 1, 1, span)?;
             with_array(&args[0], "array.size", span, |a| {
                 Ok(Value::Int(a.borrow().len() as i64))
             })
         }
         "array.get" => {
-            arity("array.get", &args, 2, 2, span)?;
+            arity("array.get", args, 2, 2, span)?;
             with_array(&args[0], "array.get", span, |a| {
                 let idx = index_arg(&args[1], "array.get", span)?;
                 let elems = a.borrow();
@@ -2081,7 +2129,7 @@ pub fn call_builtin(
             })
         }
         "array.set" => {
-            arity("array.set", &args, 3, 3, span)?;
+            arity("array.set", args, 3, 3, span)?;
             with_array(&args[0], "array.set", span, |a| {
                 let idx = index_arg(&args[1], "array.set", span)?;
                 let mut elems = a.borrow_mut();
@@ -2104,27 +2152,27 @@ pub fn call_builtin(
             })
         }
         "array.push" => {
-            arity("array.push", &args, 2, 2, span)?;
+            arity("array.push", args, 2, 2, span)?;
             with_array(&args[0], "array.push", span, |a| {
                 a.borrow_mut().push(args[1].clone());
                 Ok(args[0].clone()) // returns the array (PYNE)
             })
         }
         "array.pop" => {
-            arity("array.pop", &args, 1, 1, span)?;
+            arity("array.pop", args, 1, 1, span)?;
             with_array(&args[0], "array.pop", span, |a| {
                 Ok(a.borrow_mut().pop().unwrap_or(Value::Na))
             })
         }
         "array.clear" => {
-            arity("array.clear", &args, 1, 1, span)?;
+            arity("array.clear", args, 1, 1, span)?;
             with_array(&args[0], "array.clear", span, |a| {
                 a.borrow_mut().clear();
                 Ok(Value::Na)
             })
         }
         "array.remove" => {
-            arity("array.remove", &args, 2, 2, span)?;
+            arity("array.remove", args, 2, 2, span)?;
             with_array(&args[0], "array.remove", span, |a| {
                 let idx = match index_arg(&args[1], "array.remove", span)? {
                     Some(i) => i,
@@ -2148,7 +2196,7 @@ pub fn call_builtin(
             })
         }
         "array.insert" => {
-            arity("array.insert", &args, 3, 3, span)?;
+            arity("array.insert", args, 3, 3, span)?;
             with_array(&args[0], "array.insert", span, |a| {
                 let idx = match index_arg(&args[1], "array.insert", span)? {
                     Some(i) => i,
@@ -2168,7 +2216,7 @@ pub fn call_builtin(
             })
         }
         "array.shift" => {
-            arity("array.shift", &args, 1, 1, span)?;
+            arity("array.shift", args, 1, 1, span)?;
             with_array(&args[0], "array.shift", span, |a| {
                 let mut elems = a.borrow_mut();
                 if elems.is_empty() {
@@ -2179,19 +2227,19 @@ pub fn call_builtin(
             })
         }
         "array.unshift" => {
-            arity("array.unshift", &args, 2, 2, span)?;
+            arity("array.unshift", args, 2, 2, span)?;
             with_array(&args[0], "array.unshift", span, |a| {
                 a.borrow_mut().insert(0, args[1].clone());
                 Ok(args[0].clone()) // returns the array (PYNE)
             })
         }
         "array.join" => {
-            arity("array.join", &args, 1, 2, span)?;
+            arity("array.join", args, 1, 2, span)?;
             with_array(&args[0], "array.join", span, |a| {
                 let separator = match args.get(1) {
                     None => String::new(),            // PYNE: separator defaults to ""
                     Some(Value::Na) => String::new(), // PYNE: na separator -> ""
-                    Some(Value::Str(s)) => s.clone(),
+                    Some(Value::Str(s)) => s.to_string(),
                     // PYNE: non-string separator is str()-coerced
                     Some(other) => str_of_value(other),
                 };
@@ -2207,11 +2255,11 @@ pub fn call_builtin(
                         }
                     })
                     .collect();
-                Ok(Value::Str(body.join(&separator)))
+                Ok(Value::Str(std::rc::Rc::from(body.join(&separator))))
             })
         }
         "array.copy" => {
-            arity("array.copy", &args, 1, 1, span)?;
+            arity("array.copy", args, 1, 1, span)?;
             with_array(&args[0], "array.copy", span, |a| {
                 Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
                     a.borrow().clone(), // shallow copy: elements shared
@@ -2219,7 +2267,7 @@ pub fn call_builtin(
             })
         }
         "array.sum" | "array.avg" | "array.min" | "array.max" => {
-            arity(tag, &args, 1, 1, span)?;
+            arity(tag, args, 1, 1, span)?;
             with_array(&args[0], tag, span, |a| {
                 let nums: Vec<f64> = a.borrow().iter().filter_map(coerce_num).collect();
                 // PYNE: na elements are skipped; empty (or all-na) → na
@@ -2243,7 +2291,7 @@ pub fn call_builtin(
         // All four skip na elements; population (biased, default) vs sample
         // (unbiased) denominators mirror PYNE's `biased` flag.
         "array.covariance" => {
-            arity(tag, &args, 2, 3, span)?;
+            arity(tag, args, 2, 3, span)?;
             with_array(&args[0], tag, span, |a| {
                 with_array(&args[1], tag, span, |b| {
                     // PYNE `_as_scalar(args[2])`: unwrap a series to its
@@ -2309,7 +2357,7 @@ pub fn call_builtin(
             })
         }
         "array.stdev" => {
-            arity(tag, &args, 1, 2, span)?;
+            arity(tag, args, 1, 2, span)?;
             with_array(&args[0], tag, span, |a| {
                 // PYNE: `biased = True if len(args) < 2 else bool(args[1])`
                 let biased = match args.get(1) {
@@ -2338,7 +2386,7 @@ pub fn call_builtin(
             })
         }
         "array.median" => {
-            arity(tag, &args, 1, 1, span)?;
+            arity(tag, args, 1, 1, span)?;
             with_array(&args[0], tag, span, |a| {
                 let mut nums = numeric_values(&a.borrow());
                 if nums.is_empty() {
@@ -2355,7 +2403,7 @@ pub fn call_builtin(
             })
         }
         "array.mode" => {
-            arity(tag, &args, 1, 1, span)?;
+            arity(tag, args, 1, 1, span)?;
             with_array(&args[0], tag, span, |a| {
                 let borrowed = a.borrow();
                 if borrowed.is_empty() {
@@ -2389,7 +2437,7 @@ pub fn call_builtin(
         }
         // Shallow-copies a UDT instance (fields cloned; nested values shared).
         "udt.copy" => {
-            arity("copy", &args, 1, 1, span)?;
+            arity("copy", args, 1, 1, span)?;
             match &args[0] {
                 Value::Object(o) => {
                     let src = o.borrow();
@@ -2412,9 +2460,9 @@ pub fn call_builtin(
 
         // Named args for input.* are merged by `call_input`; a bare
         // positional-only call reaches here with args == positional.
-        _ if tag.starts_with("input.") => input_typed(tag, &args, span),
-        "color.new" => color_new(&args, span),
-        "color.rgb" => color_rgb(&args, span),
+        _ if tag.starts_with("input.") => input_typed(tag, args, span),
+        "color.new" => color_new(args, span),
+        "color.rgb" => color_rgb(args, span),
         _ => Err(EvalError::at(span, format!("unknown builtin `{tag}`"))),
     }
 }
@@ -2466,18 +2514,18 @@ fn input_typed(tag: &str, args: &[Value], span: Span) -> Result<Value, EvalError
         "input.string" => input_default(
             args,
             span,
-            || Value::Str(String::new()),
+            || Value::Str(std::rc::Rc::from(String::new())),
             |v, _| {
-                Ok(Value::Str(match v {
+                Ok(Value::Str(std::rc::Rc::from(match v {
                     Value::Na => "None".to_string(), // PYNE: str(None)
                     other => str_of_value(other),
-                }))
+                })))
             },
         ),
         "input.color" => input_default(
             args,
             span,
-            || Value::Str("#000000".to_string()),
+            || Value::Str(crate::eval::builtins::intern_const("#000000")),
             |v, _| Ok(v.clone()),
         ),
         // PYNE `_handle_input_time`: the defval unchanged, except an integral
@@ -2497,8 +2545,8 @@ fn input_typed(tag: &str, args: &[Value], span: Span) -> Result<Value, EvalError
         "input.timeframe" => input_default(
             args,
             span,
-            || Value::Str(String::new()),
-            |v, _| Ok(Value::Str(python_str(v))),
+            || Value::Str(std::rc::Rc::from(String::new())),
+            |v, _| Ok(Value::Str(std::rc::Rc::from(python_str(v)))),
         ),
         _ => Err(EvalError::at(span, format!("unknown builtin `{tag}`"))),
     }
@@ -2559,7 +2607,7 @@ fn merge_input_args(
 /// per-kind built-in default applies.
 pub(crate) fn call_input(
     tag: &str,
-    positional: Vec<Value>,
+    positional: &[Value],
     named: Vec<(String, Value)>,
     span: Span,
     source_default: Value,
@@ -2568,7 +2616,7 @@ pub(crate) fn call_input(
         return Err(EvalError::at(span, format!("unknown builtin `{tag}`")));
     };
     let defval_provided = !positional.is_empty() || named.iter().any(|(n, _)| n == "defval");
-    let merged = merge_input_args(positional, &named, order);
+    let merged = merge_input_args(positional.to_vec(), &named, order);
     match tag {
         // PYNE `_handle_input`: the value *is* the defval, unchanged — its
         // type follows the defval's type; nothing is coerced.
@@ -2751,7 +2799,7 @@ fn color_new(args: &[Value], span: Span) -> Result<Value, EvalError> {
             _ => a0, // PYNE ignores a non-numeric transp
         },
     };
-    Ok(Value::Color(fmt_color(r, g, b, a)))
+    Ok(Value::Color(std::rc::Rc::from(fmt_color(r, g, b, a))))
 }
 
 /// `color.rgb(r, g, b, transp?, a?)` — PYNE `color_rgb`: `transp` is 0–100
@@ -2785,7 +2833,9 @@ fn color_rgb(args: &[Value], span: Span) -> Result<Value, EvalError> {
             }
         }
     }
-    Ok(Value::Color(fmt_color(chans[0], chans[1], chans[2], a)))
+    Ok(Value::Color(std::rc::Rc::from(fmt_color(
+        chans[0], chans[1], chans[2], a,
+    ))))
 }
 
 fn one_num(
@@ -2851,7 +2901,7 @@ fn map_str1(
     arity(name, args, 1, 1, span)?;
     match str_arg(&args[0], name, span)? {
         None => Ok(Value::Na),
-        Some(s) => Ok(Value::Str(f(&s))),
+        Some(s) => Ok(Value::Str(std::rc::Rc::from(f(&s)))),
     }
 }
 
@@ -3061,7 +3111,7 @@ fn mode_key(v: &Value) -> ModeKey {
         Value::Int(i) => ModeKey::Num(orderable_f64(*i as f64)),
         Value::Bool(b) => ModeKey::Num(orderable_f64(if *b { 1.0 } else { 0.0 })),
         Value::Float(f) => ModeKey::Num(orderable_f64(*f)),
-        Value::Str(s) | Value::Color(s) => ModeKey::Text(s.clone()),
+        Value::Str(s) | Value::Color(s) => ModeKey::Text(s.to_string()),
         Value::Na => ModeKey::Na,
         Value::Series(s) => ModeKey::Other(format!("series:{:p}", std::rc::Rc::as_ptr(s))),
         Value::Array(a) => ModeKey::Other(format!("array:{:p}", std::rc::Rc::as_ptr(a))),

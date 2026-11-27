@@ -81,8 +81,8 @@ fn long_roundtrip_fills_next_bar_open() {
     assert_eq!(t.exit_price, 130.0);
     assert_eq!(t.size, 2.0);
     assert_eq!(t.profit, 40.0);
-    assert_eq!(t.entry_id, "L");
-    assert_eq!(t.exit_id, "L"); // the closing order's id
+    assert_eq!(t.entry_id.as_ref(), "L");
+    assert_eq!(t.exit_id.as_ref(), "L"); // the closing order's id
     assert_eq!(t.commission, 0.0);
     assert_eq!(st.net_profit, 40.0);
     assert_eq!(st.gross_profit, 40.0);
@@ -254,7 +254,7 @@ strategy.account_currency
     assert!(out2
         .values
         .iter()
-        .all(|v| matches!(v, Value::Str(s) if s == "JPY")));
+        .all(|v| matches!(v, Value::Str(s) if s.as_ref() == "JPY")));
 }
 
 #[test]

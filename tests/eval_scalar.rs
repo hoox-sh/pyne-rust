@@ -163,8 +163,8 @@ fn golden_matches_pyne_literal_eval() {
                     (Expected::Int(e), Value::Bool(a)) => *e == *a as i64,
                     (Expected::Float(e), Value::Float(a)) => e == a,
                     (Expected::Bool(e), Value::Bool(a)) => e == a,
-                    (Expected::Str(e), Value::Str(a)) => e == a,
-                    (Expected::Color(e), Value::Color(a)) => e == a,
+                    (Expected::Str(e), Value::Str(a)) => e.as_str() == a.as_ref(),
+                    (Expected::Color(e), Value::Color(a)) => e.as_str() == a.as_ref(),
                     (Expected::Na, Value::Na) => true,
                     _ => false,
                 };
@@ -403,15 +403,42 @@ fn modulo_truncated_sign_of_dividend() {
 
 #[test]
 fn string_soft_concat_and_repeat() {
-    assert_eq!(eval("'a' + 1").unwrap(), Value::Str("a1".into()));
-    assert_eq!(eval("1 + 'a'").unwrap(), Value::Str("1a".into()));
-    assert_eq!(eval("'x' + true").unwrap(), Value::Str("xtrue".into()));
-    assert_eq!(eval("true + 'x'").unwrap(), Value::Str("truex".into()));
-    assert_eq!(eval("'x' + 2.5").unwrap(), Value::Str("x2.5".into()));
-    assert_eq!(eval("'ab' * 3").unwrap(), Value::Str("ababab".into()));
-    assert_eq!(eval("3 * 'ab'").unwrap(), Value::Str("ababab".into()));
-    assert_eq!(eval("'ab' * 0").unwrap(), Value::Str(String::new()));
-    assert_eq!(eval("'ab' * -1").unwrap(), Value::Str(String::new()));
+    assert_eq!(
+        eval("'a' + 1").unwrap(),
+        Value::Str(std::rc::Rc::from("a1"))
+    );
+    assert_eq!(
+        eval("1 + 'a'").unwrap(),
+        Value::Str(std::rc::Rc::from("1a"))
+    );
+    assert_eq!(
+        eval("'x' + true").unwrap(),
+        Value::Str(std::rc::Rc::from("xtrue"))
+    );
+    assert_eq!(
+        eval("true + 'x'").unwrap(),
+        Value::Str(std::rc::Rc::from("truex"))
+    );
+    assert_eq!(
+        eval("'x' + 2.5").unwrap(),
+        Value::Str(std::rc::Rc::from("x2.5"))
+    );
+    assert_eq!(
+        eval("'ab' * 3").unwrap(),
+        Value::Str(std::rc::Rc::from("ababab"))
+    );
+    assert_eq!(
+        eval("3 * 'ab'").unwrap(),
+        Value::Str(std::rc::Rc::from("ababab"))
+    );
+    assert_eq!(
+        eval("'ab' * 0").unwrap(),
+        Value::Str(std::rc::Rc::from(String::new()))
+    );
+    assert_eq!(
+        eval("'ab' * -1").unwrap(),
+        Value::Str(std::rc::Rc::from(String::new()))
+    );
     assert_na(eval("'ab' * 2.0").unwrap());
     assert_na(eval("'a' - 'b'").unwrap());
     assert_na(eval("'a' * 'b'").unwrap());
@@ -443,11 +470,11 @@ fn colors_compare_and_concat() {
     assert_eq!(eval("#00ff00 < #ff0000").unwrap(), Value::Bool(true));
     assert_eq!(
         eval("#ff0000 + 'x'").unwrap(),
-        Value::Str("#ff0000x".into())
+        Value::Str(std::rc::Rc::from("#ff0000x"))
     );
     assert_eq!(
         eval("'#' + #ff0000").unwrap(),
-        Value::Str("##ff0000".into())
+        Value::Str(std::rc::Rc::from("##ff0000"))
     );
     assert_eq!(eval("'#ff0000' == #ff0000").unwrap(), Value::Bool(true));
 }

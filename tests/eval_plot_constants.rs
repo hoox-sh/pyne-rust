@@ -111,7 +111,7 @@ fn plot_style_constants_resolve() {
     for (src, want) in PLOT_STYLE_CONSTANTS {
         assert_eq!(
             run(&format!("{src}\n")),
-            Value::Str((*want).to_string()),
+            Value::Str(std::rc::Rc::from((*want).to_string())),
             "{src}"
         );
     }
@@ -122,7 +122,7 @@ fn hline_style_constants_resolve() {
     for (src, want) in HLINE_STYLE_CONSTANTS {
         assert_eq!(
             run(&format!("{src}\n")),
-            Value::Str((*want).to_string()),
+            Value::Str(std::rc::Rc::from((*want).to_string())),
             "{src}"
         );
     }
@@ -133,7 +133,7 @@ fn shape_constants_resolve() {
     for (src, want) in SHAPE_CONSTANTS {
         assert_eq!(
             run(&format!("{src}\n")),
-            Value::Str((*want).to_string()),
+            Value::Str(std::rc::Rc::from((*want).to_string())),
             "{src}"
         );
     }
@@ -144,7 +144,7 @@ fn location_constants_resolve() {
     for (src, want) in LOCATION_CONSTANTS {
         assert_eq!(
             run(&format!("{src}\n")),
-            Value::Str((*want).to_string()),
+            Value::Str(std::rc::Rc::from((*want).to_string())),
             "{src}"
         );
     }
@@ -156,7 +156,11 @@ fn constants_resolve_in_ir() {
         let script = parse(&format!("{src}\n")).unwrap();
         let got =
             eval_script_ir(&script).unwrap_or_else(|e| panic!("ir eval failed for {src:?}: {e}"));
-        assert_eq!(got, Value::Str(want.to_string()), "{src}");
+        assert_eq!(
+            got,
+            Value::Str(std::rc::Rc::from(want.to_string())),
+            "{src}"
+        );
     }
 }
 
@@ -236,7 +240,7 @@ fn plot_style_circles_records_resolved_constant() {
     for rec in &out.plots {
         assert_eq!(
             opt(rec, "style"),
-            Some(&Value::Str("style_circles".to_string()))
+            Some(&Value::Str(std::rc::Rc::from("style_circles".to_string())))
         );
     }
 }
@@ -252,7 +256,7 @@ fn hline_records_dashed_style() {
     for rec in &out.plots {
         assert_eq!(
             opt(rec, "linestyle"),
-            Some(&Value::Str("dashed".to_string()))
+            Some(&Value::Str(std::rc::Rc::from("dashed".to_string())))
         );
     }
 }
@@ -266,10 +270,13 @@ fn plotshape_records_shape_and_location() {
         .iter()
         .all(|r| r.kind == pyne::eval::PlotKind::PlotShape));
     for rec in &out.plots {
-        assert_eq!(opt(rec, "style"), Some(&Value::Str("circle".to_string())));
+        assert_eq!(
+            opt(rec, "style"),
+            Some(&Value::Str(std::rc::Rc::from("circle".to_string())))
+        );
         assert_eq!(
             opt(rec, "location"),
-            Some(&Value::Str("abovebar".to_string()))
+            Some(&Value::Str(std::rc::Rc::from("abovebar".to_string())))
         );
     }
 }
@@ -342,7 +349,10 @@ fn ir_parity_unknown_member_errors() {
 
 fn size_constants() -> Vec<(&'static str, Value)> {
     vec![
-        ("size.auto", Value::Str("auto".to_string())),
+        (
+            "size.auto",
+            Value::Str(std::rc::Rc::from("auto".to_string())),
+        ),
         ("size.tiny", Value::Int(8)),
         ("size.small", Value::Int(10)),
         ("size.normal", Value::Int(12)),
@@ -426,7 +436,10 @@ fn plotchar_records_size_auto() {
         .iter()
         .all(|r| r.kind == pyne::eval::PlotKind::PlotChar));
     for rec in &out.plots {
-        assert_eq!(opt(rec, "size"), Some(&Value::Str("auto".to_string())));
+        assert_eq!(
+            opt(rec, "size"),
+            Some(&Value::Str(std::rc::Rc::from("auto".to_string())))
+        );
     }
 }
 
@@ -474,7 +487,7 @@ fn text_align_constants_resolve() {
     for (src, want) in TEXT_ALIGN_CONSTANTS {
         assert_eq!(
             run(&format!("{src}\n")),
-            Value::Str((*want).to_string()),
+            Value::Str(std::rc::Rc::from((*want).to_string())),
             "{src}"
         );
     }
@@ -486,7 +499,11 @@ fn text_align_constants_resolve_in_ir() {
         let script = parse(&format!("{src}\n")).unwrap();
         let got =
             eval_script_ir(&script).unwrap_or_else(|e| panic!("ir eval failed for {src:?}: {e}"));
-        assert_eq!(got, Value::Str((*want).to_string()), "{src}");
+        assert_eq!(
+            got,
+            Value::Str(std::rc::Rc::from((*want).to_string())),
+            "{src}"
+        );
     }
 }
 
@@ -515,18 +532,21 @@ fn plotshape_records_textcolor_text_textalign_tooltip() {
     assert_eq!(out.plots.len(), bars().len());
     for rec in &out.plots {
         assert_eq!(rec.kind, pyne::eval::PlotKind::PlotShape);
-        assert_eq!(opt(rec, "text"), Some(&Value::Str("Buy".to_string())));
+        assert_eq!(
+            opt(rec, "text"),
+            Some(&Value::Str(std::rc::Rc::from("Buy".to_string())))
+        );
         assert_eq!(
             opt(rec, "textcolor"),
-            Some(&Value::Color("#f23645".to_string()))
+            Some(&Value::Color(std::rc::Rc::from("#f23645".to_string())))
         );
         assert_eq!(
             opt(rec, "textalign"),
-            Some(&Value::Str("align_center".to_string()))
+            Some(&Value::Str(std::rc::Rc::from("align_center".to_string())))
         );
         assert_eq!(
             opt(rec, "tooltip"),
-            Some(&Value::Str("entry hint".to_string()))
+            Some(&Value::Str(std::rc::Rc::from("entry hint".to_string())))
         );
     }
 }
@@ -539,16 +559,22 @@ fn plotchar_records_textcolor_text_textalign_tooltip() {
     assert_eq!(out.plots.len(), bars().len());
     for rec in &out.plots {
         assert_eq!(rec.kind, pyne::eval::PlotKind::PlotChar);
-        assert_eq!(opt(rec, "text"), Some(&Value::Str("hi".to_string())));
+        assert_eq!(
+            opt(rec, "text"),
+            Some(&Value::Str(std::rc::Rc::from("hi".to_string())))
+        );
         assert_eq!(
             opt(rec, "textcolor"),
-            Some(&Value::Color("#f23645".to_string()))
+            Some(&Value::Color(std::rc::Rc::from("#f23645".to_string())))
         );
         assert_eq!(
             opt(rec, "textalign"),
-            Some(&Value::Str("align_left".to_string()))
+            Some(&Value::Str(std::rc::Rc::from("align_left".to_string())))
         );
-        assert_eq!(opt(rec, "tooltip"), Some(&Value::Str("tt".to_string())));
+        assert_eq!(
+            opt(rec, "tooltip"),
+            Some(&Value::Str(std::rc::Rc::from("tt".to_string())))
+        );
     }
 }
 
@@ -563,7 +589,7 @@ fn plotshape_records_text_size_and_force_overlay() {
     let out = run_bars("plotshape(close > 12, text_size=\"auto\")\n");
     assert_eq!(
         opt(&out.plots[0], "text_size"),
-        Some(&Value::Str("auto".to_string()))
+        Some(&Value::Str(std::rc::Rc::from("auto".to_string())))
     );
 }
 
@@ -583,7 +609,7 @@ fn plotshape_textcolor_wrong_type_is_accepted() {
     let out = run_bars("plotshape(close > 12, textcolor=\"#ff0000\")\n");
     assert_eq!(
         opt(&out.plots[0], "textcolor"),
-        Some(&Value::Str("#ff0000".to_string()))
+        Some(&Value::Str(std::rc::Rc::from("#ff0000".to_string())))
     );
 }
 
@@ -620,9 +646,12 @@ fn plotshape_parabolic_sar_corpus_pattern() {
     for rec in &out.plots {
         assert_eq!(
             opt(rec, "textcolor"),
-            Some(&Value::Color("#ffffff".to_string()))
+            Some(&Value::Color(std::rc::Rc::from("#ffffff".to_string())))
         );
-        assert_eq!(opt(rec, "text"), Some(&Value::Str("Buy".to_string())));
+        assert_eq!(
+            opt(rec, "text"),
+            Some(&Value::Str(std::rc::Rc::from("Buy".to_string())))
+        );
         assert_eq!(opt(rec, "size"), Some(&Value::Int(8)));
     }
 }

@@ -325,7 +325,7 @@ fn field_and_method_same_name_method_wins_in_call() {
     assert_eq!(run(src), Value::Int(7));
     // method wins on attribute access (PYNE order)
     let src = "type T\n    int dup = 99\nmethod dup(self) => 7\nt = T.new()\nstr.tostring(t.dup)\n";
-    assert_eq!(run(src), Value::Str("<method T.dup>".into()));
+    assert_eq!(run(src), Value::Str(std::rc::Rc::from("<method T.dup>")));
 }
 
 #[test]
@@ -373,7 +373,7 @@ fn type_value_is_not_callable_as_builtin() {
 #[test]
 fn display_shows_instance() {
     let src = format!("{POINT}p = Point.new(1, 2)\nstr.tostring(p)\n");
-    assert_eq!(run(&src), Value::Str("Point(x=1, y=2)".into()));
+    assert_eq!(run(&src), Value::Str(std::rc::Rc::from("Point(x=1, y=2)")));
 }
 
 #[test]
@@ -403,5 +403,8 @@ fn non_field_statement_in_type_body_rejected() {
 #[test]
 fn fields_keep_declaration_order_in_display() {
     let src = "type T\n    float z\n    float a\n    float m\nt = T.new()\nstr.tostring(t)\n";
-    assert_eq!(run(src), Value::Str("T(z=na, a=na, m=na)".into()));
+    assert_eq!(
+        run(src),
+        Value::Str(std::rc::Rc::from("T(z=na, a=na, m=na)"))
+    );
 }

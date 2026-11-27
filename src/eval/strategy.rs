@@ -80,6 +80,7 @@
 //! signed (+long / −short) and `0` while flat.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use super::{Env, EvalError, Series, Slot, Value};
 use crate::lexer::Span;
@@ -104,13 +105,13 @@ pub struct StrategyTrade {
     pub exit_time: i64,
     pub exit_price: f64,
     /// `"long"` or `"short"`.
-    pub direction: String,
+    pub direction: &'static str,
     pub size: f64,
     pub profit: f64,
-    pub entry_id: String,
-    pub exit_id: String,
-    pub entry_comment: String,
-    pub exit_comment: String,
+    pub entry_id: Rc<str>,
+    pub exit_id: Rc<str>,
+    pub entry_comment: Rc<str>,
+    pub exit_comment: Rc<str>,
     pub commission: f64,
 }
 
@@ -173,13 +174,13 @@ impl Direction {
 
 #[derive(Clone, Debug)]
 struct OpenLeg {
-    entry_id: String,
+    entry_id: Rc<str>,
     entry_bar: usize,
     entry_time: i64,
     entry_price: f64,
     direction: Direction,
     size: f64,
-    entry_comment: String,
+    entry_comment: Rc<str>,
 }
 
 /// What condition fills a pending order.
@@ -197,12 +198,12 @@ enum OrderKind {
 struct PendingOrder {
     /// Leg id used for replacement matching: `base` for single-leg orders,
     /// `base:limit` / `base:stop` for bracket legs.
-    id: String,
+    id: Rc<str>,
     /// Base exit id for bracket legs (the `id` the script passed to
     /// `strategy.exit`). `None` for entries and plain close orders. Trades
     /// record this as `exit_id` (all exit kinds — PYNE records `base:limit`
     /// for bracket fills; documented divergence).
-    exit_id: Option<String>,
+    exit_id: Option<Rc<str>>,
     /// `Long` = buy side, `Short` = sell side.
     direction: Direction,
     /// `true` for `strategy.entry` (closes an opposing position first),
@@ -213,11 +214,11 @@ struct PendingOrder {
     stop_price: Option<f64>,
     /// OCA-cancel group: when one order in the group fills, the rest are
     /// dropped. The exit id for two-leg brackets; `None` otherwise.
-    oca: Option<String>,
+    oca: Option<Rc<str>>,
     /// Leg filter inherited from `strategy.exit(from_entry=…)`.
-    from_entry: Option<String>,
+    from_entry: Option<Rc<str>>,
     qty: f64,
-    comment: String,
+    comment: Rc<str>,
     placed_bar: usize,
 }
 
@@ -251,6 +252,12 @@ pub(crate) struct StrategyState {
     gross_loss: f64,
     win_trades: usize,
     loss_trades: usize,
+    /// Scratch buffer for the close_position leg filter so a close
+    /// does not allocate a fresh Vec per call.
+    leg_scratch: Vec<OpenLeg>,
+    /// Scratch buffer reusing the pending-order Vec's capacity between
+    /// bars (avoids a fresh Vec per order-carrying bar).
+    pending_scratch: Vec<PendingOrder>,
     // ── per-bar series buffers (absolute bar index) ──
     buf_position_size: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
     buf_avg_price: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
@@ -302,7 +309,34 @@ impl StrategyState {
             buf_losstrades: buf(),
             equity_curve: Vec::new(),
             last_open_profit: 0.0,
+            leg_scratch: Vec::new(),
+            pending_scratch: Vec::new(),
         }
+    }
+
+    /// Reserve capacity for a run of `bars` bars: the per-bar series
+    /// buffers and the equity curve grow by one element every bar, so
+    /// pre-sizing avoids every growth re-allocation. Trade/leg/pending
+    /// vecs stay small in most strategies; a modest headroom is reserved.
+    pub(crate) fn presize(&mut self, bars: usize) {
+        self.equity_curve.reserve(bars);
+        for buf in [
+            &self.buf_position_size,
+            &self.buf_avg_price,
+            &self.buf_equity,
+            &self.buf_netprofit,
+            &self.buf_openprofit,
+            &self.buf_closedtrades,
+            &self.buf_opentrades,
+            &self.buf_wintrades,
+            &self.buf_losstrades,
+        ] {
+            buf.borrow_mut().reserve(bars);
+        }
+        self.legs.reserve(64);
+        self.pending.reserve(64);
+        self.trades.reserve(256);
+        self.leg_scratch.reserve(64);
     }
 
     fn position_size(&self) -> f64 {
@@ -343,11 +377,12 @@ impl StrategyState {
         low: f64,
         close: f64,
     ) {
-        let orders = std::mem::take(&mut self.pending);
         // OCA groups that produced a fill this bar; sibling legs are dropped.
-        let mut oca_hit: HashSet<String> = HashSet::new();
-        let mut unfilled: Vec<PendingOrder> = Vec::with_capacity(orders.len());
-        for order in orders {
+        let mut oca_hit: HashSet<Rc<str>> = HashSet::new();
+        let mut orders = std::mem::take(&mut self.pending);
+        let mut unfilled = std::mem::take(&mut self.pending_scratch);
+        unfilled.clear();
+        for order in orders.drain(..) {
             // An order placed this bar must not fill this bar.
             if order.placed_bar == bar_index {
                 unfilled.push(order);
@@ -396,6 +431,7 @@ impl StrategyState {
             // of that group (they were already pushed to `unfilled`).
             unfilled.retain(|o| o.oca.as_ref().is_none_or(|g| !oca_hit.contains(g)));
         }
+        self.pending_scratch = orders;
         self.pending = unfilled;
         // Mark to market at this bar's close and push the per-bar series.
         let open_profit = self.open_profit(close);
@@ -585,8 +621,8 @@ impl StrategyState {
         &mut self,
         qty: f64,
         ctx: FillCtx,
-        exit_id: &str,
-        exit_comment: &str,
+        exit_id: &Rc<str>,
+        exit_comment: &Rc<str>,
         from_entry: Option<&str>,
     ) -> f64 {
         let price = ctx.price;
@@ -599,7 +635,7 @@ impl StrategyState {
             Some(fe) => self
                 .legs
                 .iter()
-                .filter(|l| l.entry_id == fe)
+                .filter(|l| l.entry_id.as_ref() == fe)
                 .map(|l| l.size)
                 .sum(),
             None => self.position_size(),
@@ -610,9 +646,11 @@ impl StrategyState {
         let mut remaining = qty.min(total);
         let closed = remaining;
         let sign = self.direction.sign();
-        let mut new_legs: Vec<OpenLeg> = Vec::with_capacity(self.legs.len());
-        for leg in std::mem::take(&mut self.legs) {
-            if remaining <= 0.0 || from_entry.is_some_and(|fe| leg.entry_id != fe) {
+        let mut new_legs = std::mem::take(&mut self.leg_scratch);
+        new_legs.clear();
+        let mut old_legs = std::mem::take(&mut self.legs);
+        for leg in old_legs.drain(..) {
+            if remaining <= 0.0 || from_entry.is_some_and(|fe| leg.entry_id.as_ref() != fe) {
                 new_legs.push(leg);
                 continue;
             }
@@ -625,13 +663,13 @@ impl StrategyState {
                 exit_bar: bar_index,
                 exit_time: bar_time,
                 exit_price: price,
-                direction: leg.direction.as_str().to_string(),
+                direction: leg.direction.as_str(),
                 size: take,
                 profit,
                 entry_id: leg.entry_id.clone(),
-                exit_id: exit_id.to_string(),
+                exit_id: exit_id.clone(),
                 entry_comment: leg.entry_comment.clone(),
-                exit_comment: exit_comment.to_string(),
+                exit_comment: exit_comment.clone(),
                 commission: 0.0,
             });
             self.net_profit += profit;
@@ -648,6 +686,7 @@ impl StrategyState {
                 new_legs.push(OpenLeg { size: left, ..leg });
             }
         }
+        self.leg_scratch = std::mem::take(&mut old_legs);
         self.legs = new_legs;
         if self.legs.is_empty() {
             self.direction = Direction::Flat;
@@ -760,8 +799,8 @@ fn parse_number(v: &Value) -> Option<f64> {
 fn value_to_string(v: &Value) -> String {
     match v {
         Value::Series(s) => value_to_string(&s.current_value()),
-        Value::Str(s) => s.clone(),
-        Value::Color(s) => s.clone(),
+        Value::Str(s) => s.to_string(),
+        Value::Color(s) => s.to_string(),
         Value::Int(i) => i.to_string(),
         Value::Float(f) => crate::ast::py_repr_float(*f),
         Value::Bool(b) => {
@@ -858,7 +897,7 @@ pub(crate) fn member(env: &Env, attr: &str, span: Span) -> Result<Value, EvalErr
         "wintrades" => Ok(StrategyState::series_read(&st.buf_wintrades)),
         "losstrades" => Ok(StrategyState::series_read(&st.buf_losstrades)),
         "initial_capital" => Ok(Value::Float(st.initial_capital)),
-        "account_currency" => Ok(Value::Str(st.account_currency.clone())),
+        "account_currency" => Ok(Value::Str(std::rc::Rc::from(st.account_currency.clone()))),
         _ => declaration_constant(attr, span),
     }
 }
@@ -869,7 +908,7 @@ fn scalar_default(attr: &str, span: Span) -> Result<Value, EvalError> {
         "position_avg_price" => Ok(Value::Na),
         "closedtrades" | "opentrades" | "wintrades" | "losstrades" => Ok(Value::Int(0)),
         "initial_capital" => Ok(Value::Float(1_000_000.0)),
-        "account_currency" => Ok(Value::Str("USD".to_string())),
+        "account_currency" => Ok(Value::Str(super::builtins::intern_const("USD"))),
         _ => declaration_constant(attr, span),
     }
 }
@@ -901,7 +940,7 @@ fn unknown_member(attr: &str, span: Span) -> EvalError {
 /// the tag; named arguments are supported (the Pine-idiomatic form).
 pub(crate) fn call(
     tag: &str,
-    args: Vec<Value>,
+    args: &[Value],
     named: Vec<(String, Value)>,
     span: Span,
     env: &mut Env,
@@ -929,8 +968,8 @@ pub(crate) fn call(
                 span,
             )?;
             reject_unsupported(&named, span)?;
-            let id = string_arg(&args, &named, 0, "id", "entry");
-            let direction = entry_direction(&args, &named, span)?;
+            let id = string_arg(args, &named, 0, "id", "entry");
+            let direction = entry_direction(args, &named, span)?;
             // Placement-time position check (PYNE): while positioned in the
             // same direction, further same-direction entries are dropped
             // unless pyramiding allows more legs.
@@ -938,7 +977,7 @@ pub(crate) fn call(
             if in_same && !(st.pyramiding > 0 && (st.legs.len() as i64) < st.pyramiding + 1) {
                 return Ok(Value::Na);
             }
-            let qty = match entry_qty(st, &args, &named, span, mark)? {
+            let qty = match entry_qty(st, args, &named, span, mark)? {
                 Some(q) => q,
                 None => return Ok(Value::Na), // unresolvable default (e.g. no equity) — no order
             };
@@ -961,8 +1000,8 @@ pub(crate) fn call(
         }
         "strategy.close" => {
             check_named(&named, &["id", "qty", "comment"], span)?;
-            let id = string_arg(&args, &named, 0, "id", "close");
-            let qty = close_qty(&args, &named, span)?;
+            let id = string_arg(args, &named, 0, "id", "close");
+            let qty = close_qty(args, &named, span)?;
             let comment = opt_string(&named, "comment", span)?;
             if st.legs.is_empty() {
                 return Ok(Value::Na); // flat: nothing to close (PYNE no-op)
@@ -994,7 +1033,7 @@ pub(crate) fn call(
             let side = st.direction.opposite();
             let qty = st.position_size();
             st.pending.push(PendingOrder {
-                id: "close_all".to_string(),
+                id: Rc::from("close_all"),
                 exit_id: None,
                 direction: side,
                 is_entry: false,
@@ -1035,25 +1074,26 @@ pub(crate) fn call(
             reject_trail(&named, span)?;
             let named_get =
                 |key: &str| named.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
-            let base = string_arg(&args, &named, 0, "id", "exit");
+            let base = string_arg(args, &named, 0, "id", "exit");
             // from_entry: `na` / empty string → None.
             let raw_from = named_get("from_entry").or_else(|| args.get(1).cloned());
-            let from_entry: Option<String> = match raw_from {
+            let from_entry: Option<Rc<str>> = match raw_from {
                 None | Some(Value::Na) => None,
                 Some(Value::Str(s)) => {
-                    let t = s.trim().to_string();
+                    let t = s.trim();
                     if t.is_empty() {
                         None
                     } else {
-                        Some(t)
+                        Some(Rc::from(t))
                     }
                 }
                 Some(other) => {
-                    let t = value_to_string(&other).trim().to_string();
+                    let t = value_to_string(&other);
+                    let t = t.trim();
                     if t.is_empty() || t.eq_ignore_ascii_case("na") {
                         None
                     } else {
-                        Some(t)
+                        Some(Rc::from(t))
                     }
                 }
             };
@@ -1181,12 +1221,12 @@ pub(crate) fn call(
             let side = st.direction.opposite();
             // One exit order per id: drop any resting legs of this exit.
             st.pending
-                .retain(|o| o.exit_id.as_deref() != Some(base.as_str()));
-            let mk = |id: String,
+                .retain(|o| o.exit_id.as_deref() != Some(base.as_ref()));
+            let mk = |id: Rc<str>,
                       kind: OrderKind,
                       limit_price: Option<f64>,
                       stop_price: Option<f64>,
-                      oca: Option<String>| PendingOrder {
+                      oca: Option<Rc<str>>| PendingOrder {
                 id,
                 exit_id: Some(base.clone()),
                 direction: side,
@@ -1217,14 +1257,14 @@ pub(crate) fn call(
                     // Bracket: limit first (it wins same-bar ties), both legs
                     // share the OCA-cancel group `base`.
                     st.pending.push(mk(
-                        format!("{base}:limit"),
+                        Rc::from(format!("{base}:limit")),
                         OrderKind::Limit,
                         Some(l),
                         None,
                         Some(base.clone()),
                     ));
                     st.pending.push(mk(
-                        format!("{base}:stop"),
+                        Rc::from(format!("{base}:stop")),
                         OrderKind::Stop,
                         None,
                         Some(s),
@@ -1272,19 +1312,27 @@ fn string_arg(
     named: &[(String, Value)],
     pos: usize,
     key: &str,
-    default: &str,
-) -> String {
+    default: &'static str,
+) -> Rc<str> {
     let named_v = named.iter().find(|(k, _)| k == key).map(|(_, v)| v);
     match named_v.or_else(|| args.get(pos)) {
-        None | Some(Value::Na) => default.to_string(),
-        Some(v) => value_to_string(v),
+        None | Some(Value::Na) => Rc::from(default),
+        Some(Value::Str(s)) | Some(Value::Color(s)) => s.clone(),
+        Some(other) => Rc::from(value_to_string(other)),
     }
 }
 
-fn opt_string(named: &[(String, Value)], key: &str, span: Span) -> Result<String, EvalError> {
+fn empty_rc_str() -> Rc<str> {
+    thread_local! {
+        static EMPTY: Rc<str> = Rc::from("");
+    }
+    EMPTY.with(Rc::clone)
+}
+
+fn opt_string(named: &[(String, Value)], key: &str, span: Span) -> Result<Rc<str>, EvalError> {
     match named.iter().find(|(k, _)| k == key).map(|(_, v)| v) {
-        None | Some(Value::Na) => Ok(String::new()),
-        Some(Value::Str(s)) => Ok(s.clone()),
+        None | Some(Value::Na) => Ok(empty_rc_str()),
+        Some(Value::Str(s)) | Some(Value::Color(s)) => Ok(s.clone()),
         Some(other) => Err(EvalError::at(
             span,
             format!("`{key}` must be a string, got {}", super::type_name(other)),
@@ -1429,22 +1477,31 @@ fn entry_direction(
             "strategy.entry: missing `direction` (strategy.long or strategy.short)",
         )
     })?;
-    let norm = match &raw {
-        Value::Str(s) => s
-            .trim()
-            .to_lowercase()
-            .trim_start_matches("strategy.")
-            .to_string(),
-        Value::Int(1) => "long".to_string(),
-        Value::Int(-1) => "short".to_string(),
-        Value::Float(f) if *f == 1.0 => "long".to_string(),
-        Value::Float(f) if *f == -1.0 => "short".to_string(),
-        _ => String::new(),
+    let direction = match &raw {
+        Value::Str(s) => {
+            let t = s.trim();
+            let t = match t.get(..9) {
+                Some(p) if p.eq_ignore_ascii_case("strategy.") => &t[9..],
+                _ => t,
+            };
+            if t.eq_ignore_ascii_case("long") || t.eq_ignore_ascii_case("buy") || t == "1" {
+                Some(Direction::Long)
+            } else if t.eq_ignore_ascii_case("short") || t.eq_ignore_ascii_case("sell") || t == "-1"
+            {
+                Some(Direction::Short)
+            } else {
+                None
+            }
+        }
+        Value::Int(1) => Some(Direction::Long),
+        Value::Int(-1) => Some(Direction::Short),
+        Value::Float(f) if *f == 1.0 => Some(Direction::Long),
+        Value::Float(f) if *f == -1.0 => Some(Direction::Short),
+        _ => None,
     };
-    match norm.as_str() {
-        "long" | "buy" | "1" => Ok(Direction::Long),
-        "short" | "sell" | "-1" => Ok(Direction::Short),
-        _ => Err(EvalError::at(
+    match direction {
+        Some(d) => Ok(d),
+        None => Err(EvalError::at(
             span,
             format!(
                 "strategy.entry: direction must be strategy.long or strategy.short, got `{}`",

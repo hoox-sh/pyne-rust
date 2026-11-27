@@ -392,7 +392,7 @@ fn text_of_arg(v: &Value) -> Result<Option<String>, String> {
                 Ok(Some(py_repr_float(c)))
             }
         }
-        Value::Color(s) => Ok(Some(s.clone())),
+        Value::Color(s) => Ok(Some(s.to_string())),
         other => Err(format!(
             "timeframe argument must be a string, number or bool, got {}",
             super::type_name(other)
@@ -489,8 +489,8 @@ pub(crate) fn member_known(attr: &str) -> bool {
 pub(crate) fn member(meta: &BarMeta, attr: &str, span: Span) -> Result<Value, EvalError> {
     let f = period_flags(&meta.timeframe);
     let value = match attr {
-        "period" => Value::Str(f.period),
-        "main_period" => Value::Str(f.main_period),
+        "period" => Value::Str(std::rc::Rc::from(f.period)),
+        "main_period" => Value::Str(std::rc::Rc::from(f.main_period)),
         "multiplier" => Value::Int(f.multiplier),
         "isintraday" => Value::Bool(f.isintraday),
         "isdaily" => Value::Bool(f.isdaily),
@@ -516,12 +516,7 @@ pub(crate) fn member(meta: &BarMeta, attr: &str, span: Span) -> Result<Value, Ev
 
 /// Dispatch `timeframe.<rest>(args)` from the builtins call path.
 /// `rest` is the member after the `timeframe.` prefix.
-pub(crate) fn call(
-    rest: &str,
-    args: Vec<Value>,
-    span: Span,
-    env: &Env,
-) -> Result<Value, EvalError> {
+pub(crate) fn call(rest: &str, args: &[Value], span: Span, env: &Env) -> Result<Value, EvalError> {
     match rest {
         "in_seconds" => {
             if args.len() > 1 {
@@ -533,9 +528,9 @@ pub(crate) fn call(
                     ),
                 ));
             }
-            let tf = match args.into_iter().next() {
+            let tf = match args.first() {
                 None => None,
-                Some(v) => text_of_arg(&v).map_err(|m| EvalError::at(span, m))?,
+                Some(v) => text_of_arg(v).map_err(|m| EvalError::at(span, m))?,
             };
             let chart = env.chart_timeframe();
             let effective = match tf.as_deref() {
@@ -557,7 +552,7 @@ pub(crate) fn call(
                 ));
             }
             let secs = int_seconds_arg(&args[0], span)?;
-            Ok(Value::Str(from_seconds(secs)))
+            Ok(Value::Str(std::rc::Rc::from(from_seconds(secs))))
         }
         "change" => {
             if args.len() > 1 {
@@ -570,10 +565,10 @@ pub(crate) fn call(
                 ));
             }
             // PYNE (`_builtin_timeframe_change`): no argument → false.
-            let Some(first) = args.into_iter().next() else {
+            let Some(first) = args.first() else {
                 return Ok(Value::Bool(false));
             };
-            let tf = match text_of_arg(&first).map_err(|m| EvalError::at(span, m))? {
+            let tf = match text_of_arg(first).map_err(|m| EvalError::at(span, m))? {
                 Some(s) if !s.is_empty() => s,
                 _ => return Ok(Value::Bool(false)), // na / empty tf → soft-false
             };

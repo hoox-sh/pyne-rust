@@ -393,7 +393,7 @@ fn first_search_path_wins() {
     let script = parse("import ord/p/1 as p\np.flavor()\n").unwrap();
     let options = EvalOptions::with_library_paths(vec![first, second]);
     let out = eval_bars_full_with_options(&script, &bars(), &options).unwrap();
-    assert_eq!(out.values, vec![Value::Str("first".into()); 3]);
+    assert_eq!(out.values, vec![Value::Str(std::rc::Rc::from("first")); 3]);
 }
 
 #[test]

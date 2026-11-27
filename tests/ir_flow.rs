@@ -300,7 +300,7 @@ fn switch_arm_can_be_multistatement() {
 fn switch_first_matching_arm_wins() {
     assert_eq!(
         run_ir("x = switch 1\n    1 => 'first'\n    1 => 'second'\nx\n").unwrap(),
-        Value::Str("first".to_string())
+        Value::Str(std::rc::Rc::from("first".to_string()))
     );
 }
 

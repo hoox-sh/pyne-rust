@@ -67,7 +67,7 @@ fn check_err(src: &str, needle: &str) {
 }
 
 fn assert_str(v: Value, expected: &str) {
-    assert_eq!(v, Value::Str(expected.to_string()));
+    assert_eq!(v, Value::Str(std::rc::Rc::from(expected.to_string())));
 }
 
 fn assert_na(v: Value) {

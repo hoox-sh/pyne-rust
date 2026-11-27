@@ -122,7 +122,7 @@ fn field_default_accepts_literals_and_builtins() {
     assert_int("type P\n    int x = bar_index\np = P.new()\np.x\n", 0);
     assert_eq!(
         run_ir("type P\n    string s = 'hi'\np = P.new()\np.s\n").unwrap(),
-        Value::Str("hi".into())
+        Value::Str(std::rc::Rc::from("hi"))
     );
 }
 
@@ -337,7 +337,10 @@ fn field_and_method_same_name_method_wins_in_call() {
     let src = "type T\n    int dup = 99\nmethod dup(self) => 7\nt = T.new()\nt.dup()\n";
     assert_int(src, 7);
     let src = "type T\n    int dup = 99\nmethod dup(self) => 7\nt = T.new()\nstr.tostring(t.dup)\n";
-    assert_eq!(run_ir(src).unwrap(), Value::Str("<method T.dup>".into()));
+    assert_eq!(
+        run_ir(src).unwrap(),
+        Value::Str(std::rc::Rc::from("<method T.dup>"))
+    );
 }
 
 #[test]
@@ -391,7 +394,7 @@ fn udt_display_uses_declaration_order() {
     let src = "type T\n    float z\n    float a\n    float m\nt = T.new()\nstr.tostring(t)\n";
     assert_eq!(
         run_ir(src).unwrap(),
-        Value::Str("T(z=na, a=na, m=na)".into())
+        Value::Str(std::rc::Rc::from("T(z=na, a=na, m=na)"))
     );
 }
 
@@ -407,7 +410,7 @@ fn type_value_alone_is_callable_value() {
 fn type_value_display() {
     assert_eq!(
         run_ir(&format!("{POINT}str.tostring(Point)\n")).unwrap(),
-        Value::Str("<type Point>".into())
+        Value::Str(std::rc::Rc::from("<type Point>"))
     );
 }
 

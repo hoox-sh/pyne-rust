@@ -126,70 +126,70 @@ fn member_values_are_the_real_namespace_values() {
     assert_eq!(run("size = 42\nsize.normal\n"), Value::Int(12));
     assert_eq!(
         run("color = 42\ncolor.red\n"),
-        Value::Color("#f23645".to_string())
+        Value::Color(std::rc::Rc::from("#f23645".to_string()))
     );
     assert_eq!(
         run("format = 42\nformat.mintick\n"),
-        Value::Str("mintick".to_string())
+        Value::Str(std::rc::Rc::from("mintick".to_string()))
     );
     assert_eq!(run("display = 42\ndisplay.all\n"), Value::Int(15));
     assert_eq!(
         run("position = 42\nposition.bottom_right\n"),
-        Value::Str("bottom_right".to_string())
+        Value::Str(std::rc::Rc::from("bottom_right".to_string()))
     );
     assert_eq!(
         run("xloc = 42\nxloc.bar_index\n"),
-        Value::Str("bar_index".to_string())
+        Value::Str(std::rc::Rc::from("bar_index".to_string()))
     );
     assert_eq!(
         run("extend = 42\nextend.both\n"),
-        Value::Str("both".to_string())
+        Value::Str(std::rc::Rc::from("both".to_string()))
     );
     assert_eq!(
         run("yloc = 42\nyloc.price\n"),
-        Value::Str("price".to_string())
+        Value::Str(std::rc::Rc::from("price".to_string()))
     );
     assert_eq!(
         run("text = 42\ntext.align_bottom\n"),
-        Value::Str("align_bottom".to_string())
+        Value::Str(std::rc::Rc::from("align_bottom".to_string()))
     );
     assert_eq!(
         run("currency = 42\ncurrency.EUR\n"),
-        Value::Str("EUR".to_string())
+        Value::Str(std::rc::Rc::from("EUR".to_string()))
     );
     assert_eq!(run("syminfo = 42\nsyminfo.mintick\n"), Value::Float(0.01));
     assert_eq!(
         run("timeframe = 42\ntimeframe.period\n"),
-        Value::Str("D".to_string())
+        Value::Str(std::rc::Rc::from("D".to_string()))
     );
     assert_eq!(run("barstate = 42\nbarstate.islast\n"), Value::Bool(true));
     assert_eq!(
         run("hline = 42\nhline.style_solid\n"),
-        Value::Str("solid".to_string())
+        Value::Str(std::rc::Rc::from("solid".to_string()))
     );
     assert_eq!(
         run("label = 42\nlabel.style_label_up\n"),
-        Value::Str("label_up".to_string())
+        Value::Str(std::rc::Rc::from("label_up".to_string()))
     );
     assert_eq!(
         run("line = 42\nline.style_dotted\n"),
-        Value::Str("dotted".to_string())
+        Value::Str(std::rc::Rc::from("dotted".to_string()))
     );
     assert_eq!(
         run("shape = 42\nshape.circle\n"),
-        Value::Str("circle".to_string())
+        Value::Str(std::rc::Rc::from("circle".to_string()))
     );
     assert_eq!(
         run("location = 42\nlocation.absolute\n"),
-        Value::Str("absolute".to_string())
+        Value::Str(std::rc::Rc::from("absolute".to_string()))
     );
     assert_eq!(
         run("strategy = 42\nstrategy.long\n"),
-        Value::Str("long".to_string())
+        Value::Str(std::rc::Rc::from("long".to_string()))
     );
     assert_eq!(
         run("text = 42\ntext.align_top\n"),
-        Value::Str("align_top".to_string())
+        Value::Str(std::rc::Rc::from("align_top".to_string()))
     );
 }
 
@@ -214,8 +214,14 @@ fn strategy_series_member_resolves_to_scalar_default_under_shadow() {
 #[test]
 fn strategy_declaration_constants_resolve_under_shadow() {
     let (a, b) = both("strategy = 42\nstrategy.percent_of_equity\n");
-    assert_eq!(a, Value::Str("percent_of_equity".to_string()));
-    assert_eq!(b, Value::Str("percent_of_equity".to_string()));
+    assert_eq!(
+        a,
+        Value::Str(std::rc::Rc::from("percent_of_equity".to_string()))
+    );
+    assert_eq!(
+        b,
+        Value::Str(std::rc::Rc::from("percent_of_equity".to_string()))
+    );
 }
 
 // ───────── unknown members: user binding governs (PYNE fallback) ─────────
@@ -374,6 +380,6 @@ fn library_body_local_shadow_resolves_member() {
     // named like a namespace shadowed the member access.
     let src = "text = 1\ntext.align_left\n";
     let (a, b) = both(src);
-    assert_eq!(a, Value::Str("align_left".to_string()));
-    assert_eq!(b, Value::Str("align_left".to_string()));
+    assert_eq!(a, Value::Str(std::rc::Rc::from("align_left".to_string())));
+    assert_eq!(b, Value::Str(std::rc::Rc::from("align_left".to_string())));
 }

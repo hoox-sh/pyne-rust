@@ -97,7 +97,10 @@ fn assert_err(src: &str, needle: &str) -> pyne::eval::EvalError {
 fn const_int_float_bool_str_na() {
     assert_int("42", 42);
     assert_float("2.5", 2.5);
-    assert_eq!(run_ir("\"abc\"").unwrap(), Value::Str("abc".into()));
+    assert_eq!(
+        run_ir("\"abc\"").unwrap(),
+        Value::Str(std::rc::Rc::from("abc"))
+    );
     assert_eq!(run_ir("true").unwrap(), Value::Bool(true));
     assert_na("na");
 }
@@ -271,7 +274,10 @@ fn ternary() {
     assert_int("true ? 1 : 2", 1);
     assert_int("false ? 1 : 2", 2);
     assert_int("na ? 1 : 2", 2); // na is falsy
-    assert_eq!(run_ir("1 > 0 ? 'a' : 'b'").unwrap(), Value::Str("a".into()));
+    assert_eq!(
+        run_ir("1 > 0 ? 'a' : 'b'").unwrap(),
+        Value::Str(std::rc::Rc::from("a"))
+    );
 }
 
 #[test]
@@ -285,12 +291,30 @@ fn ternary_branches_are_lazy() {
 
 #[test]
 fn string_ops() {
-    assert_eq!(run_ir("'a' + 'b'").unwrap(), Value::Str("ab".into()));
-    assert_eq!(run_ir("'a' + 1").unwrap(), Value::Str("a1".into()));
-    assert_eq!(run_ir("1 + 'a'").unwrap(), Value::Str("1a".into()));
-    assert_eq!(run_ir("'ab' * 3").unwrap(), Value::Str("ababab".into()));
-    assert_eq!(run_ir("'ab' * 0").unwrap(), Value::Str(String::new()));
-    assert_eq!(run_ir("'ab' * -1").unwrap(), Value::Str(String::new()));
+    assert_eq!(
+        run_ir("'a' + 'b'").unwrap(),
+        Value::Str(std::rc::Rc::from("ab"))
+    );
+    assert_eq!(
+        run_ir("'a' + 1").unwrap(),
+        Value::Str(std::rc::Rc::from("a1"))
+    );
+    assert_eq!(
+        run_ir("1 + 'a'").unwrap(),
+        Value::Str(std::rc::Rc::from("1a"))
+    );
+    assert_eq!(
+        run_ir("'ab' * 3").unwrap(),
+        Value::Str(std::rc::Rc::from("ababab"))
+    );
+    assert_eq!(
+        run_ir("'ab' * 0").unwrap(),
+        Value::Str(std::rc::Rc::from(String::new()))
+    );
+    assert_eq!(
+        run_ir("'ab' * -1").unwrap(),
+        Value::Str(std::rc::Rc::from(String::new()))
+    );
 }
 
 #[test]
@@ -787,8 +811,8 @@ fn golden_parity_interp_vs_ir() {
                     (Some(("int", e)), Value::Bool(b)) => e.parse::<i64>().unwrap() == *b as i64,
                     (Some(("float", e)), Value::Float(f)) => e.parse::<f64>().unwrap() == *f,
                     (Some(("bool", e)), Value::Bool(b)) => e.parse::<bool>().unwrap() == *b,
-                    (Some(("str", e)), Value::Str(s)) => unescape(e) == *s,
-                    (Some(("color", e)), Value::Color(c)) => e == c,
+                    (Some(("str", e)), Value::Str(s)) => unescape(e).as_str() == s.as_ref(),
+                    (Some(("color", e)), Value::Color(c)) => e == c.as_ref(),
                     _ => false,
                 },
             };

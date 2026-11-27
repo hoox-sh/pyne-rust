@@ -184,8 +184,8 @@ fn enum_arg(
             ))
         }
     };
-    if allowed.contains(&s.as_str()) {
-        Ok(s)
+    if allowed.contains(&&*s) {
+        Ok(s.to_string())
     } else {
         Err(EvalError::at(
             span,
@@ -296,7 +296,7 @@ fn line_new(
     let width = width_arg(b("width", 8), 1, "line.new", span)?;
     let color = b("color", 6)
         .map(snapshot)
-        .unwrap_or(Value::Color("#000000".to_string()));
+        .unwrap_or(Value::Color(super::builtins::intern_const("#000000")));
 
     let bar = env.bar_index();
     let sess = ensure_session(env);

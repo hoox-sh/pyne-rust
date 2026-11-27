@@ -51,7 +51,7 @@ const ARG_NAMES: [&str; 3] = ["condition", "title", "message"];
 fn str_slot(slot: Option<Value>, name: &str, span: Span) -> Result<String, EvalError> {
     match slot {
         None | Some(Value::Na) => Ok("Alert".to_string()),
-        Some(Value::Str(s)) => Ok(s),
+        Some(Value::Str(s)) => Ok(s.to_string()),
         Some(other) => Err(EvalError::at(
             span,
             format!(

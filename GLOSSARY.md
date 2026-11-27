@@ -50,6 +50,9 @@ Terms for the benchmark harness. Use these exactly.
 - **Parity gate** — the rule that no timing output is emitted unless every runnable script's per-bar values match the baseline within tolerance (default `0`, overridable with `--tol`). On the first divergent bar the harness prints the script, bar index, and both values, exits non-zero, and withholds all timing numbers. _Avoid:_ golden gate, diff check.
 - **Echo baseline** — a baseline that runs this engine and echoes its per-bar values (`pyne-bench emit`); used by harness tests to exercise the parity path end to end. It is not evidence of correctness against any other engine. _Avoid:_ mock engine, reference build.
 - **Baseline command** — the opaque, user-supplied executable the parity gate invokes as `<cmd> --script <file> --bars <file>`; it must print `{"values":[...]}` (one JSON value per bar, `null` for na) to stdout. The harness never names or embeds an engine; the baseline is a black box. _Avoid:_ reference engine, oracle (too strong for a pass/fail gate).
+- **Marginal allocs/bar** — the allocation gate metric in the IR bar loop: allocations counted by a `#[global_allocator]` over a 512-bar run and a 10 000-bar run of a pre-lowered, pre-verified module; the difference divided by the 9 488 extra bars. Shared one-time setup (lowering, capacity warm-up) cancels out, so the figure is the per-bar steady-state cost. _Avoid:_ allocations per bar (ambiguous — absolute run totals include one-time setup).
+- **Run-only** — the criterion benchmark mode that times only the bar loop (pre-lowered, pre-verified module via `eval_bars_module`), excluding lowering and verification from the timed region. _Avoid:_ run time (ambiguous).
+- **End-to-end** — the criterion benchmark mode that times the public `eval_bars_ir_with_timeframe_and_options` call, including lowering and verification of the script. _Avoid:_ e2e, total time.
 
 ## Engineering vocabulary
 

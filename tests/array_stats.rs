@@ -374,7 +374,7 @@ fn mode_na_elements() {
 fn mode_strings() {
     assert_eq!(
         check("array.mode(array.from(\"b\", \"a\", \"b\", \"a\", \"a\"))\n"),
-        Value::Str("a".to_string())
+        Value::Str(std::rc::Rc::from("a".to_string()))
     );
 }
 

@@ -742,7 +742,7 @@ fn value_to_json(v: &Value) -> Json {
                 Json::Null
             }
         }
-        Value::Str(s) | Value::Color(s) => Json::Str(s.clone()),
+        Value::Str(s) | Value::Color(s) => Json::Str(s.to_string()),
         Value::Array(items) => Json::Array(items.borrow().iter().map(value_to_json).collect()),
         Value::Series(sr) => {
             let c = sr.current();

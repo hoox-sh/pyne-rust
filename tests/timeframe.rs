@@ -76,8 +76,14 @@ fn bools(v: &[Value]) -> Vec<bool> {
 #[test]
 fn default_chart_timeframe_is_daily() {
     // eval_bars must keep the historical default ("D").
-    assert_eq!(run("timeframe.period\n"), vec![Value::Str("D".into())]);
-    assert_eq!(run("timeframe.main_period\n"), vec![Value::Str("D".into())]);
+    assert_eq!(
+        run("timeframe.period\n"),
+        vec![Value::Str(std::rc::Rc::from("D"))]
+    );
+    assert_eq!(
+        run("timeframe.main_period\n"),
+        vec![Value::Str(std::rc::Rc::from("D"))]
+    );
     assert_eq!(run("timeframe.multiplier\n"), vec![Value::Int(1)]);
     assert_eq!(run("timeframe.isdaily\n"), vec![Value::Bool(true)]);
     assert_eq!(run("timeframe.isdwm\n"), vec![Value::Bool(true)]);
@@ -113,7 +119,7 @@ fn flags_daily_and_aliases() {
     // raw period string is preserved (PYNE keeps it as passed)
     assert_eq!(
         run_tf("timeframe.period\n", "DAY"),
-        vec![Value::Str("DAY".into())]
+        vec![Value::Str(std::rc::Rc::from("DAY"))]
     );
 }
 
@@ -300,23 +306,23 @@ fn flags_seconds() {
 fn flags_period_roundtrip_and_case_preservation() {
     assert_eq!(
         run_tf("timeframe.period\n", "4h"),
-        vec![Value::Str("4h".into())]
+        vec![Value::Str(std::rc::Rc::from("4h"))]
     );
     assert_eq!(
         run_tf("timeframe.period\n", "  4H  "),
-        vec![Value::Str("4H".into())]
+        vec![Value::Str(std::rc::Rc::from("4H"))]
     );
     assert_eq!(
         run_tf("timeframe.period\n", ""),
-        vec![Value::Str("D".into())]
+        vec![Value::Str(std::rc::Rc::from("D"))]
     );
     assert_eq!(
         run_tf("timeframe.period\n", "MONTH"),
-        vec![Value::Str("MONTH".into())]
+        vec![Value::Str(std::rc::Rc::from("MONTH"))]
     );
     assert_eq!(
         run_tf("timeframe.main_period\n", "1M"),
-        vec![Value::Str("1M".into())]
+        vec![Value::Str(std::rc::Rc::from("1M"))]
     );
 }
 
@@ -453,7 +459,7 @@ fn from_seconds_table() {
         let src = format!("timeframe.from_seconds({secs})\n");
         assert_eq!(
             run(&src),
-            vec![Value::Str(expect.to_string())],
+            vec![Value::Str(std::rc::Rc::from(expect.to_string()))],
             "from_seconds({secs})"
         );
     }
@@ -463,7 +469,7 @@ fn from_seconds_table() {
 fn from_seconds_negative() {
     assert_eq!(
         run("timeframe.from_seconds(-60)\n"),
-        vec![Value::Str("-60".into())]
+        vec![Value::Str(std::rc::Rc::from("-60"))]
     );
 }
 
@@ -483,7 +489,7 @@ fn roundtrip_in_seconds_from_seconds() {
             "2W" => "2W".to_string(),
             _ => unreachable!(),
         };
-        assert_eq!(got, vec![Value::Str(secs)], "roundtrip {tf}");
+        assert_eq!(got, vec![Value::Str(secs.into())], "roundtrip {tf}");
     }
     assert_eq!(
         run("timeframe.in_seconds(timeframe.from_seconds(86400))\n"),
@@ -682,7 +688,7 @@ fn flags_and_functions_compose() {
     );
     assert_eq!(
         run("timeframe.from_seconds(timeframe.in_seconds(\"4H\"))\n"),
-        vec![Value::Str("4H".into())]
+        vec![Value::Str(std::rc::Rc::from("4H"))]
     );
 }
 

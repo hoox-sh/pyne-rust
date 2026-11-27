@@ -292,7 +292,7 @@ pub(crate) const TA_MEMBERS: &[&str] = &[
 /// Entry point. `tag` is the member name without the `ta.` prefix.
 pub(crate) fn call(
     tag: &str,
-    args: Vec<Value>,
+    args: &[Value],
     span: Span,
     env: &mut Env,
 ) -> Result<Value, EvalError> {
@@ -305,7 +305,7 @@ pub(crate) fn call(
         }
     }
 
-    let result = dispatch(tag, &args, span, env)?;
+    let result = dispatch(tag, args, span, env)?;
     env.ta_memo_set(key, bar, deep_clone_value(&result));
     Ok(result)
 }

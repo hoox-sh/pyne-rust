@@ -29,9 +29,9 @@ fn if_statement_taken_and_not() {
 #[test]
 fn if_elif_else_chains() {
     let src = "c = 2\nr = na\nif c == 1\n    r := 'one'\nelse if c == 2\n    r := 'two'\nelse if c == 3\n    r := 'three'\nelse\n    r := 'other'\nr\n";
-    assert_eq!(run(src), Value::Str("two".into()));
+    assert_eq!(run(src), Value::Str(std::rc::Rc::from("two")));
     let src = "c = 9\nr = na\nif c == 1\n    r := 'one'\nelse if c == 2\n    r := 'two'\nelse\n    r := 'other'\nr\n";
-    assert_eq!(run(src), Value::Str("other".into()));
+    assert_eq!(run(src), Value::Str(std::rc::Rc::from("other")));
 }
 
 #[test]
@@ -214,13 +214,13 @@ fn break_inside_if_inside_loop_reaches_loop() {
 #[test]
 fn switch_subject_match() {
     let src = "x = switch 2\n    1 => 'one'\n    2 => 'two'\n    => 'other'\nx\n";
-    assert_eq!(run(src), Value::Str("two".into()));
+    assert_eq!(run(src), Value::Str(std::rc::Rc::from("two")));
 }
 
 #[test]
 fn switch_subject_no_match_falls_back_to_default() {
     let src = "x = switch 99\n    1 => 'one'\n    => 'other'\nx\n";
-    assert_eq!(run(src), Value::Str("other".into()));
+    assert_eq!(run(src), Value::Str(std::rc::Rc::from("other")));
 }
 
 #[test]
@@ -232,15 +232,15 @@ fn switch_no_match_no_default_is_na() {
 #[test]
 fn switch_no_subject_truthiness() {
     let src = "c = 0\nx = switch\n    c > 10 => 'big'\n    c > 0 => 'small'\n    => 'zero'\nx\n";
-    assert_eq!(run(src), Value::Str("zero".into()));
+    assert_eq!(run(src), Value::Str(std::rc::Rc::from("zero")));
     let src = "c = 50\nx = switch\n    c > 10 => 'big'\n    c > 0 => 'small'\n    => 'zero'\nx\n";
-    assert_eq!(run(src), Value::Str("big".into()));
+    assert_eq!(run(src), Value::Str(std::rc::Rc::from("big")));
 }
 
 #[test]
 fn switch_multi_value_arm() {
     let src = "x = switch 2\n    1, 2 => 'low'\n    3 => 'high'\n    => 'none'\nx\n";
-    assert_eq!(run(src), Value::Str("low".into()));
+    assert_eq!(run(src), Value::Str(std::rc::Rc::from("low")));
 }
 
 #[test]
@@ -253,19 +253,19 @@ fn switch_multi_statement_arm_block() {
 fn switch_na_subject_matches_only_na_pattern() {
     assert_eq!(
         run("x = switch na\n    1 => 'one'\n    na => 'na-arm'\n    => 'def'\nx\n"),
-        Value::Str("na-arm".into())
+        Value::Str(std::rc::Rc::from("na-arm"))
     );
     // na subject must NOT fall through to a truthy na pattern in boolean mode
     assert_eq!(
         run("x = switch na\n    => 'default'\nx\n"),
-        Value::Str("default".into())
+        Value::Str(std::rc::Rc::from("default"))
     );
 }
 
 #[test]
 fn switch_arms_execute_in_order() {
     let src = "hits = 0\nx = switch true\n    true =>\n        hits := hits + 1\n        'first'\n    true =>\n        hits := hits + 1\n        'second'\nx\n";
-    assert_eq!(run(src), Value::Str("first".into()));
+    assert_eq!(run(src), Value::Str(std::rc::Rc::from("first")));
 }
 
 // ---------------------------------------------------------------- once

@@ -133,7 +133,10 @@ fn overlay_positional_third_arg() {
     assert_eq!(
         d.options,
         vec![
-            ("shorttitle".to_string(), Value::Str("Short".to_string())),
+            (
+                "shorttitle".to_string(),
+                Value::Str(std::rc::Rc::from("Short".to_string()))
+            ),
             ("overlay".to_string(), Value::Bool(true)),
         ]
     );
@@ -174,8 +177,14 @@ fn common_kwargs_recorded_verbatim() {
     assert_eq!(opt("overlay"), Some(Value::Bool(true)));
     assert_eq!(opt("precision"), Some(Value::Int(3)));
     assert_eq!(opt("max_bars_back"), Some(Value::Int(500)));
-    assert_eq!(opt("format"), Some(Value::Str("price".to_string())));
-    assert_eq!(opt("scale"), Some(Value::Str("left".to_string())));
+    assert_eq!(
+        opt("format"),
+        Some(Value::Str(std::rc::Rc::from("price".to_string())))
+    );
+    assert_eq!(
+        opt("scale"),
+        Some(Value::Str(std::rc::Rc::from("left".to_string())))
+    );
     assert_eq!(opt("max_lines_count"), Some(Value::Int(50)));
     assert_eq!(opt("behind_chart"), Some(Value::Bool(true)));
     assert_eq!(opt("dynamic_requests"), Some(Value::Bool(false)));
@@ -197,7 +206,7 @@ fn strategy_common_kwargs() {
     assert_eq!(opt("pyramiding"), Some(Value::Int(3)));
     assert_eq!(
         opt("commission_type"),
-        Some(Value::Str("percent".to_string()))
+        Some(Value::Str(std::rc::Rc::from("percent".to_string())))
     );
     assert_eq!(opt("slippage"), Some(Value::Int(2)));
 }
@@ -228,7 +237,7 @@ fn shorttitle_kwarg_wins_over_positional() {
             .iter()
             .find(|(k, _)| k == "shorttitle")
             .map(|(_, v)| v.clone()),
-        Some(Value::Str("KwShort".to_string()))
+        Some(Value::Str(std::rc::Rc::from("KwShort".to_string())))
     );
 }
 
@@ -250,7 +259,7 @@ fn unknown_kwargs_are_accepted_and_recorded() {
             .iter()
             .find(|(k, _)| k == "another")
             .map(|(_, v)| v.clone()),
-        Some(Value::Str("x".to_string()))
+        Some(Value::Str(std::rc::Rc::from("x".to_string())))
     );
 }
 
@@ -369,15 +378,24 @@ oca_type=strategy.oca.cancel)\n",
             .find(|(n, _)| n == k)
             .map(|(_, v)| v.clone())
     };
-    assert_eq!(get("currency"), Some(Value::Str("USD".into())));
-    assert_eq!(get("format"), Some(Value::Str("price".into())));
-    assert_eq!(get("color"), Some(Value::Color("#f23645".into())));
+    assert_eq!(get("currency"), Some(Value::Str(std::rc::Rc::from("USD"))));
+    assert_eq!(get("format"), Some(Value::Str(std::rc::Rc::from("price"))));
+    assert_eq!(
+        get("color"),
+        Some(Value::Color(std::rc::Rc::from("#f23645")))
+    );
     assert_eq!(
         get("default_qty_type"),
-        Some(Value::Str("percent_of_equity".into()))
+        Some(Value::Str(std::rc::Rc::from("percent_of_equity")))
     );
-    assert_eq!(get("commission_type"), Some(Value::Str("percent".into())));
-    assert_eq!(get("oca_type"), Some(Value::Str("cancel".into())));
+    assert_eq!(
+        get("commission_type"),
+        Some(Value::Str(std::rc::Rc::from("percent")))
+    );
+    assert_eq!(
+        get("oca_type"),
+        Some(Value::Str(std::rc::Rc::from("cancel")))
+    );
 }
 
 #[test]

@@ -72,7 +72,7 @@ fn assert_na(src: &str) {
 fn string_typed_method_dispatches() {
     assert_val(
         "method shout(string self) => self + \"!\"\ns = \"abc\"\ns.shout()",
-        Value::Str("abc!".to_string()),
+        Value::Str(std::rc::Rc::from("abc!".to_string())),
     );
 }
 
@@ -131,7 +131,7 @@ fn array_typed_method_dispatches_subscript_annotation() {
 fn typed_beats_untyped_string() {
     assert_val(
         "method pick(self) => \"untyped\"\nmethod pick(string self) => \"typed\"\ns = \"x\"\ns.pick()",
-        Value::Str("typed".to_string()),
+        Value::Str(std::rc::Rc::from("typed".to_string())),
     );
 }
 
@@ -139,7 +139,7 @@ fn typed_beats_untyped_string() {
 fn widened_float_beats_untyped_for_int_receiver() {
     assert_val(
         "method pick(self) => \"untyped\"\nmethod pick(float self) => \"widened\"\nx = 4\nx.pick()",
-        Value::Str("widened".to_string()),
+        Value::Str(std::rc::Rc::from("widened".to_string())),
     );
 }
 
@@ -147,7 +147,7 @@ fn widened_float_beats_untyped_for_int_receiver() {
 fn exact_int_beats_widened_float_for_int_receiver() {
     assert_val(
         "method pick(int self) => \"int\"\nmethod pick(float self) => \"float\"\nx = 4\nx.pick()",
-        Value::Str("int".to_string()),
+        Value::Str(std::rc::Rc::from("int".to_string())),
     );
 }
 
@@ -155,7 +155,7 @@ fn exact_int_beats_widened_float_for_int_receiver() {
 fn float_receiver_uses_float_method_not_int() {
     assert_val(
         "method pick(int self) => \"int\"\nmethod pick(float self) => \"float\"\nx = 4.5\nx.pick()",
-        Value::Str("float".to_string()),
+        Value::Str(std::rc::Rc::from("float".to_string())),
     );
 }
 
@@ -179,7 +179,7 @@ fn float_receiver_does_not_narrow_to_int_method() {
 fn color_receiver_prefers_color_method_over_string_method() {
     assert_val(
         "method cls(string self) => \"str\"\nmethod cls(color self) => \"color\"\nc = #ff0000\nc.cls()",
-        Value::Str("color".to_string()),
+        Value::Str(std::rc::Rc::from("color".to_string())),
     );
 }
 
@@ -187,7 +187,7 @@ fn color_receiver_prefers_color_method_over_string_method() {
 fn color_receiver_falls_back_to_string_method() {
     assert_val(
         "method cls(string self) => \"str\"\nc = #ff0000\nc.cls()",
-        Value::Str("str".to_string()),
+        Value::Str(std::rc::Rc::from("str".to_string())),
     );
 }
 
@@ -205,7 +205,7 @@ fn bool_receiver_does_not_widen_to_int() {
 fn untyped_self_callable_on_string() {
     assert_val(
         "method tag(self) => \"tagged\"\ns = \"x\"\ns.tag()",
-        Value::Str("tagged".to_string()),
+        Value::Str(std::rc::Rc::from("tagged".to_string())),
     );
 }
 
@@ -213,7 +213,7 @@ fn untyped_self_callable_on_string() {
 fn untyped_self_callable_on_int() {
     assert_val(
         "method tag(self) => \"tagged\"\nx = 1\nx.tag()",
-        Value::Str("tagged".to_string()),
+        Value::Str(std::rc::Rc::from("tagged".to_string())),
     );
 }
 
@@ -221,7 +221,7 @@ fn untyped_self_callable_on_int() {
 fn untyped_self_callable_on_bool() {
     assert_val(
         "method tag(self) => \"tagged\"\nb = false\nb.tag()",
-        Value::Str("tagged".to_string()),
+        Value::Str(std::rc::Rc::from("tagged".to_string())),
     );
 }
 
@@ -379,7 +379,7 @@ fn mixed_positional_and_named_args() {
 fn unbound_scalar_method_value_is_callable() {
     assert_val(
         "method shout(string self) => self + \"!\"\nf = \"dyn\".shout\nf()",
-        Value::Str("dyn!".to_string()),
+        Value::Str(std::rc::Rc::from("dyn!".to_string())),
     );
 }
 
@@ -389,7 +389,7 @@ fn method_mutates_through_receiver_value_copy_semantics() {
     // method cannot mutate the binding — only UDTs share state.
     assert_val(
         "method grow(string self) => self + \"x\"\ns = \"a\"\ns.grow()\ns",
-        Value::Str("a".to_string()),
+        Value::Str(std::rc::Rc::from("a".to_string())),
     );
 }
 
@@ -436,7 +436,7 @@ fn tracked_binding_untyped_self_receives_series() {
 fn tracked_binding_int_method_beats_float() {
     assert_val(
         "method pick(int self) => \"int\"\nmethod pick(float self) => \"float\"\nx = 4\nx.pick()",
-        Value::Str("int".to_string()),
+        Value::Str(std::rc::Rc::from("int".to_string())),
     );
 }
 

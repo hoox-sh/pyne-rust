@@ -163,7 +163,7 @@ pub fn tag_is_plot(tag: &str) -> bool {
 /// Python's `str(None)` (`"None"`); floats use PYNE-ish repr formatting.
 fn py_str(v: &Value) -> String {
     match v {
-        Value::Str(s) | Value::Color(s) => s.clone(),
+        Value::Str(s) | Value::Color(s) => s.to_string(),
         Value::Int(i) => i.to_string(),
         Value::Bool(b) => {
             if *b {
@@ -334,13 +334,13 @@ fn type_name_of(v: &Value) -> &'static str {
 
 fn title_of(options: &[(String, Value)], positional_title: Option<&Value>) -> Option<String> {
     if let Some(Value::Str(s)) = positional_title {
-        return Some(s.clone());
+        return Some(s.to_string());
     }
     options
         .iter()
         .find(|(n, _)| n == "title")
         .and_then(|(_, v)| match v {
-            Value::Str(s) => Some(s.clone()),
+            Value::Str(s) => Some(s.to_string()),
             _ => None,
         })
 }

@@ -73,11 +73,17 @@ fn table_new_records_defaults() {
     assert_eq!(rec.rows, 3);
     assert_eq!(
         rec.bgcolor,
-        Value::Color("rgba(255,255,255,255)".to_string())
+        Value::Color(std::rc::Rc::from("rgba(255,255,255,255)".to_string()))
     );
-    assert_eq!(rec.frame_color, Value::Color("#000000".to_string()));
+    assert_eq!(
+        rec.frame_color,
+        Value::Color(std::rc::Rc::from("#000000".to_string()))
+    );
     assert_eq!(rec.frame_width, 1);
-    assert_eq!(rec.border_color, Value::Color("#000000".to_string()));
+    assert_eq!(
+        rec.border_color,
+        Value::Color(std::rc::Rc::from("#000000".to_string()))
+    );
     assert_eq!(rec.border_width, 1);
     assert!(!rec.force_overlay);
 }
@@ -91,10 +97,19 @@ fn table_new_positional_args() {
     assert_eq!(rec.position, "bottom_right");
     assert_eq!(rec.columns, 4);
     assert_eq!(rec.rows, 5);
-    assert_eq!(rec.bgcolor, Value::Color("#112233".to_string()));
-    assert_eq!(rec.frame_color, Value::Color("#445566".to_string()));
+    assert_eq!(
+        rec.bgcolor,
+        Value::Color(std::rc::Rc::from("#112233".to_string()))
+    );
+    assert_eq!(
+        rec.frame_color,
+        Value::Color(std::rc::Rc::from("#445566".to_string()))
+    );
     assert_eq!(rec.frame_width, 2);
-    assert_eq!(rec.border_color, Value::Color("#778899".to_string()));
+    assert_eq!(
+        rec.border_color,
+        Value::Color(std::rc::Rc::from("#778899".to_string()))
+    );
     assert_eq!(rec.border_width, 3);
     assert!(rec.force_overlay);
 }
@@ -122,8 +137,14 @@ var table t = table.new(
     assert_eq!(rec.rows, 1);
     assert_eq!(rec.frame_width, 3);
     assert_eq!(rec.border_width, 2);
-    assert_eq!(rec.frame_color, Value::Color("#787b86".to_string()));
-    assert_eq!(rec.border_color, Value::Color("#787b86".to_string()));
+    assert_eq!(
+        rec.frame_color,
+        Value::Color(std::rc::Rc::from("#787b86".to_string()))
+    );
+    assert_eq!(
+        rec.border_color,
+        Value::Color(std::rc::Rc::from("#787b86".to_string()))
+    );
 }
 
 #[test]
@@ -218,7 +239,10 @@ table.cell(t, 0, 0, \"b\", bgcolor=#112233)
     let rec = out.tables.last().unwrap();
     assert_eq!(rec.cells.len(), 1);
     assert_eq!(rec.cells[0].text, "b");
-    assert_eq!(rec.cells[0].bgcolor, Value::Color("#112233".to_string()));
+    assert_eq!(
+        rec.cells[0].bgcolor,
+        Value::Color(std::rc::Rc::from("#112233".to_string()))
+    );
     assert_eq!(rec.cells[0].column, 0);
     assert_eq!(rec.cells[0].row, 0);
 }
@@ -248,7 +272,10 @@ table.cell(
     assert_eq!(cell.text, "");
     assert_eq!(cell.width, Some(Value::Int(100)));
     assert_eq!(cell.height, Some(Value::Int(95)));
-    assert_eq!(cell.text_color, Value::Color("#b2b5be".to_string()));
+    assert_eq!(
+        cell.text_color,
+        Value::Color(std::rc::Rc::from("#b2b5be".to_string()))
+    );
     assert_eq!(cell.text_halign, "align_left");
     assert_eq!(cell.text_valign, "align_bottom");
     assert_eq!(cell.text_size, Value::Int(12)); // size.normal
@@ -292,18 +319,27 @@ fn cell_default_fields() {
     let out = run_full("t = table.new(position.top_left, 1, 1)\ntable.cell(t, 0, 0, \"hi\")\n");
     let cell = &out.tables[0].cells[0];
     assert_eq!(cell.text, "hi");
-    assert_eq!(cell.text_color, Value::Color("#000000".to_string()));
+    assert_eq!(
+        cell.text_color,
+        Value::Color(std::rc::Rc::from("#000000".to_string()))
+    );
     assert_eq!(
         cell.bgcolor,
-        Value::Color("rgba(255,255,255,255)".to_string())
+        Value::Color(std::rc::Rc::from("rgba(255,255,255,255)".to_string()))
     );
-    assert_eq!(cell.border_color, Value::Color("#000000".to_string()));
+    assert_eq!(
+        cell.border_color,
+        Value::Color(std::rc::Rc::from("#000000".to_string()))
+    );
     assert_eq!(cell.border_width, 1);
     assert_eq!(cell.width, None);
     assert_eq!(cell.height, None);
     assert_eq!(cell.text_halign, "align_left");
     assert_eq!(cell.text_valign, "align_top");
-    assert_eq!(cell.text_size, Value::Str("auto".to_string()));
+    assert_eq!(
+        cell.text_size,
+        Value::Str(std::rc::Rc::from("auto".to_string()))
+    );
     assert_eq!(cell.text_font_family, "default");
     assert_eq!(cell.text_formatting, "");
     assert_eq!(cell.tooltip, "");
@@ -347,7 +383,10 @@ table.cell_get_text(t, 0, 0)
     let out = run_full(src);
     assert_eq!(out.tables[0].cells.len(), 1);
     assert_eq!(out.tables[0].cells[0].text, "hello");
-    assert_eq!(out.values.last(), Some(&Value::Str("hello".to_string())));
+    assert_eq!(
+        out.values.last(),
+        Some(&Value::Str(std::rc::Rc::from("hello".to_string())))
+    );
 }
 
 #[test]
@@ -381,9 +420,18 @@ table.cell_set_tooltip(t, 0, 0, \"tip\")
 ";
     let out = run_full(src);
     let cell = &out.tables[0].cells[0];
-    assert_eq!(cell.text_color, Value::Color("#ff0000".to_string()));
-    assert_eq!(cell.bgcolor, Value::Color("#00ff00".to_string()));
-    assert_eq!(cell.border_color, Value::Color("#0000ff".to_string()));
+    assert_eq!(
+        cell.text_color,
+        Value::Color(std::rc::Rc::from("#ff0000".to_string()))
+    );
+    assert_eq!(
+        cell.bgcolor,
+        Value::Color(std::rc::Rc::from("#00ff00".to_string()))
+    );
+    assert_eq!(
+        cell.border_color,
+        Value::Color(std::rc::Rc::from("#0000ff".to_string()))
+    );
     assert_eq!(cell.border_width, 4);
     assert_eq!(cell.width, Some(Value::Int(33)));
     assert_eq!(cell.height, Some(Value::Int(21)));
@@ -410,7 +458,10 @@ table.cell_set_text_size(t, 0, 0, 18)
 fn cell_get_text_missing_cell_returns_empty() {
     let src = "t = table.new(position.top_left, 1, 1)\ntable.cell_get_text(t, 0, 0)\n";
     let out = run_full(src);
-    assert_eq!(out.values.last(), Some(&Value::Str(String::new())));
+    assert_eq!(
+        out.values.last(),
+        Some(&Value::Str(std::rc::Rc::from(String::new())))
+    );
 }
 
 #[test]
@@ -546,10 +597,19 @@ table.set_frame_width(t, 6)
     let out = run_full(src);
     let rec = &out.tables[0];
     assert_eq!(rec.position, "bottom_right");
-    assert_eq!(rec.bgcolor, Value::Color("#123456".to_string()));
-    assert_eq!(rec.border_color, Value::Color("#654321".to_string()));
+    assert_eq!(
+        rec.bgcolor,
+        Value::Color(std::rc::Rc::from("#123456".to_string()))
+    );
+    assert_eq!(
+        rec.border_color,
+        Value::Color(std::rc::Rc::from("#654321".to_string()))
+    );
     assert_eq!(rec.border_width, 5);
-    assert_eq!(rec.frame_color, Value::Color("#abcdef".to_string()));
+    assert_eq!(
+        rec.frame_color,
+        Value::Color(std::rc::Rc::from("#abcdef".to_string()))
+    );
     assert_eq!(rec.frame_width, 6);
 }
 

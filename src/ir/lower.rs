@@ -84,7 +84,11 @@ pub fn lower_script(script: &Script) -> Result<Module, IrError> {
 
 /// Lower with the OHLCV+derived bar globals seeded (slots `GLOBAL_SEEDS.len()..`) — used by
 /// `eval_bars_ir`. The bar driver overwrites these slots with per-bar series.
-pub(crate) fn lower_script_bars(script: &Script) -> Result<Module, IrError> {
+///
+/// Exposed so benchmarks/tests can lower once and then time the bar loop
+/// with [`crate::ir::eval_bars_module`]. Semantics are identical to
+/// [`lower_script`] except for the extra seed globals.
+pub fn lower_script_bars(script: &Script) -> Result<Module, IrError> {
     lower_impl(script, true)
 }
 
@@ -168,8 +172,8 @@ impl ConstKey {
             Value::Int(i) => ConstKey::Int(*i),
             Value::Bool(b) => ConstKey::Bool(*b),
             Value::Float(f) => ConstKey::Float(f.to_bits()),
-            Value::Str(s) => ConstKey::Str(s.clone()),
-            Value::Color(c) => ConstKey::Color(c.clone()),
+            Value::Str(s) => ConstKey::Str(s.to_string()),
+            Value::Color(c) => ConstKey::Color(c.to_string()),
             Value::Namespace(ns) => ConstKey::Namespace(ns),
             _ => return None,
         })
@@ -1806,13 +1810,13 @@ fn node_kind(e: &Expr) -> &'static str {
 fn const_value(c: &Constant) -> Value {
     if c.kind.as_deref() == Some("#") {
         if let ConstantValue::Str(s) = &c.value {
-            return Value::Color(s.clone());
+            return Value::Color(std::rc::Rc::from(s.clone()));
         }
     }
     match &c.value {
         ConstantValue::Int(i) => Value::Int(*i),
         ConstantValue::Float(f) => Value::Float(*f),
         ConstantValue::Bool(b) => Value::Bool(*b),
-        ConstantValue::Str(s) => Value::Str(s.clone()),
+        ConstantValue::Str(s) => Value::Str(std::rc::Rc::from(s.clone())),
     }
 }

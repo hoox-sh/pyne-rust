@@ -74,14 +74,23 @@ fn label_new_records_defaults() {
     assert_eq!(rec.xloc, "bar_index");
     assert_eq!(rec.yloc, "price");
     assert_eq!(rec.style, "label_center");
-    assert_eq!(rec.color, Value::Color("#000000".to_string()));
-    assert_eq!(rec.textcolor, Value::Color("#000000".to_string()));
-    assert_eq!(rec.size, Value::Str("auto".to_string()));
+    assert_eq!(
+        rec.color,
+        Value::Color(std::rc::Rc::from("#000000".to_string()))
+    );
+    assert_eq!(
+        rec.textcolor,
+        Value::Color(std::rc::Rc::from("#000000".to_string()))
+    );
+    assert_eq!(rec.size, Value::Str(std::rc::Rc::from("auto".to_string())));
     assert_eq!(rec.textalign, "align_center");
     assert_eq!(rec.textvalign, "align_center");
     assert_eq!(rec.text_font_family, "default");
     assert_eq!(rec.text_formatting, "");
-    assert_eq!(rec.border_color, Value::Color("rgba(0,0,0,0)".to_string()));
+    assert_eq!(
+        rec.border_color,
+        Value::Color(std::rc::Rc::from("rgba(0,0,0,0)".to_string()))
+    );
     assert_eq!(rec.border_width, 0);
     assert_eq!(rec.border_style, "solid");
     assert_eq!(rec.tooltip, "");
@@ -103,8 +112,14 @@ if close > open
     assert_eq!(rec.text, "Buy");
     assert_eq!(rec.style, "label_up");
     assert_eq!(rec.size, Value::Int(10)); // size.small
-    assert_eq!(rec.color, Value::Color("#22ab94".to_string()));
-    assert_eq!(rec.textcolor, Value::Color("#ffffff".to_string()));
+    assert_eq!(
+        rec.color,
+        Value::Color(std::rc::Rc::from("#22ab94".to_string()))
+    );
+    assert_eq!(
+        rec.textcolor,
+        Value::Color(std::rc::Rc::from("#ffffff".to_string()))
+    );
 }
 
 #[test]
@@ -226,8 +241,14 @@ if bar_index == 0
     assert_eq!(rec.x, Value::Int(11));
     assert_eq!(rec.y, Value::Float(12.5));
     assert_eq!(rec.text, "u");
-    assert_eq!(rec.textcolor, Value::Color("#00ff00".to_string()));
-    assert_eq!(rec.color, Value::Color("#ff0000".to_string()));
+    assert_eq!(
+        rec.textcolor,
+        Value::Color(std::rc::Rc::from("#00ff00".to_string()))
+    );
+    assert_eq!(
+        rec.color,
+        Value::Color(std::rc::Rc::from("#ff0000".to_string()))
+    );
     assert_eq!(rec.style, "label_down");
     assert_eq!(rec.size, Value::Int(20)); // size.huge
     assert_eq!(rec.textalign, "align_left");
@@ -258,7 +279,10 @@ label.set_border_style(l, \"dashed\")
     assert_eq!(rec.textvalign, "align_top");
     assert_eq!(rec.text_font_family, "monospace");
     assert_eq!(rec.text_formatting, "bold");
-    assert_eq!(rec.border_color, Value::Color("#123456".to_string()));
+    assert_eq!(
+        rec.border_color,
+        Value::Color(std::rc::Rc::from("#123456".to_string()))
+    );
     assert_eq!(rec.border_width, 2);
     assert_eq!(rec.border_style, "dashed");
 }
@@ -288,7 +312,10 @@ fn size_kwarg_and_text_size_kwarg_and_points() {
     assert_eq!(out.labels[0].size, Value::Int(16));
     // String sizes pass through verbatim.
     let out = run_full("l = label.new(0, 1.0, \"t\", size=size.auto)\n");
-    assert_eq!(out.labels[0].size, Value::Str("auto".to_string()));
+    assert_eq!(
+        out.labels[0].size,
+        Value::Str(std::rc::Rc::from("auto".to_string()))
+    );
 }
 
 #[test]
@@ -317,7 +344,7 @@ fn get_xy_text_roundtrip() {
     );
     assert_eq!(
         mk("c = label.get_text(l)").values.last(),
-        Some(&Value::Str("hello".to_string()))
+        Some(&Value::Str(std::rc::Rc::from("hello".to_string())))
     );
 }
 
@@ -429,7 +456,11 @@ fn yloc_and_label_style_constants() {
         let script = parse(&format!("x = {expr}\n")).unwrap();
         let one = pyne::eval::Bar::new(10.0, 12.0, 9.0, 11.0, 1000.0, 1000);
         let out = pyne::eval::eval_bars_full(&script, &[one]).unwrap();
-        assert_eq!(out.values, vec![Value::Str((*want).to_string())], "{expr}");
+        assert_eq!(
+            out.values,
+            vec![Value::Str(std::rc::Rc::from((*want).to_string()))],
+            "{expr}"
+        );
     }
 }
 
@@ -626,7 +657,10 @@ if close < open
         assert_eq!(rec.xloc, "bar_index");
         assert_eq!(rec.yloc, "price");
         assert_eq!(rec.size, Value::Int(10));
-        assert_eq!(rec.textcolor, Value::Color("#ffffff".to_string()));
+        assert_eq!(
+            rec.textcolor,
+            Value::Color(std::rc::Rc::from("#ffffff".to_string()))
+        );
         assert!(rec.style == "label_up" || rec.style == "label_down");
     }
 }

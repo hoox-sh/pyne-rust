@@ -46,29 +46,74 @@ fn run_bars(src: &str) -> EvalOutput {
 fn syminfo_namespace_members_resolve() {
     // PYNE headless host defaults (interpreter backend).
     let cases: &[(&str, Value)] = &[
-        ("syminfo.ticker", Value::Str("AAPL".to_string())),
-        ("syminfo.tickerid", Value::Str("AAPL".to_string())),
-        ("syminfo.root", Value::Str("AAPL".to_string())),
-        ("syminfo.name", Value::Str("AAPL".to_string())),
-        ("syminfo.prefix", Value::Str(String::new())),
-        ("syminfo.timezone", Value::Str("UTC".to_string())),
+        (
+            "syminfo.ticker",
+            Value::Str(std::rc::Rc::from("AAPL".to_string())),
+        ),
+        (
+            "syminfo.tickerid",
+            Value::Str(std::rc::Rc::from("AAPL".to_string())),
+        ),
+        (
+            "syminfo.root",
+            Value::Str(std::rc::Rc::from("AAPL".to_string())),
+        ),
+        (
+            "syminfo.name",
+            Value::Str(std::rc::Rc::from("AAPL".to_string())),
+        ),
+        (
+            "syminfo.prefix",
+            Value::Str(std::rc::Rc::from(String::new())),
+        ),
+        (
+            "syminfo.timezone",
+            Value::Str(std::rc::Rc::from("UTC".to_string())),
+        ),
         ("syminfo.mintick", Value::Float(0.01)),
         ("syminfo.tick_size", Value::Float(0.01)),
         ("syminfo.pointvalue", Value::Float(1.0)),
-        ("syminfo.currency", Value::Str("USD".to_string())),
-        ("syminfo.type", Value::Str("stock".to_string())),
-        ("syminfo.session", Value::Str("regular".to_string())),
-        ("syminfo.description", Value::Str("Apple Inc.".to_string())),
-        ("syminfo.strategy_type", Value::Str("long".to_string())),
+        (
+            "syminfo.currency",
+            Value::Str(std::rc::Rc::from("USD".to_string())),
+        ),
+        (
+            "syminfo.type",
+            Value::Str(std::rc::Rc::from("stock".to_string())),
+        ),
+        (
+            "syminfo.session",
+            Value::Str(std::rc::Rc::from("regular".to_string())),
+        ),
+        (
+            "syminfo.description",
+            Value::Str(std::rc::Rc::from("Apple Inc.".to_string())),
+        ),
+        (
+            "syminfo.strategy_type",
+            Value::Str(std::rc::Rc::from("long".to_string())),
+        ),
         ("syminfo.mincontract", Value::Int(1)),
-        ("syminfo.isin", Value::Str(String::new())),
+        ("syminfo.isin", Value::Str(std::rc::Rc::from(String::new()))),
         ("syminfo.current_contract", Value::Na),
-        ("syminfo.main_tickerid", Value::Str("UNKNOWN".to_string())),
+        (
+            "syminfo.main_tickerid",
+            Value::Str(std::rc::Rc::from("UNKNOWN".to_string())),
+        ),
         // Compiler-stub members (no interpreter counterpart; the only PYNE
         // source for these values).
-        ("syminfo.basecurrency", Value::Str("USD".to_string())),
-        ("syminfo.period", Value::Str("1D".to_string())),
-        ("syminfo.volumetype", Value::Str("base".to_string())),
+        (
+            "syminfo.basecurrency",
+            Value::Str(std::rc::Rc::from("USD".to_string())),
+        ),
+        (
+            "syminfo.period",
+            Value::Str(std::rc::Rc::from("1D".to_string())),
+        ),
+        (
+            "syminfo.volumetype",
+            Value::Str(std::rc::Rc::from("base".to_string())),
+        ),
     ];
     for (src, want) in cases {
         let got = run(src);
@@ -165,42 +210,48 @@ fn input_time_integral_float_tightens_to_int() {
 
 #[test]
 fn input_timeframe_defaults_to_empty_string() {
-    assert_eq!(run("input.timeframe()\n"), Value::Str(String::new()));
+    assert_eq!(
+        run("input.timeframe()\n"),
+        Value::Str(std::rc::Rc::from(String::new()))
+    );
     assert_eq!(
         run("input.timeframe(title='TF')\n"),
-        Value::Str(String::new())
+        Value::Str(std::rc::Rc::from(String::new()))
     );
 }
 
 #[test]
 fn input_timeframe_stringifies_defval() {
-    assert_eq!(run("input.timeframe('60')\n"), Value::Str("60".to_string()));
+    assert_eq!(
+        run("input.timeframe('60')\n"),
+        Value::Str(std::rc::Rc::from("60".to_string()))
+    );
     assert_eq!(
         run("input.timeframe(defval='D')\n"),
-        Value::Str("D".to_string())
+        Value::Str(std::rc::Rc::from("D".to_string()))
     );
     // PYNE `str(defval)`: numbers and bools stringify Python-style.
     assert_eq!(
         run("input.timeframe(defval=60)\n"),
-        Value::Str("60".to_string())
+        Value::Str(std::rc::Rc::from("60".to_string()))
     );
     assert_eq!(
         run("input.timeframe(defval=1.5)\n"),
-        Value::Str("1.5".to_string())
+        Value::Str(std::rc::Rc::from("1.5".to_string()))
     );
     assert_eq!(
         run("input.timeframe(defval=true)\n"),
-        Value::Str("True".to_string())
+        Value::Str(std::rc::Rc::from("True".to_string()))
     );
     // Metadata args are accepted and ignored.
     assert_eq!(
         run("input.timeframe(defval='D', title='TF', tooltip='t', inline='x', group='g', confirm=true, active=false)\n"),
-        Value::Str("D".to_string())
+        Value::Str(std::rc::Rc::from("D".to_string()))
     );
     // Unknown named args are dropped silently (PYNE parity).
     assert_eq!(
         run("input.timeframe(defval='D', bogus=1)\n"),
-        Value::Str("D".to_string())
+        Value::Str(std::rc::Rc::from("D".to_string()))
     );
 }
 

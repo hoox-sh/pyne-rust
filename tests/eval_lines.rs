@@ -76,7 +76,10 @@ fn line_new_records_defaults() {
     assert_eq!(rec.extend, "none");
     assert_eq!(rec.style, "solid");
     assert_eq!(rec.width, 1);
-    assert_eq!(rec.color, Value::Color("#000000".to_string()));
+    assert_eq!(
+        rec.color,
+        Value::Color(std::rc::Rc::from("#000000".to_string()))
+    );
 }
 
 #[test]
@@ -94,7 +97,10 @@ l = line.new(x1=time, y1=100.0, x2=time + 1000000, y2=100.0, xloc=xloc.bar_time,
     assert_eq!(rec.width, 2);
     assert_eq!(rec.y1, Value::Float(100.0));
     assert_eq!(rec.y2, Value::Float(100.0));
-    assert_eq!(rec.color, Value::Color("#f23645".to_string()));
+    assert_eq!(
+        rec.color,
+        Value::Color(std::rc::Rc::from("#f23645".to_string()))
+    );
 }
 
 #[test]
@@ -217,7 +223,10 @@ line.set_xloc(l, xloc.bar_time)
 ";
     let out = run_full(src);
     let rec = &out.lines[0];
-    assert_eq!(rec.color, Value::Color("#ff0000".to_string()));
+    assert_eq!(
+        rec.color,
+        Value::Color(std::rc::Rc::from("#ff0000".to_string()))
+    );
     assert_eq!(rec.style, "dotted");
     assert_eq!(rec.width, 4);
     assert_eq!(rec.extend, "both");
@@ -368,7 +377,11 @@ fn xloc_extend_line_style_constants() {
         let script = parse(&format!("x = {expr}\n")).unwrap();
         let one = pyne::eval::Bar::new(10.0, 12.0, 9.0, 11.0, 1000.0, 1000);
         let out = pyne::eval::eval_bars_full(&script, &[one]).unwrap();
-        assert_eq!(out.values, vec![Value::Str((*want).to_string())], "{expr}");
+        assert_eq!(
+            out.values,
+            vec![Value::Str(std::rc::Rc::from((*want).to_string()))],
+            "{expr}"
+        );
     }
 }
 

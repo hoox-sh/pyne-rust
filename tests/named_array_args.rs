@@ -146,11 +146,11 @@ fn clear_copy_join_named() {
     );
     assert_eq!(
         check("a = array.from(\"x\", \"y\")\narray.join(id=a, separator=\"-\")\n"),
-        Value::Str("x-y".to_string())
+        Value::Str(std::rc::Rc::from("x-y".to_string()))
     );
     assert_eq!(
         check("a = array.from(\"x\", \"y\")\narray.join(id=a)\n"),
-        Value::Str("xy".to_string())
+        Value::Str(std::rc::Rc::from("xy".to_string()))
     );
 }
 
@@ -188,7 +188,7 @@ fn named_args_in_any_written_order() {
     );
     assert_eq!(
         check("a = array.from(\"x\", \"y\")\narray.join(separator=\"|\", id=a)\n"),
-        Value::Str("x|y".to_string())
+        Value::Str(std::rc::Rc::from("x|y".to_string()))
     );
     assert_eq!(
         check("a = array.from(1, 2, 3)\narray.insert(value=9, id=a, index=0)\narray.get(id=a, index=0)\n"),
@@ -212,7 +212,7 @@ fn mixed_positional_and_named() {
     );
     assert_eq!(
         check("a = array.from(\"a\", \"b\")\narray.join(a, separator=\":\")\n"),
-        Value::Str("a:b".to_string())
+        Value::Str(std::rc::Rc::from("a:b".to_string()))
     );
     assert_eq!(
         check("a = array.from(1, 3)\narray.insert(a, 1, value=2)\narray.get(a, index=1)\n"),

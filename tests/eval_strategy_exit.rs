@@ -80,7 +80,7 @@ strategy.exit("X", stop=105)
     assert_eq!(t.exit_price, 105.0);
     assert_eq!(t.size, 2.0);
     assert_eq!(t.profit, -10.0);
-    assert_eq!(t.exit_id, "X");
+    assert_eq!(t.exit_id.as_ref(), "X");
     assert_eq!(st.loss_trades, 1);
     assert_eq!(st.win_trades, 0);
 }
@@ -351,7 +351,7 @@ strategy.exit("X", stop=100, limit=120)
         "stop leg must be OCA-cancelled by the limit fill"
     );
     assert_eq!(st.trades[0].exit_price, 120.0);
-    assert_eq!(st.trades[0].exit_id, "X");
+    assert_eq!(st.trades[0].exit_id.as_ref(), "X");
     assert_eq!(st.trades[0].profit, 20.0);
 }
 
@@ -460,8 +460,8 @@ strategy.position_size
     assert_eq!(v[4], 1.0); // A closed by exit filled at bar 4 open
     let st = out.strategy.unwrap();
     assert_eq!(st.trades.len(), 1);
-    assert_eq!(st.trades[0].entry_id, "A");
-    assert_eq!(st.trades[0].exit_id, "X");
+    assert_eq!(st.trades[0].entry_id.as_ref(), "A");
+    assert_eq!(st.trades[0].exit_id.as_ref(), "X");
 }
 
 #[test]
@@ -499,7 +499,7 @@ if bar_index == 2
     assert_eq!(st.trades.len(), 1);
     assert_eq!(st.trades[0].exit_bar, 3);
     assert_eq!(st.trades[0].exit_price, 111.0); // bar 3 open
-    assert_eq!(st.trades[0].exit_id, "X");
+    assert_eq!(st.trades[0].exit_id.as_ref(), "X");
 }
 
 #[test]
@@ -537,7 +537,7 @@ strategy.exit("Exit", "Long", stop=na, limit=longTP)
     let st = out.strategy.expect("strategy result");
     assert_eq!(st.trades.len(), 1);
     assert!(st.trades[0].exit_price > 110.0);
-    assert_eq!(st.trades[0].exit_id, "Exit");
+    assert_eq!(st.trades[0].exit_id.as_ref(), "Exit");
 }
 
 #[test]
@@ -557,7 +557,7 @@ strategy.exit("Exit", "Long", stop=useSL ? longStop : na, limit=useTP ? longTP :
     let out = run(src, TAPE);
     let st = out.strategy.expect("strategy result");
     assert_eq!(st.trades.len(), 1);
-    assert_eq!(st.trades[0].exit_id, "Exit");
+    assert_eq!(st.trades[0].exit_id.as_ref(), "Exit");
 }
 
 #[test]

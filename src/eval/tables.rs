@@ -327,8 +327,8 @@ fn enum_arg(
             ))
         }
     };
-    if allowed.contains(&s.as_str()) {
-        Ok(s)
+    if allowed.contains(&&*s) {
+        Ok(s.to_string())
     } else {
         Err(EvalError::at(
             span,
@@ -355,7 +355,7 @@ fn position_arg(
 /// `str(v)` coercion for `text`/`tooltip`/font/formatting (PYNE `str(...)`).
 fn str_arg(v: &Value) -> String {
     match v {
-        Value::Str(s) | Value::Color(s) => s.clone(),
+        Value::Str(s) | Value::Color(s) => s.to_string(),
         Value::Na => String::new(),
         Value::Int(i) => i.to_string(),
         Value::Bool(b) => b.to_string(),
@@ -510,15 +510,15 @@ fn default_cell(column: usize, row: usize) -> CellRecord {
         column,
         row,
         text: String::new(),
-        text_color: Value::Color("#000000".to_string()),
-        bgcolor: Value::Color("rgba(255,255,255,255)".to_string()),
-        border_color: Value::Color("#000000".to_string()),
+        text_color: Value::Color(super::builtins::intern_const("#000000")),
+        bgcolor: Value::Color(super::builtins::intern_const("rgba(255,255,255,255)")),
+        border_color: Value::Color(super::builtins::intern_const("#000000")),
         border_width: 1,
         width: None,
         height: None,
         text_halign: "align_left".to_string(),
         text_valign: "align_top".to_string(),
-        text_size: Value::Str("auto".to_string()),
+        text_size: Value::Str(super::builtins::intern_const("auto")),
         text_font_family: "default".to_string(),
         text_formatting: String::new(),
         tooltip: String::new(),
@@ -549,15 +549,18 @@ fn table_new(
     let rows = dim_arg(b("rows", 2).expect("required"), "table.new", "rows", span)?;
     let frame_width = width_arg(b("frame_width", 5), 1, "table.new", "frame_width", span)?;
     let border_width = width_arg(b("border_width", 7), 1, "table.new", "border_width", span)?;
-    let bgcolor = b("bgcolor", 3)
-        .map(snapshot)
-        .unwrap_or(Value::Color("rgba(255,255,255,255)".to_string()));
+    let bgcolor =
+        b("bgcolor", 3)
+            .map(snapshot)
+            .unwrap_or(Value::Color(super::builtins::intern_const(
+                "rgba(255,255,255,255)",
+            )));
     let frame_color = b("frame_color", 4)
         .map(snapshot)
-        .unwrap_or(Value::Color("#000000".to_string()));
+        .unwrap_or(Value::Color(super::builtins::intern_const("#000000")));
     let border_color = b("border_color", 6)
         .map(snapshot)
-        .unwrap_or(Value::Color("#000000".to_string()));
+        .unwrap_or(Value::Color(super::builtins::intern_const("#000000")));
     let force_overlay = match b("force_overlay", 8) {
         None => false,
         Some(Value::Bool(b)) => b,
@@ -680,7 +683,7 @@ fn table_cell(
     let text_size = match bound(&args, &named, 9, "text_size").cloned() {
         Some(v) => Some(size_arg(
             Some(v),
-            Value::Str("auto".to_string()),
+            Value::Str(super::builtins::intern_const("auto")),
             "table.cell",
             "text_size",
             span,
@@ -856,7 +859,13 @@ fn cell_set(
         "text_halign" => cell.text_halign = enum_arg(Some(raw), None, ALIGNS, fname, name, span)?,
         "text_valign" => cell.text_valign = enum_arg(Some(raw), None, ALIGNS, fname, name, span)?,
         "text_size" => {
-            cell.text_size = size_arg(Some(raw), Value::Str("auto".to_string()), fname, name, span)?
+            cell.text_size = size_arg(
+                Some(raw),
+                Value::Str(super::builtins::intern_const("auto")),
+                fname,
+                name,
+                span,
+            )?
         }
         "text_font_family" => cell.text_font_family = str_arg(&raw),
         "text_formatting" => cell.text_formatting = str_arg(&raw),
@@ -902,8 +911,8 @@ fn cell_get_text(
     let s = sess.borrow();
     let t = &s.tables[tidx];
     match t.cells.iter().find(|c| c.column == col && c.row == row) {
-        Some(cell) => Ok(Value::Str(cell.text.clone())),
-        None => Ok(Value::Str(String::new())),
+        Some(cell) => Ok(Value::Str(std::rc::Rc::from(cell.text.clone()))),
+        None => Ok(Value::Str(std::rc::Rc::from(String::new()))),
     }
 }
 
