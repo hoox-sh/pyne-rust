@@ -321,9 +321,9 @@ fn mixed_rsi_and_ema_one_module() {
 
 #[test]
 fn compiled_rejects_ineligible_sma() {
-    let script = parse("ta.sma(close, 14)\n").unwrap();
+    let script = parse("ta.highest(close, 14)\n").unwrap();
     let err = eval_bars_ir_with_timeframe_and_options(&script, &bars8(), "D", &jit_opts())
-        .expect_err("compiled backend must reject `ta.sma` (not in tier-1 slice)");
+        .expect_err("compiled backend must reject `ta.highest` (not in tier-1 slice)");
     assert!(
         err.to_string().contains("compiled backend"),
         "unexpected error: {err}"
@@ -337,10 +337,10 @@ fn auto_backend_counters_sequential() {
 
     // 1) Ineligible module under `auto`: falls back to the VM, output
     //    bit-identical to the VM, fallback counter increments.
-    let sma = parse("ta.sma(close, 14)\n").unwrap();
-    let out = eval_bars_ir_with_timeframe_and_options(&sma, &bars8(), "D", &auto_opts())
+    let ineligible = parse("ta.highest(close, 14)\n").unwrap();
+    let out = eval_bars_ir_with_timeframe_and_options(&ineligible, &bars8(), "D", &auto_opts())
         .expect("auto must fall back to the VM, not error");
-    let vm = eval_bars_ir_with_options(&sma, &bars8(), &vm_opts()).unwrap();
+    let vm = eval_bars_ir_with_options(&ineligible, &bars8(), &vm_opts()).unwrap();
     assert_eq!(
         out.values.iter().map(norm).collect::<Vec<_>>(),
         vm.values.iter().map(norm).collect::<Vec<_>>(),

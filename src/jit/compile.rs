@@ -82,6 +82,44 @@ pub struct RsiSiteState {
     pub seeded: i64,
 }
 
+/// SMA site state: NaN-aware window stats. The ring buffer itself lives in
+/// `RunState::sma_pool` (one contiguous allocation, `len` f64s per site,
+/// offsets baked into the generated code as immediates). Layout is shared
+/// with the generated code via the constants below.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SmaSiteState {
+    pub sum: f64,
+    pub head: i64,
+    pub nan_count: i64,
+    pub count: i64,
+}
+
+const SMA_SUM: i32 = 0;
+const SMA_HEAD: i32 = 8;
+const SMA_NAN: i32 = 16;
+const SMA_COUNT: i32 = 24;
+const SMA_SITE_BYTES: i64 = std::mem::size_of::<SmaSiteState>() as i64;
+
+/// Maximum length of a single `ta.sma` window (one ring must fit).
+pub(crate) const MAX_SMA_LEN: u64 = 4096;
+/// Maximum total SMA ring storage, in f64 slots, across all sites.
+pub(crate) const MAX_SMA_POOL_F64: u64 = 16384;
+
+/// Crossover/crossunder site state (`ta.crossover(a, b)`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CrossSiteState {
+    pub prev_a: f64,
+    pub prev_b: f64,
+    pub has_prev: i64,
+}
+
+const CROSS_PREV_A: i32 = 0;
+const CROSS_PREV_B: i32 = 8;
+const CROSS_HAS_PREV: i32 = 16;
+const CROSS_SITE_BYTES: i64 = std::mem::size_of::<CrossSiteState>() as i64;
+
 const RSI_PREV: i32 = 0;
 const RSI_AVG_GAIN: i32 = 8;
 const RSI_AVG_LOSS: i32 = 16;
@@ -107,11 +145,21 @@ pub struct RunState {
     pub time: *const i64,
     pub n: i64,
     pub fuel: i64,
-    pub values: *mut f64,
     pub error: i64,
     pub lanes: [*mut f64; MAX_SITES],
     pub sites: [EmaSiteState; MAX_SITES],
     pub rsi_sites: [RsiSiteState; MAX_SITES],
+    pub sma_sites: [SmaSiteState; MAX_SITES],
+    pub cross_sites: [CrossSiteState; MAX_SITES],
+    /// Contiguous ring storage for all SMA windows; base offsets per site
+    /// are baked into the generated code as immediates (f64 element units).
+    pub sma_pool: *mut f64,
+    /// Per-bar sink: raw bits of the Halt lane value (F64 bits, or the
+    /// zero-extended I64/I8 value bitcast to f64) — see `kinds`.
+    pub values: *mut f64,
+    /// Per-bar sink: lane tag for `values` (0 = F64, 1 = I64, 2 = I8), so the
+    /// output materializer can reproduce VM `Value` variants exactly.
+    pub kinds: *mut u8,
 }
 
 const OFF_OPEN: i32 = std::mem::offset_of!(RunState, open) as i32;
@@ -127,6 +175,10 @@ const OFF_TIME: i32 = std::mem::offset_of!(RunState, time) as i32;
 const OFF_N: i32 = std::mem::offset_of!(RunState, n) as i32;
 const OFF_FUEL: i32 = std::mem::offset_of!(RunState, fuel) as i32;
 const OFF_VALUES: i32 = std::mem::offset_of!(RunState, values) as i32;
+const OFF_KINDS: i32 = std::mem::offset_of!(RunState, kinds) as i32;
+const OFF_SMA_SITES: i32 = std::mem::offset_of!(RunState, sma_sites) as i32;
+const OFF_CROSS_SITES: i32 = std::mem::offset_of!(RunState, cross_sites) as i32;
+const OFF_SMA_POOL: i32 = std::mem::offset_of!(RunState, sma_pool) as i32;
 const OFF_ERROR: i32 = std::mem::offset_of!(RunState, error) as i32;
 const OFF_LANES: i32 = std::mem::offset_of!(RunState, lanes) as i32;
 const OFF_SITES: i32 = std::mem::offset_of!(RunState, sites) as i32;
@@ -249,10 +301,10 @@ pub(crate) fn audit(op: &Op) -> Audit {
         Op::Jump => Audit::Bail("control flow is not lowered in this slice"),
         Op::JumpIfFalse => Audit::Bail("control flow is not lowered in this slice"),
         Op::JumpIfTrue => Audit::Bail("control flow is not lowered in this slice"),
-        Op::TaSma => Audit::Bail("ta.sma not in tier 1 yet"),
+        Op::TaSma => Audit::Lower,
         Op::TaRsi => Audit::Lower,
-        Op::TaCrossover => Audit::Bail("ta.crossover not in tier 1 yet"),
-        Op::TaCrossunder => Audit::Bail("ta.crossunder not in tier 1 yet"),
+        Op::TaCrossover => Audit::Lower,
+        Op::TaCrossunder => Audit::Lower,
     }
 }
 
@@ -297,11 +349,23 @@ fn seed_for(module: &IrModule, slot: u16) -> Option<Seed> {
     })
 }
 
-/// Result of the eligibility pass.
+/// Kind of fused ta site, in emission order.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SiteKind {
+    Ema,
+    Rsi,
+    Sma { pool_offset_f64: u64, len: u64 },
+    Cross,
+}
+
+/// Result of the eligibility pass: one entry per fused ta site, in module
+/// order; index == lane index and per-kind slot index (lane store and site
+/// state all use the same site index).
 #[derive(Debug)]
 pub(crate) struct Eligibility {
-    /// Number of `ta.ema` sites found (== number of series lanes/sites needed).
-    pub sites: usize,
+    pub sites: Vec<SiteKind>,
+    /// Total SMA ring storage required, in f64 slots.
+    pub sma_pool_f64: u64,
 }
 
 /// Decide whether `module` compiles to the tier-1 slice. `Ok(n)` = `n` fused
@@ -319,7 +383,8 @@ pub(crate) fn eligibility(module: &IrModule) -> Result<Eligibility, String> {
     if module.code.is_empty() {
         return Err("empty module body".into());
     }
-    let mut sites = 0usize;
+    let mut site_plan: Vec<SiteKind> = Vec::new();
+    let mut sma_pool_f64: u64 = 0;
     let mut stack: Vec<Lane> = Vec::with_capacity(16);
     for (pc, ins) in module.code.iter().enumerate() {
         if let Audit::Bail(reason) = audit(&ins.op) {
@@ -363,11 +428,8 @@ pub(crate) fn eligibility(module: &IrModule) -> Result<Eligibility, String> {
                 }
             }
             Op::TaEma | Op::TaRsi => {
-                let name = if matches!(ins.op, Op::TaEma) {
-                    "TaEma"
-                } else {
-                    "TaRsi"
-                };
+                let is_ema = matches!(ins.op, Op::TaEma);
+                let name = if is_ema { "TaEma" } else { "TaRsi" };
                 let len = ins.a;
                 if len == 0 {
                     return Err(format!("op #{pc}: {name} with len 0"));
@@ -379,14 +441,78 @@ pub(crate) fn eligibility(module: &IrModule) -> Result<Eligibility, String> {
                     }
                     None => return Err(format!("op #{pc}: stack underflow at {name}")),
                 }
-                sites += 1;
-                if sites > MAX_SITES {
+                site_plan.push(if is_ema { SiteKind::Ema } else { SiteKind::Rsi });
+                if site_plan.len() > MAX_SITES {
                     return Err(format!(
                         "more than {MAX_SITES} fused ta.* sites — outside the slice"
                     ));
                 }
                 stack.push(Lane::F64);
             }
+            Op::TaSma => {
+                let len = ins.a as u64;
+                if len == 0 {
+                    return Err(format!("op #{pc}: TaSma with len 0"));
+                }
+                if len > MAX_SMA_LEN {
+                    return Err(format!(
+                        "op #{pc}: TaSma len {len} exceeds the ring-buffer cap {MAX_SMA_LEN}"
+                    ));
+                }
+                match stack.pop() {
+                    Some(Lane::F64) | Some(Lane::I64) => {}
+                    Some(Lane::I8) => return Err(format!("op #{pc}: TaSma source is a bool lane")),
+                    None => return Err(format!("op #{pc}: stack underflow at TaSma")),
+                }
+                let pool_offset_f64 = sma_pool_f64;
+                sma_pool_f64 += len;
+                if sma_pool_f64 > MAX_SMA_POOL_F64 {
+                    return Err(format!(
+                        "op #{pc}: total ta.sma window storage exceeds {MAX_SMA_POOL_F64} f64 slots"
+                    ));
+                }
+                site_plan.push(SiteKind::Sma {
+                    pool_offset_f64,
+                    len,
+                });
+                if site_plan.len() > MAX_SITES {
+                    return Err(format!(
+                        "more than {MAX_SITES} fused ta.* sites — outside the slice"
+                    ));
+                }
+                stack.push(Lane::F64);
+            }
+            Op::TaCrossover | Op::TaCrossunder => {
+                let name = if matches!(ins.op, Op::TaCrossover) {
+                    "TaCrossover"
+                } else {
+                    "TaCrossunder"
+                };
+                // Stack top is the *second* argument (b); beneath it is a.
+                for operand in ["b", "a"] {
+                    match stack.pop() {
+                        Some(Lane::F64) | Some(Lane::I64) => {}
+                        Some(Lane::I8) => {
+                            return Err(format!(
+                                "op #{pc}: {name} operand `{operand}` is a bool lane"
+                            ))
+                        }
+                        None => {
+                            return Err(format!(
+                                "op #{pc}: stack underflow at {name} (operand {operand})"
+                            ))
+                        }
+                    }
+                }
+                site_plan.push(SiteKind::Cross);
+                if site_plan.len() > MAX_SITES {
+                    return Err(format!(
+                        "more than {MAX_SITES} fused ta.* sites — outside the slice"
+                    ));
+                }
+                stack.push(Lane::I8);
+            }
+
             // Verifier guarantees a non-empty stack at halt; extra values are
             // fine (VM returns the top). Slice rule: Halt must be the last
             // instruction (the lowered body has no other exit).
@@ -398,7 +524,10 @@ pub(crate) fn eligibility(module: &IrModule) -> Result<Eligibility, String> {
             _ => unreachable!("audit() accepted an op without a lane rule"),
         }
     }
-    Ok(Eligibility { sites })
+    Ok(Eligibility {
+        sites: site_plan,
+        sma_pool_f64,
+    })
 }
 
 fn value_kind(v: &crate::eval::Value) -> &'static str {
@@ -420,6 +549,12 @@ fn value_kind(v: &crate::eval::Value) -> &'static str {
 struct SsaVal {
     lane: Lane,
     val: ClValue,
+    /// Whether this value is a series (any bar-varying source makes it one).
+    /// The VM stores series bools as 0.0/1.0 floats in its site slots, so a
+    /// trailing `ta.crossover(...)` materializes as `Value::Float` for series
+    /// operands but `Value::Bool` for all-scalar operands; the Halt path
+    /// needs this bit to reproduce that exactly.
+    series: bool,
 }
 
 /// A compiled, ready-to-run tier-1 module. Owns the JIT code memory.
@@ -427,6 +562,7 @@ pub struct CompiledModule {
     _module: JITModule,
     func: unsafe extern "C" fn(*mut RunState) -> i32,
     sites: usize,
+    sma_pool_f64: u64,
 }
 
 /// Bar columns in the exact layout the compiled code reads. Derived columns
@@ -485,14 +621,22 @@ fn empty_output() -> EvalOutput {
     }
 }
 
-fn materialize_values(values: Vec<f64>) -> Vec<crate::eval::Value> {
+fn materialize_values(values: Vec<f64>, kinds: Vec<u8>) -> Vec<crate::eval::Value> {
     values
         .into_iter()
-        .map(|v| {
-            if v.is_nan() {
-                crate::eval::Value::Na
-            } else {
-                crate::eval::Value::Float(v)
+        .zip(kinds)
+        .map(|(v, k)| match k & 0b011 {
+            // I64 lane: bits were stored raw in the f64.
+            1 => crate::eval::Value::Int(v.to_bits() as i64),
+            // I8 lane, scalar (non-series): zero-extended bit lives in the low bit.
+            2 if k & 0b100 == 0 => crate::eval::Value::Bool(v.to_bits() != 0),
+            // everything else (incl. series bools, stored as real 0.0/1.0 f64)
+            _ => {
+                if v.is_nan() {
+                    crate::eval::Value::Na
+                } else {
+                    crate::eval::Value::Float(v)
+                }
             }
         })
         .collect()
@@ -503,7 +647,9 @@ impl CompiledModule {
     /// hard [`CompileError::Ineligible`], never a partial compile.
     pub fn compile(module: &IrModule) -> Result<Self, CompileError> {
         let elig = eligibility(module).map_err(CompileError::Ineligible)?;
-        let sites = elig.sites;
+        let plan = elig.sites;
+        let sma_pool_f64 = elig.sma_pool_f64;
+        let sites = plan.len();
 
         let isa = native_isa().map_err(CompileError::Build)?;
         let frontend_config = isa.frontend_config();
@@ -521,7 +667,7 @@ impl CompiledModule {
         {
             let mut fb_ctx = FunctionBuilderContext::new();
             let mut fb = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
-            emit_body(&mut fb, module, ptr_ty, sites)?;
+            emit_body(&mut fb, module, ptr_ty, &plan)?;
             fb.finalize(frontend_config);
         }
 
@@ -546,6 +692,7 @@ impl CompiledModule {
             _module: jit_module,
             func,
             sites,
+            sma_pool_f64,
         })
     }
 
@@ -567,7 +714,11 @@ impl CompiledModule {
         for (i, lane) in lanes.iter_mut().enumerate() {
             lane_ptrs[i] = lane.as_mut_ptr();
         }
+        // SMA ring storage: NaN-initialized so a partially filled window
+        // behaves exactly like the VM's `VecDeque` padding with na.
+        let mut sma_pool = vec![CANON_NAN; self.sma_pool_f64.max(1) as usize];
         let mut values = vec![0.0f64; n];
+        let mut kinds = vec![0u8; n];
         let mut state = RunState {
             open: cols.open.as_ptr(),
             high: cols.high.as_ptr(),
@@ -584,6 +735,8 @@ impl CompiledModule {
             values: values.as_mut_ptr(),
             error: 0,
             lanes: lane_ptrs,
+            sma_pool: sma_pool.as_mut_ptr(),
+            kinds: kinds.as_mut_ptr(),
             sites: [EmaSiteState {
                 seed_sum: 0.0,
                 prev: CANON_NAN,
@@ -600,6 +753,17 @@ impl CompiledModule {
                 has_prev: 0,
                 seeded: 0,
             }; MAX_SITES],
+            sma_sites: [SmaSiteState {
+                sum: 0.0,
+                head: 0,
+                nan_count: 0,
+                count: 0,
+            }; MAX_SITES],
+            cross_sites: [CrossSiteState {
+                prev_a: CANON_NAN,
+                prev_b: CANON_NAN,
+                has_prev: 0,
+            }; MAX_SITES],
         };
         // SAFETY: `self.func` was built for exactly this signature; `state`
         // is a valid, aligned `RunState` whose pointers reference slices that
@@ -609,7 +773,7 @@ impl CompiledModule {
         match code {
             0 => {
                 let mut out = empty_output();
-                out.values = materialize_values(values);
+                out.values = materialize_values(values, kinds);
                 Ok(out)
             }
             2 => Err(crate::eval::EvalError {
@@ -640,7 +804,7 @@ fn emit_body(
     fb: &mut FunctionBuilder,
     module: &IrModule,
     ptr_ty: cranelift_codegen::ir::Type,
-    sites: usize,
+    plan: &[SiteKind],
 ) -> Result<(), CompileError> {
     let flags = MemFlagsData::trusted();
 
@@ -658,7 +822,13 @@ fn emit_body(
 
     let var_i = fb.declare_var(types::I64);
     let var_fuel = fb.declare_var(types::I64);
-    let var_out: Vec<Variable> = (0..sites).map(|_| fb.declare_var(types::F64)).collect();
+    let var_out: Vec<Variable> = plan
+        .iter()
+        .map(|k| match k {
+            SiteKind::Cross => fb.declare_var(types::I8),
+            _ => fb.declare_var(types::F64),
+        })
+        .collect();
 
     let n = fb.ins().load(types::I64, flags, ctx, OFF_N);
     let fuel0 = fb.ins().load(types::I64, flags, ctx, OFF_FUEL);
@@ -684,6 +854,7 @@ fn emit_body(
 
     fb.switch_to_block(work);
     let i0 = fb.use_var(var_i);
+    let pool_base = fb.ins().load(ptr_ty, flags, ctx, OFF_SMA_POOL);
     let mut stack: Vec<SsaVal> = Vec::with_capacity(8);
     let mut site_idx = 0usize;
     let mut halted = false;
@@ -699,6 +870,7 @@ fn emit_body(
                         stack.push(SsaVal {
                             lane: Lane::F64,
                             val: v,
+                            series: false,
                         });
                     }
                     Some(crate::eval::Value::Na) => {
@@ -706,6 +878,7 @@ fn emit_body(
                         stack.push(SsaVal {
                             lane: Lane::F64,
                             val: v,
+                            series: false,
                         });
                     }
                     Some(crate::eval::Value::Int(i)) => {
@@ -713,6 +886,7 @@ fn emit_body(
                         stack.push(SsaVal {
                             lane: Lane::I64,
                             val: v,
+                            series: false,
                         });
                     }
                     Some(crate::eval::Value::Bool(b)) => {
@@ -720,6 +894,7 @@ fn emit_body(
                         stack.push(SsaVal {
                             lane: Lane::I8,
                             val: v,
+                            series: false,
                         });
                     }
                     other => {
@@ -742,6 +917,7 @@ fn emit_body(
                         stack.push(SsaVal {
                             lane: Lane::F64,
                             val: v,
+                            series: true,
                         });
                     }
                     Seed::TimeColumn => {
@@ -752,12 +928,14 @@ fn emit_body(
                         stack.push(SsaVal {
                             lane: Lane::I64,
                             val: v,
+                            series: true,
                         });
                     }
                     Seed::BarIndex => {
                         stack.push(SsaVal {
                             lane: Lane::I64,
                             val: i0,
+                            series: true,
                         });
                     }
                 }
@@ -771,6 +949,7 @@ fn emit_body(
                     CompileError::Ineligible(format!("op #{pc}: ta stack underflow"))
                 })?;
                 let x = lift_f64(fb, src);
+                let src_series = src.series;
                 let site = site_idx;
                 site_idx += 1;
                 let out = match &ins.op {
@@ -798,20 +977,109 @@ fn emit_body(
                 stack.push(SsaVal {
                     lane: Lane::F64,
                     val: out,
+                    series: src_series,
                 });
             }
 
+            Op::TaSma => {
+                let src = stack.pop().ok_or_else(|| {
+                    CompileError::Ineligible(format!("op #{pc}: TaSma stack underflow"))
+                })?;
+                let x = lift_f64(fb, src);
+                let src_series = src.series;
+                let site = site_idx;
+                site_idx += 1;
+                let (pool_off, len_u64) = match &plan[site] {
+                    SiteKind::Sma {
+                        pool_offset_f64,
+                        len,
+                    } => (*pool_offset_f64 as i64 * 8, *len as i64),
+                    _ => {
+                        return Err(CompileError::Ineligible(format!(
+                            "op #{pc}: site plan kind mismatch (TaSma expected)"
+                        )))
+                    }
+                };
+                let site_ptr = fb
+                    .ins()
+                    .iadd_imm_s(ctx, (OFF_SMA_SITES as i64) + site as i64 * SMA_SITE_BYTES);
+                let site_pool = fb.ins().iadd_imm_s(pool_base, pool_off);
+                let out = emit_sma_step(fb, flags, site_ptr, site_pool, x, len_u64, var_out[site]);
+                let lane_ptr = fb
+                    .ins()
+                    .load(ptr_ty, flags, ctx, OFF_LANES + site as i32 * 8);
+                let b = fb.ins().imul_imm_s(i0, 8);
+                let laddr = fb.ins().iadd(lane_ptr, b);
+                fb.ins().store(flags, out, laddr, 0);
+                stack.push(SsaVal {
+                    lane: Lane::F64,
+                    val: out,
+                    series: src_series,
+                });
+            }
+            Op::TaCrossover | Op::TaCrossunder => {
+                let over = matches!(ins.op, Op::TaCrossover);
+                let b = stack.pop().ok_or_else(|| {
+                    CompileError::Ineligible(format!("op #{pc}: cross operand b underflow"))
+                })?;
+                let a = stack.pop().ok_or_else(|| {
+                    CompileError::Ineligible(format!("op #{pc}: cross operand a underflow"))
+                })?;
+                let a_series = a.series;
+                let b_series = b.series;
+                let a = lift_f64(fb, a);
+                let b = lift_f64(fb, b);
+                let site = site_idx;
+                site_idx += 1;
+                let site_ptr = fb.ins().iadd_imm_s(
+                    ctx,
+                    (OFF_CROSS_SITES as i64) + site as i64 * CROSS_SITE_BYTES,
+                );
+                let out = emit_cross_step(fb, flags, site_ptr, a, b, over, var_out[site]);
+                // Lane buffers are always f64; store 0.0/1.0 for the bool.
+                let out_wide = fb.ins().uextend(types::I64, out);
+                let out_f = fb.ins().fcvt_from_uint(types::F64, out_wide);
+                let lane_ptr = fb
+                    .ins()
+                    .load(ptr_ty, flags, ctx, OFF_LANES + site as i32 * 8);
+                let boff = fb.ins().imul_imm_s(i0, 8);
+                let laddr = fb.ins().iadd(lane_ptr, boff);
+                fb.ins().store(flags, out_f, laddr, 0);
+                stack.push(SsaVal {
+                    lane: Lane::I8,
+                    val: out,
+                    series: a_series || b_series,
+                });
+            }
             Op::Halt => {
                 // End of *this bar's* execution: sink the top-of-stack into
-                // `values[i]`, then fall through to `bar_end` to advance the loop.
+                // `values[i]` (raw bits; the lane tag goes to `kinds[i]`).
                 let top = stack.pop().ok_or_else(|| {
                     CompileError::Ineligible(format!("op #{pc}: Halt on empty stack"))
                 })?;
-                let v = lift_f64(fb, top);
                 let values_ptr = fb.ins().load(ptr_ty, flags, ctx, OFF_VALUES);
                 let b = fb.ins().imul_imm_s(i0, 8);
                 let addr = fb.ins().iadd(values_ptr, b);
-                fb.ins().store(flags, v, addr, 0);
+                let kind_tag = match top.lane {
+                    Lane::F64 => 0i64,
+                    Lane::I64 => 1,
+                    Lane::I8 => 2,
+                } | if top.series { 4 } else { 0 };
+                let bits = match (top.lane, top.series) {
+                    (Lane::F64, _) => top.val,
+                    (Lane::I64, _) => fb.ins().bitcast(types::F64, MemFlagsData::new(), top.val),
+                    // A series bool stores as a 0.0/1.0 float slot in the VM.
+                    (Lane::I8, true) => fb.ins().fcvt_from_uint(types::F64, top.val),
+                    (Lane::I8, false) => {
+                        let wide = fb.ins().uextend(types::I64, top.val);
+                        fb.ins().bitcast(types::F64, MemFlagsData::new(), wide)
+                    }
+                };
+                fb.ins().store(flags, bits, addr, 0);
+                let kinds_ptr = fb.ins().load(ptr_ty, flags, ctx, OFF_KINDS);
+                let kaddr = fb.ins().iadd(kinds_ptr, i0);
+                let kind_v = fb.ins().iconst(types::I8, kind_tag);
+                fb.ins().store(flags, kind_v, kaddr, 0);
                 fb.ins().jump(bar_end, &[]);
                 halted = true;
             }
@@ -1071,4 +1339,145 @@ fn emit_rsi_value(fb: &mut FunctionBuilder, avg_gain: ClValue, avg_loss: ClValue
 
     let special = fb.ins().select(ag_zero, fifty, hundred);
     fb.ins().select(al_zero, special, normal)
+}
+
+/// Emit the SMA window update for one site. Mirrors `ta::sma_step` exactly:
+///   push src into the ring; count NaN pushes/evictions; output is NaN while
+///   the window holds fewer than `len` samples or any NaN; otherwise
+///   `sum / len`. `head`/`count` are kept in state; `len` and the pool
+///   offset are compile-time constants.
+fn emit_sma_step(
+    fb: &mut FunctionBuilder,
+    flags: cranelift_codegen::ir::MemFlagsData,
+    site_ptr: ClValue,
+    pool_base: ClValue,
+    x: ClValue,
+    len: i64,
+    var_out: Variable,
+) -> ClValue {
+    let cnt = fb.ins().load(types::I64, flags, site_ptr, SMA_COUNT);
+    let head = fb.ins().load(types::I64, flags, site_ptr, SMA_HEAD);
+    let nan_cnt = fb.ins().load(types::I64, flags, site_ptr, SMA_NAN);
+    let sum = fb.ins().load(types::F64, flags, site_ptr, SMA_SUM);
+
+    // Address of the ring slot this bar overwrites (garbage when not full
+    // yet — the pool is NaN-initialized, which is exactly what an evicted
+    // NaN hole looks like, so the eviction math below stays uniform).
+    let head_bytes = fb.ins().imul_imm_s(head, 8);
+    let addr = fb.ins().iadd(pool_base, head_bytes);
+    let old = fb.ins().load(types::F64, flags, addr, 0);
+    fb.ins().store(flags, x, addr, 0);
+
+    let x_nan = fb.ins().fcmp(FloatCC::Unordered, x, x);
+    let old_nan = fb.ins().fcmp(FloatCC::Unordered, old, old);
+    let one = fb.ins().iconst(types::I64, 1);
+    let full = fb
+        .ins()
+        .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, cnt, len);
+
+    // nan' = nan + (x is nan) - (full && old is nan)
+    let nan_cnt1 = fb.ins().iadd(nan_cnt, one);
+    let nan_after_push = fb.ins().select(x_nan, nan_cnt1, nan_cnt);
+    let ev_nan = fb.ins().band(full, old_nan);
+    let nan_dec = fb.ins().isub(nan_after_push, one);
+    let nan2 = fb.ins().select(ev_nan, nan_dec, nan_after_push);
+
+    // sum' = sum + (x if finite) - (old if full and old finite)
+    let sum_plus = fb.ins().fadd(sum, x);
+    let sum_after_push = fb.ins().select(x_nan, sum, sum_plus);
+    let not_old_nan = fb.ins().bxor_imm_s(old_nan, 1i64);
+    let ev_val = fb.ins().band(full, not_old_nan);
+    let sum_minus = fb.ins().fsub(sum_after_push, old);
+    let sum2 = fb.ins().select(ev_val, sum_minus, sum_after_push);
+
+    // Advance ring position.
+    let head_next = fb.ins().iadd_imm_s(head, 1i64);
+    let wraps = fb.ins().icmp_imm_s(IntCC::Equal, head_next, len);
+    let zero64 = fb.ins().iconst(types::I64, 0);
+    let head2 = fb.ins().select(wraps, zero64, head_next);
+    let cnt2 = fb.ins().iadd_imm_s(cnt, 1i64);
+
+    fb.ins().store(flags, sum2, site_ptr, SMA_SUM);
+    fb.ins().store(flags, nan2, site_ptr, SMA_NAN);
+    fb.ins().store(flags, head2, site_ptr, SMA_HEAD);
+    fb.ins().store(flags, cnt2, site_ptr, SMA_COUNT);
+
+    // out = (cnt2 >= len && nan2 == 0) ? sum / len : NaN
+    let full_now = fb
+        .ins()
+        .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, cnt2, len);
+    let has_nan = fb.ins().icmp_imm_s(IntCC::SignedGreaterThan, nan2, 0i64);
+    let clear = fb.ins().bxor_imm_s(has_nan, 1i64);
+    let ok = fb.ins().band(full_now, clear);
+    let len_f = fb.ins().f64const(len as f64);
+    let quot = fb.ins().fdiv(sum2, len_f);
+    let nan_out = fb.ins().f64const(CANON_NAN);
+    let out = fb.ins().select(ok, quot, nan_out);
+    fb.def_var(var_out, out);
+    out
+}
+
+/// Emit the crossover/crossunder step for one site. Mirrors `ta::cross_step`:
+/// result is `false` on the first bar, on any NaN operand, or when the
+/// previous sample is missing; otherwise `a` crosses `b` per the `Over`/`Under`
+/// kind. Output is an I8 lane (0/1) carrying the VM's `Value::Bool`.
+fn emit_cross_step(
+    fb: &mut FunctionBuilder,
+    flags: cranelift_codegen::ir::MemFlagsData,
+    site_ptr: ClValue,
+    a: ClValue,
+    b: ClValue,
+    over: bool,
+    var_out: Variable,
+) -> ClValue {
+    let first_blk = fb.create_block();
+    let have_prev = fb.create_block();
+    let merge = fb.create_block();
+
+    let has = fb.ins().load(types::I64, flags, site_ptr, CROSS_HAS_PREV);
+    let has_it = fb.ins().icmp_imm_s(IntCC::NotEqual, has, 0i64);
+    fb.ins().brif(has_it, have_prev, &[], first_blk, &[]);
+
+    fb.switch_to_block(first_blk);
+    fb.ins().store(flags, a, site_ptr, CROSS_PREV_A);
+    fb.ins().store(flags, b, site_ptr, CROSS_PREV_B);
+    let one = fb.ins().iconst(types::I64, 1);
+    fb.ins().store(flags, one, site_ptr, CROSS_HAS_PREV);
+    let zero8 = fb.ins().iconst(types::I8, 0);
+    fb.def_var(var_out, zero8);
+    fb.ins().jump(merge, &[]);
+
+    fb.switch_to_block(have_prev);
+    let pa = fb.ins().load(types::F64, flags, site_ptr, CROSS_PREV_A);
+    let pb = fb.ins().load(types::F64, flags, site_ptr, CROSS_PREV_B);
+    fb.ins().store(flags, a, site_ptr, CROSS_PREV_A);
+    fb.ins().store(flags, b, site_ptr, CROSS_PREV_B);
+
+    let a_nan = fb.ins().fcmp(FloatCC::Unordered, a, a);
+    let b_nan = fb.ins().fcmp(FloatCC::Unordered, b, b);
+    let pa_nan = fb.ins().fcmp(FloatCC::Unordered, pa, pa);
+    let pb_nan = fb.ins().fcmp(FloatCC::Unordered, pb, pb);
+    let ab_nan = fb.ins().bor(a_nan, b_nan);
+    let p_nan = fb.ins().bor(pa_nan, pb_nan);
+    let any_nan = fb.ins().bor(ab_nan, p_nan);
+    let clean = fb.ins().bxor_imm_s(any_nan, 1i64);
+
+    let rel = if over {
+        let le = fb.ins().fcmp(FloatCC::LessThanOrEqual, pa, pb);
+        let gt = fb.ins().fcmp(FloatCC::GreaterThan, a, b);
+        fb.ins().band(le, gt)
+    } else {
+        let ge = fb.ins().fcmp(FloatCC::GreaterThanOrEqual, pa, pb);
+        let lt = fb.ins().fcmp(FloatCC::LessThan, a, b);
+        fb.ins().band(ge, lt)
+    };
+    let joint = fb.ins().band(clean, rel);
+    let one8 = fb.ins().iconst(types::I8, 1);
+    let zero8b = fb.ins().iconst(types::I8, 0);
+    let out = fb.ins().select(joint, one8, zero8b);
+    fb.def_var(var_out, out);
+    fb.ins().jump(merge, &[]);
+
+    fb.switch_to_block(merge);
+    fb.use_var(var_out)
 }

@@ -38,6 +38,14 @@ required-features = ["jit"]
 name = "jit_rsi"
 harness = false
 required-features = ["jit"]
+[[bench]]
+name = "jit_sma"
+harness = false
+required-features = ["jit"]
+[[bench]]
+name = "jit_cross"
+harness = false
+required-features = ["jit"]
 
 # Phase 2b-2a: release profile. No `panic = "abort"` (tests and error paths
 # rely on unwinding). `target-cpu=native` is deliberately NOT set here; for a
