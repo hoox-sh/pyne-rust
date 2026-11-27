@@ -106,6 +106,16 @@
 //!   this engine has no drawing-object model. `int` is never accepted as
 //!   `color`, and `int` initial for `new_bool` is rejected; `float`→`int`
 //!   initials truncate like `int_arg`.
+//! - Slice 23a — array statistics (`array.covariance`, `array.stdev`,
+//!   `array.median`, `array.mode`) mirror SoT `arrays.py`: na elements are
+//!   skipped; `biased` defaults to true (population); `covariance` accepts
+//!   the legacy non-bool third argument as a trailing-window length.
+//!   `mode` counts raw elements (ties → first encountered) and does not
+//!   coerce to numbers; `median`/`covariance` use the shared numeric filter
+//!   (bools → 0/1, numeric strings parse); `stdev` keeps ints/floats only
+//!   (bools excluded), keeping NaN floats like the SoT. Series elements are
+//!   snapshotted to their current slot for the numeric filters; `stdev`
+//!   excludes them, as the SoT does.
 //! - Nothing here mutates state; these are all pure functions.
 
 use super::args::{bind_positional, p, OptKind, ParamSpec};
@@ -571,6 +581,10 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "avg",
         "min",
         "max",
+        "covariance",
+        "stdev",
+        "median",
+        "mode",
         "new_float",
         "new_int",
         "new_bool",
@@ -1169,6 +1183,10 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("array", "avg") => "array.avg",
         ("array", "min") => "array.min",
         ("array", "max") => "array.max",
+        ("array", "covariance") => "array.covariance",
+        ("array", "stdev") => "array.stdev",
+        ("array", "median") => "array.median",
+        ("array", "mode") => "array.mode",
         ("udt", "copy") => "udt.copy",
         ("ta", _) => unreachable!("ta tags are formed by format!() below"),
         _ => unreachable!("builtin_tag called with unknown member"),
@@ -1188,9 +1206,10 @@ pub fn global_builtin(name: &str) -> Option<&'static str> {
 
 /// Named-argument specs for the `array.*` family, from the SoT
 /// (pynescript `arrays.py`: `_KWARG_ORDER` where present, otherwise the
-/// parameter names in the handler docs/Pine reference). `id` is the array
-/// instance; `array.from` stays named-arg-free (variadic), as do the
-/// unimplemented statistical extras — passing an unknown name is an error,
+/// parameter names in the handler docs/Pine reference; `array.median`/
+/// `array.mode` have no SoT `_KWARG_ORDER` — `id` is the Pine reference
+/// parameter name). `id` is the array instance; `array.from` stays
+/// named-arg-free (variadic) — passing an unknown name is an error,
 /// matching the rest of this table.
 ///
 /// All kinds are `OptKind::Any`: the runtime coercers (`with_array`,
@@ -1291,6 +1310,23 @@ const ARRAY_SPECS: &[(&str, &[ParamSpec])] = &[
     ("array.avg", &[p("id", OptKind::Any, true)]),
     ("array.min", &[p("id", OptKind::Any, true)]),
     ("array.max", &[p("id", OptKind::Any, true)]),
+    (
+        "array.covariance",
+        &[
+            p("id1", OptKind::Any, true),
+            p("id2", OptKind::Any, true),
+            p("biased", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.stdev",
+        &[
+            p("id", OptKind::Any, true),
+            p("biased", OptKind::Any, false),
+        ],
+    ),
+    ("array.median", &[p("id", OptKind::Any, true)]),
+    ("array.mode", &[p("id", OptKind::Any, true)]),
 ];
 
 fn array_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
@@ -1970,6 +2006,155 @@ pub fn call_builtin(
                 }
             })
         }
+        // Slice 23a — statistical family. SoT: pynescript `builtins/arrays.py`
+        // (`array.covariance`, `array.stdev`, `array.median`, `array.mode`).
+        // All four skip na elements; population (biased, default) vs sample
+        // (unbiased) denominators mirror PYNE's `biased` flag.
+        "array.covariance" => {
+            arity(tag, &args, 2, 3, span)?;
+            with_array(&args[0], tag, span, |a| {
+                with_array(&args[1], tag, span, |b| {
+                    // PYNE `_as_scalar(args[2])`: unwrap a series to its
+                    // current slot / a list to its last element, else identity.
+                    let biased;
+                    let mut length: Option<i64> = None;
+                    match args.get(2) {
+                        None => biased = true,
+                        Some(third) => match as_scalar(third) {
+                            // isinstance(bool) comes first in PYNE (bool is an int subclass)
+                            Value::Bool(b) => biased = b,
+                            // Non-bool int/float → legacy trailing-`length`
+                            // window (pre-`biased` signature); NaN → na.
+                            Value::Int(i) => {
+                                length = Some(i);
+                                biased = true;
+                            }
+                            Value::Float(f) => {
+                                if f.is_nan() {
+                                    return Ok(Value::Na);
+                                }
+                                // Python int() truncates toward zero
+                                length = Some(f.trunc() as i64);
+                                biased = true;
+                            }
+                            // bool(third) — na → false (bool(None))
+                            other => biased = other.truthy(),
+                        },
+                    }
+                    let mut nums1 = numeric_values(&a.borrow());
+                    let mut nums2 = numeric_values(&b.borrow());
+                    if let Some(len) = length {
+                        if len < 2 {
+                            return Ok(Value::Na);
+                        }
+                        let len = len as usize;
+                        if nums1.len() < len || nums2.len() < len {
+                            return Ok(Value::Na);
+                        }
+                        nums1 = nums1.split_off(nums1.len() - len);
+                        nums2 = nums2.split_off(nums2.len() - len);
+                    }
+                    let n = nums1.len().min(nums2.len());
+                    if n < 2 {
+                        return Ok(Value::Na);
+                    }
+                    nums1.truncate(n);
+                    nums2.truncate(n);
+                    let mean1 = nums1.iter().sum::<f64>() / n as f64;
+                    let mean2 = nums2.iter().sum::<f64>() / n as f64;
+                    let numerator: f64 = nums1
+                        .iter()
+                        .zip(nums2.iter())
+                        .map(|(x, y)| (x - mean1) * (y - mean2))
+                        .sum();
+                    let denom = if biased { n as f64 } else { (n - 1) as f64 };
+                    // n >= 2 here, so denom >= 1 (kept for SoT parity)
+                    if denom <= 0.0 {
+                        return Ok(Value::Na);
+                    }
+                    Ok(Value::Float(numerator / denom))
+                })
+            })
+        }
+        "array.stdev" => {
+            arity(tag, &args, 1, 2, span)?;
+            with_array(&args[0], tag, span, |a| {
+                // PYNE: `biased = True if len(args) < 2 else bool(args[1])`
+                let biased = match args.get(1) {
+                    None => true,
+                    Some(v) => as_scalar(v).truthy(),
+                };
+                // PYNE stdev keeps int/float elements (bools excluded, NaN
+                // floats kept); series elements are not unwrapped.
+                let nums: Vec<f64> = a
+                    .borrow()
+                    .iter()
+                    .filter_map(|v| match v {
+                        Value::Int(i) => Some(*i as f64),
+                        Value::Float(f) => Some(*f),
+                        _ => None,
+                    })
+                    .collect();
+                if nums.len() < 2 {
+                    return Ok(Value::Na);
+                }
+                let n = nums.len() as f64;
+                let mean = nums.iter().sum::<f64>() / n;
+                let variance = nums.iter().map(|x| (x - mean).powi(2)).sum::<f64>()
+                    / if biased { n } else { n - 1.0 };
+                Ok(Value::Float(variance.sqrt()))
+            })
+        }
+        "array.median" => {
+            arity(tag, &args, 1, 1, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let mut nums = numeric_values(&a.borrow());
+                if nums.is_empty() {
+                    return Ok(Value::Na);
+                }
+                nums.sort_by(f64::total_cmp);
+                let n = nums.len();
+                let med = if n % 2 == 1 {
+                    nums[n / 2]
+                } else {
+                    (nums[n / 2 - 1] + nums[n / 2]) / 2.0
+                };
+                Ok(Value::Float(med))
+            })
+        }
+        "array.mode" => {
+            arity(tag, &args, 1, 1, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let borrowed = a.borrow();
+                if borrowed.is_empty() {
+                    return Ok(Value::Na);
+                }
+                // Group by canonical key; ties go to the element encountered
+                // first (statistics.mode on Python ≥ 3.8).
+                let keys: Vec<ModeKey> = borrowed.iter().map(mode_key).collect();
+                let mut order: Vec<usize> = (0..keys.len()).collect();
+                order.sort_by(|&i, &j| keys[i].cmp(&keys[j]).then(i.cmp(&j)));
+                let mut best_count = 0usize;
+                let mut best_first = usize::MAX;
+                let mut best_idx = 0usize;
+                let mut i = 0;
+                while i < order.len() {
+                    let mut j = i + 1;
+                    while j < order.len() && keys[order[j]] == keys[order[i]] {
+                        j += 1;
+                    }
+                    let count = j - i;
+                    let first = order[i]; // sorted by index inside a run
+                    if count > best_count || (count == best_count && first < best_first) {
+                        best_count = count;
+                        best_first = first;
+                        best_idx = first;
+                    }
+                    i = j;
+                }
+                Ok(borrowed[best_idx].clone())
+            })
+        }
         // Shallow-copies a UDT instance (fields cloned; nested values shared).
         "udt.copy" => {
             arity("copy", &args, 1, 1, span)?;
@@ -2572,6 +2757,82 @@ fn coerce_num(v: &Value) -> Option<f64> {
         Value::Bool(b) => Some(*b as i64 as f64),
         Value::Str(s) => s.trim().parse::<f64>().ok(),
         _ => None,
+    }
+}
+
+/// PYNE `_as_scalar`: unwrap a series to its current slot value, take the
+/// last element of an array, pass anything else through unchanged.
+fn as_scalar(v: &Value) -> Value {
+    match v {
+        Value::Series(s) => s.current_slot().to_value(),
+        Value::Array(a) => a.borrow().last().cloned().unwrap_or(Value::Na),
+        other => other.clone(),
+    }
+}
+
+/// PYNE `_numeric_values` (covariance/median/avg/sum/min/max family):
+/// snapshot each element (series → current slot), then keep numeric ones —
+/// bools coerce to 0/1, numeric strings parse, na/NaN/non-numeric drop out.
+fn numeric_values(items: &[Value]) -> Vec<f64> {
+    let mut out = Vec::with_capacity(items.len());
+    for raw in items {
+        let item = match raw {
+            Value::Series(s) => s.current_slot().to_value(),
+            other => other.clone(),
+        };
+        match item {
+            Value::Na => {}
+            Value::Bool(b) => out.push(if b { 1.0 } else { 0.0 }),
+            Value::Int(i) => out.push(i as f64),
+            Value::Float(f) if !f.is_nan() => out.push(f),
+            Value::Str(s) => {
+                if let Ok(f) = s.trim().parse::<f64>() {
+                    if !f.is_nan() {
+                        out.push(f);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Total-order key for `array.mode` grouping. Numbers (int/float/bool) share
+/// one bucket keyed by the order-isomorphic image of the f64 bits (`-0.0`
+/// unified with `+0.0`, NaN canonicalized); ints beyond 2^53 lose exactness,
+/// an accepted edge. Strings/colors group by text, na in its own group,
+/// everything else (series/objects/…) by identity of the `Rc` pointer.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ModeKey {
+    Num(u64),
+    Text(String),
+    Na,
+    Other(String),
+}
+
+fn orderable_f64(f: f64) -> u64 {
+    let f = if f == 0.0 { 0.0 } else { f }; // unify -0.0 / +0.0
+    let f = if f.is_nan() { f64::NAN } else { f }; // canonical NaN
+    let b = f.to_bits();
+    if b & 0x8000_0000_0000_0000 == 0 {
+        b | 0x8000_0000_0000_0000
+    } else {
+        !b
+    }
+}
+
+fn mode_key(v: &Value) -> ModeKey {
+    match v {
+        Value::Int(i) => ModeKey::Num(orderable_f64(*i as f64)),
+        Value::Bool(b) => ModeKey::Num(orderable_f64(if *b { 1.0 } else { 0.0 })),
+        Value::Float(f) => ModeKey::Num(orderable_f64(*f)),
+        Value::Str(s) | Value::Color(s) => ModeKey::Text(s.clone()),
+        Value::Na => ModeKey::Na,
+        Value::Series(s) => ModeKey::Other(format!("series:{:p}", std::rc::Rc::as_ptr(s))),
+        Value::Array(a) => ModeKey::Other(format!("array:{:p}", std::rc::Rc::as_ptr(a))),
+        Value::Object(o) => ModeKey::Other(format!("object:{:p}", std::rc::Rc::as_ptr(o))),
+        other => ModeKey::Other(format!("{other:?}")),
     }
 }
 
