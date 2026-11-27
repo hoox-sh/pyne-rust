@@ -6,7 +6,7 @@
 //! namespace registry/context **before** any same-named local binding is
 //! considered. A known member therefore wins over a local/parameter named
 //! like the namespace; an *unknown* member falls back to the binding
-//! (user field access for objects, or a member-access error otherwise).
+//! (user field access for objects; `na` for built-in scalars since slice 25a).
 //! See the **qualified-path rule** in GLOSSARY.md and slice 15a on the board.
 //!
 //! Coverage: every built-in namespace family, member-vs-user-field
@@ -221,10 +221,12 @@ fn strategy_declaration_constants_resolve_under_shadow() {
 // ───────── unknown members: user binding governs (PYNE fallback) ─────────
 
 #[test]
-fn unknown_member_falls_back_to_shadowing_binding_error() {
-    let (a, b) = both_err("size = 42\nsize.bogus\n");
-    assert!(a.contains("member access"), "{a}");
-    assert!(b.contains("member access"), "{b}");
+fn unknown_member_falls_back_to_shadowing_binding_na() {
+    // Slice 25a: an unknown member on a shadowing built-in scalar binding
+    // is `na` (PYNE soft-fail), not a member-access error.
+    let (a, b) = both("size = 42\nsize.bogus\n");
+    assert!(matches!(a, Value::Na), "{a:?}");
+    assert!(matches!(b, Value::Na), "{b:?}");
 }
 
 #[test]

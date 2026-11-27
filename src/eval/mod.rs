@@ -43,6 +43,7 @@ use std::collections::HashMap;
 use std::fmt;
 mod args;
 mod builtins;
+pub(crate) mod methods;
 pub(crate) use builtins::{
     call_builtin, call_builtin_named, call_input, global_builtin, namespace_member,
 };
@@ -206,11 +207,9 @@ pub enum Value {
     Type(std::rc::Rc<TypeDef>),
     /// A live UDT instance. Reference semantics: clones share the same object.
     Object(std::rc::Rc<std::cell::RefCell<UdtInstance>>),
-    /// A method bound to a receiver; calling passes the receiver as the first parameter.
-    BoundMethod(
-        std::rc::Rc<std::cell::RefCell<UdtInstance>>,
-        std::rc::Rc<FunctionDef>,
-    ),
+    /// A method bound to a receiver (UDT instance or built-in value);
+    /// calling passes the receiver as the first parameter.
+    BoundMethod(Box<Value>, std::rc::Rc<FunctionDef>),
     /// A loaded library (the value an `import … as alias` binds). Member
     /// access resolves against the library's exported symbols.
     Library(std::rc::Rc<crate::library::LibraryModule>),
@@ -246,7 +245,7 @@ impl PartialEq for Value {
             (Value::Type(a), Value::Type(b)) => std::rc::Rc::ptr_eq(a, b),
             (Value::Object(a), Value::Object(b)) => std::rc::Rc::ptr_eq(a, b),
             (Value::BoundMethod(a0, a1), Value::BoundMethod(b0, b1)) => {
-                std::rc::Rc::ptr_eq(a0, b0) && std::rc::Rc::ptr_eq(a1, b1)
+                a0 == b0 && std::rc::Rc::ptr_eq(a1, b1)
             }
             (Value::Library(a), Value::Library(b)) => std::rc::Rc::ptr_eq(a, b),
             (Value::LibraryFn(a), Value::LibraryFn(b)) => std::rc::Rc::ptr_eq(a, b),
@@ -311,7 +310,7 @@ impl fmt::Display for Value {
             Value::BoundBuiltin(_, tag) => write!(f, "<builtin {tag}>"),
             Value::Type(t) => write!(f, "<type {}>", t.name),
             Value::Object(o) => write!(f, "{}", o.borrow().to_display()),
-            Value::BoundMethod(o, m) => write!(f, "<method {}.{}>", o.borrow().type_name, m.name),
+            Value::BoundMethod(o, m) => write!(f, "<method {}.{}>", type_name(o), m.name),
             Value::Library(m) => write!(f, "<library {m}>"),
             Value::LibraryFn(lf) => write!(f, "<function {}>", lf.name),
             Value::Array(items) => {
@@ -897,28 +896,6 @@ impl Env {
         self.methods.push(m);
     }
 
-    /// Resolve the method implementing `name` on type `type_name`.
-    /// Typed `self` parameters (`Point self`) win over untyped;
-    /// last registration wins within a tier (Pine redefinition semantics).
-    pub fn find_method(&self, type_name: &str, name: &str) -> Option<std::rc::Rc<FunctionDef>> {
-        let mut best: Option<(u8, std::rc::Rc<FunctionDef>)> = None;
-        for m in &self.methods {
-            if m.name != name {
-                continue;
-            }
-            let tier = match m.args.first().and_then(|p| p.r#type.as_ref()) {
-                Some(Expr::Name(n)) if n.id == type_name => 2,
-                Some(_) => continue, // typed for a different type
-                None => 1,
-            };
-            match &best {
-                Some((t, _)) if *t > tier => {}
-                _ => best = Some((tier, m.clone())),
-            }
-        }
-        best.map(|(_, m)| m)
-    }
-
     /// Index of the bar being evaluated (0 for single-shot `eval_script`).
     pub(crate) fn bar_index(&self) -> usize {
         self.bar_meta.as_ref().map(|m| m.index).unwrap_or(0)
@@ -1031,7 +1008,7 @@ fn soft_str(v: &Value) -> String {
         Value::BoundBuiltin(_, tag) => format!("<builtin {tag}>"),
         Value::Type(t) => format!("<type {}>", t.name),
         Value::Object(o) => o.borrow().to_display(),
-        Value::BoundMethod(o, m) => format!("<method {}.{}>", o.borrow().type_name, m.name),
+        Value::BoundMethod(o, m) => format!("<method {}.{}>", type_name(o), m.name),
         Value::Library(m) => format!("<library {m}>"),
         Value::LibraryFn(f) => format!("<function {}>", f.name),
         Value::Array(items) => {
@@ -1695,7 +1672,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                 }
                 Value::BoundMethod(recv, def) => {
                     let mut pos = Vec::with_capacity(positional.len() + 1);
-                    pos.push(Value::Object(recv));
+                    pos.push(*recv);
                     pos.extend(positional);
                     let value = eval_call(&def, call.span, &pos, &named, env, 1)?;
                     Ok(Flow::Value(Some(value)))
@@ -1800,6 +1777,11 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         format!("`{ns}` is a namespace, not a function"),
                     ))
                 }
+                // PYNE: a non-callable callee soft-fails to `na`; member
+                // access on a built-in scalar with no matching method is
+                // `na` (see `methods.rs`), so `x.foo(...)` where `foo` is
+                // nowhere declared evaluates to `na` instead of erroring.
+                Value::Na => Ok(Flow::Value(Some(Value::Na))),
                 other => Err(EvalError::at(
                     call.span,
                     format!("`{}` is not callable ({})", type_name(&other), &other),
@@ -1836,23 +1818,106 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     }
                 }
                 Value::Array(_) => match a.attr.as_str() {
+                    // Builtin wins over user methods (PYNE array dispatch).
                     "copy" => Ok(Flow::Value(Some(Value::BoundBuiltin(
                         Box::new(base),
                         "array.copy",
                     )))),
-                    _ => Err(EvalError::at(
-                        a.span,
-                        format!(
-                            "no method or property `{}` on array (try array.* functions)",
-                            a.attr
-                        ),
-                    )),
+                    _ => match methods::resolve_builtin_receiver(
+                        &env.methods,
+                        &a.attr,
+                        "array",
+                        base,
+                        None,
+                    ) {
+                        methods::BuiltinResolution::Bound(v) => Ok(Flow::Value(Some(v))),
+                        methods::BuiltinResolution::WrongType(msg) => {
+                            Err(EvalError::at(a.span, msg))
+                        }
+                        methods::BuiltinResolution::Unknown => Err(EvalError::at(
+                            a.span,
+                            format!(
+                                "no method or property `{}` on array (try array.* functions)",
+                                a.attr
+                            ),
+                        )),
+                    },
                 },
+                Value::Int(_)
+                | Value::Float(_)
+                | Value::Bool(_)
+                | Value::Str(_)
+                | Value::Color(_) => {
+                    let rty = match &base {
+                        Value::Int(_) => "int",
+                        Value::Float(_) => "float",
+                        Value::Bool(_) => "bool",
+                        Value::Str(_) => "string",
+                        Value::Color(_) => "color",
+                        _ => unreachable!(),
+                    };
+                    match methods::resolve_builtin_receiver(&env.methods, &a.attr, rty, base, None)
+                    {
+                        methods::BuiltinResolution::Bound(v) => Ok(Flow::Value(Some(v))),
+                        methods::BuiltinResolution::WrongType(msg) => {
+                            Err(EvalError::at(a.span, msg))
+                        }
+                        // PYNE: a scalar member naming no declared method is
+                        // `na`, not an error — this is what lets a shadowed
+                        // library alias (`op.add` where `op` is a string
+                        // parameter) evaluate instead of raising.
+                        methods::BuiltinResolution::Unknown => Ok(Flow::Value(Some(Value::Na))),
+                    }
+                }
+                Value::Series(sr) => {
+                    // Pine tracked scalars are series; a scalar-typed
+                    // `self` receives the current bar's value (PYNE unwrap),
+                    // an untyped `self` receives the series itself.
+                    let base = Value::Series(std::rc::Rc::clone(&sr));
+                    match sr.current_slot() {
+                        Slot::Na => Ok(Flow::Value(Some(Value::Na))),
+                        slot => {
+                            let rty = methods::slot_rty(slot).expect("na handled above");
+                            match methods::resolve_builtin_receiver(
+                                &env.methods,
+                                &a.attr,
+                                rty,
+                                base,
+                                Some(slot),
+                            ) {
+                                methods::BuiltinResolution::Bound(v) => Ok(Flow::Value(Some(v))),
+                                methods::BuiltinResolution::WrongType(msg) => {
+                                    Err(EvalError::at(a.span, msg))
+                                }
+                                methods::BuiltinResolution::Unknown => {
+                                    Ok(Flow::Value(Some(Value::Na)))
+                                }
+                            }
+                        }
+                    }
+                }
+                Value::Na => Ok(Flow::Value(Some(Value::Na))),
                 Value::Object(obj) => {
                     let type_name = obj.borrow().type_name.clone();
                     // methods win over fields (PYNE attribute resolution order)
-                    if let Some(m) = env.find_method(&type_name, &a.attr) {
-                        return Ok(Flow::Value(Some(Value::BoundMethod(obj.clone(), m))));
+                    match methods::resolve_method(
+                        &env.methods,
+                        methods::Receiver::Named(&type_name),
+                        &a.attr,
+                    ) {
+                        methods::MethodResolution::Resolved(m) => {
+                            return Ok(Flow::Value(Some(Value::BoundMethod(
+                                Box::new(Value::Object(obj.clone())),
+                                m,
+                            ))));
+                        }
+                        // UDT receivers keep the historic fall-through:
+                        // inapplicable methods fall back to field lookup,
+                        // then the classic `no field or method` error. The
+                        // hard "not applicable" error is reserved for
+                        // built-in receivers (slice 25a ruling).
+                        methods::MethodResolution::WrongType
+                        | methods::MethodResolution::Undeclared => {}
                     }
                     if let Some(v) = obj.borrow().field(&a.attr).cloned() {
                         return Ok(Flow::Value(Some(v)));

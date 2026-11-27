@@ -486,9 +486,10 @@ fn undefined_name_errors_with_span() {
 
 #[test]
 fn out_of_scope_constructs_error_with_span() {
+    // Slice 25a: `x.y` on a tracked int series is now a soft `na`
+    // (unknown member on a series receiver), not an error.
     for (src, needle) in [
         ("f(1)\n", "unknown function"),
-        ("var x = 1\nx.y\n", "member access on series"),
         ("var x = \"s\"\nx[0]\n", "subscripting string"),
         ("break\n", "break outside of a loop"),
         ("continue\n", "continue outside of a loop"),
@@ -499,6 +500,9 @@ fn out_of_scope_constructs_error_with_span() {
         assert!(err.message.contains(needle), "{src:?}: {err}");
         assert!(err.span.is_some(), "{src:?}: missing span");
     }
+    // ...and the slice-25a member-on-series case evaluates to na instead.
+    let script = parse("var x = 1\nx.y\n").unwrap();
+    assert!(matches!(eval_script(&script).unwrap(), Value::Na));
 }
 
 #[test]

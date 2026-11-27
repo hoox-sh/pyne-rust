@@ -150,15 +150,16 @@ fn namespace_member_wins_over_shadowing_binding() {
     // Slice 15a / PYNE qualified-path rule: a known `ns.member` resolves
     // against the built-in namespace even when a local shadows `ns`.
     assert_eq!(run("math = 3\nmath.abs(-1)\n"), Value::Float(1.0));
-    // Unknown members fall back to the user binding (member-access error).
-    let err = run_err("math = 3\nmath.bogus\n");
-    assert!(err.message.contains("member access"), "{err}");
+    // Slice 25a: a totally-unknown member on a built-in scalar binding is
+    // `na` (PYNE soft-fail), not an error.
+    assert!(matches!(run("math = 3\nmath.bogus\n"), Value::Na));
 }
 
 #[test]
-fn member_access_on_non_namespace_errors() {
-    let err = run_err("x = 5\nx.abs(1)\n");
-    assert!(err.message.contains("member access"), "{err}");
+fn member_access_on_non_namespace_is_na() {
+    // Slice 25a: unknown member on an int (no declared method) is `na`, not
+    // an error — same rule as PYNE and as bare `x.bogus`.
+    assert!(matches!(run("x = 5\nx.abs(1)\n"), Value::Na));
 }
 
 #[test]

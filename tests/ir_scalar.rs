@@ -400,8 +400,10 @@ fn tuples_are_supported_in_5d() {
 }
 
 #[test]
-fn member_access_is_unsupported() {
-    assert_err("x = 1\nx.y", "member access");
+fn member_access_on_tracked_scalar_is_na() {
+    // Slice 25a: unknown member on a built-in scalar receiver is `na`
+    // (PYNE soft-fail), not an error.
+    assert!(matches!(run_ir("x = 1\nx.y").unwrap(), Value::Na));
 }
 
 #[test]

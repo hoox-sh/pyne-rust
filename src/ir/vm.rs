@@ -439,6 +439,14 @@ fn run_impl(
                             Err(e) => return Err(e),
                         }
                     }
+                    Value::Na => {
+                        // PYNE: a non-callable callee soft-fails to `na`
+                        // (member access on a built-in scalar with no
+                        // matching method yields `na`, and calling it is
+                        // also `na`).
+                        stack.push(Value::Na);
+                        continue;
+                    }
                     Value::LibraryFn(f) => {
                         match crate::library::call_library_fn(f, span, &positional, &named, cx.env)
                         {
@@ -493,12 +501,7 @@ fn run_impl(
                         }
                     },
                     Value::BoundMethod(recv, def) => match module.fn_index(def) {
-                        Some(fi) => (
-                            fi,
-                            &module.functions[fi],
-                            Some(Value::Object(std::rc::Rc::clone(recv))),
-                            1,
-                        ),
+                        Some(fi) => (fi, &module.functions[fi], Some((**recv).clone()), 1),
                         None => {
                             return Err(EvalError {
                                 message: format!("unknown method `{}`", def.name),
@@ -1251,28 +1254,136 @@ fn run_impl(
                         if attr == "copy" {
                             stack.push(Value::BoundBuiltin(Box::new(recv.clone()), "array.copy"));
                         } else {
-                            return Err(EvalError {
-                                message: format!(
-                                    "no method or property `{attr}` on array (try array.* functions)"
-                                ),
-                                span: Some(span),
-                            });
+                            match crate::eval::methods::resolve_builtin_receiver(
+                                &module.methods,
+                                attr,
+                                "array",
+                                recv,
+                                None,
+                            ) {
+                                crate::eval::methods::BuiltinResolution::Bound(v) => {
+                                    stack.push(v)
+                                }
+                                crate::eval::methods::BuiltinResolution::WrongType(msg) => {
+                                    return Err(EvalError {
+                                        message: msg,
+                                        span: Some(span),
+                                    })
+                                }
+                                crate::eval::methods::BuiltinResolution::Unknown => {
+                                    return Err(EvalError {
+                                        message: format!(
+                                            "no method or property `{attr}` on array (try array.* functions)"
+                                        ),
+                                        span: Some(span),
+                                    })
+                                }
+                            }
                         }
                     }
+                    Value::Int(_)
+                    | Value::Float(_)
+                    | Value::Bool(_)
+                    | Value::Str(_)
+                    | Value::Color(_) => {
+                        let rty = match &recv {
+                            Value::Int(_) => "int",
+                            Value::Float(_) => "float",
+                            Value::Bool(_) => "bool",
+                            Value::Str(_) => "string",
+                            Value::Color(_) => "color",
+                            _ => unreachable!(),
+                        };
+                        match crate::eval::methods::resolve_builtin_receiver(
+                            &module.methods,
+                            attr,
+                            rty,
+                            recv,
+                            None,
+                        ) {
+                            crate::eval::methods::BuiltinResolution::Bound(v) => stack.push(v),
+                            crate::eval::methods::BuiltinResolution::WrongType(msg) => {
+                                return Err(EvalError {
+                                    message: msg,
+                                    span: Some(span),
+                                })
+                            }
+                            // PYNE: unknown scalar member is `na`, not an error.
+                            crate::eval::methods::BuiltinResolution::Unknown => {
+                                stack.push(Value::Na)
+                            }
+                        }
+                    }
+                    Value::Series(sr) => {
+                        // Tracked scalars are series; scalar-typed `self`
+                        // receives the current slot (PYNE unwrap), an untyped
+                        // `self` receives the series itself.
+                        let slot = sr.current_slot();
+                        match crate::eval::methods::slot_rty(slot) {
+                            None => stack.push(Value::Na),
+                            Some(rty) => {
+                                let recv = Value::Series(std::rc::Rc::clone(sr));
+                                match crate::eval::methods::resolve_builtin_receiver(
+                                    &module.methods,
+                                    attr,
+                                    rty,
+                                    recv,
+                                    Some(slot),
+                                ) {
+                                    crate::eval::methods::BuiltinResolution::Bound(v) => {
+                                        stack.push(v)
+                                    }
+                                    crate::eval::methods::BuiltinResolution::WrongType(msg) => {
+                                        return Err(EvalError {
+                                            message: msg,
+                                            span: Some(span),
+                                        })
+                                    }
+                                    crate::eval::methods::BuiltinResolution::Unknown => {
+                                        stack.push(Value::Na)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Value::Na => stack.push(Value::Na),
                     Value::Object(obj) => {
                         let tname = obj.borrow().type_name.clone();
                         // Methods win over fields (PYNE order).
-                        if let Some(m) = find_method(module, &tname, attr) {
-                            stack.push(Value::BoundMethod(std::rc::Rc::clone(obj), m));
-                        } else if let Some(v) = obj.borrow().field(attr) {
-                            stack.push(v.clone());
-                        } else if attr == "copy" {
-                            stack.push(Value::BoundBuiltin(Box::new(recv.clone()), "udt.copy"));
-                        } else {
-                            return Err(EvalError {
-                                message: format!("no field or method `{attr}` on type `{tname}`"),
-                                span: Some(span),
-                            });
+                        match crate::eval::methods::resolve_method(
+                            &module.methods,
+                            crate::eval::methods::Receiver::Named(&tname),
+                            attr,
+                        ) {
+                            crate::eval::methods::MethodResolution::Resolved(m) => {
+                                stack.push(Value::BoundMethod(
+                                    Box::new(Value::Object(std::rc::Rc::clone(obj))),
+                                    m,
+                                ))
+                            }
+                            // UDT receivers keep the historic fall-through:
+                            // inapplicable methods fall back to field lookup,
+                            // then the classic `no field or method` error. The
+                            // hard "not applicable" error is reserved for
+                            // built-in receivers (slice 25a ruling).
+                            crate::eval::methods::MethodResolution::WrongType
+                            | crate::eval::methods::MethodResolution::Undeclared => {
+                                if let Some(v) = obj.borrow().field(attr) {
+                                    stack.push(v.clone());
+                                } else if attr == "copy" {
+                                    stack.push(Value::BoundBuiltin(
+                                        Box::new(Value::Object(std::rc::Rc::clone(obj))),
+                                        "udt.copy",
+                                    ));
+                                } else {
+                                    return Err(EvalError {
+                                        message: format!(
+                                            "no field or method `{attr}` on type `{tname}`"
+                                        ),
+                                        span: Some(span),
+                                    });
+                                }
+                            }
                         }
                     }
                     Value::Library(lib) => match crate::library::library_member(lib, attr, span) {
@@ -1408,29 +1519,4 @@ fn return_from(
     slots.truncate(frame.base);
     stack.push(value);
     Ok(())
-}
-
-/// Resolve a method on `type_name`: typed `self` parameters win over untyped;
-/// last registration wins within a tier (same rule as the interpreter).
-fn find_method(
-    module: &Module,
-    type_name: &str,
-    name: &str,
-) -> Option<std::rc::Rc<crate::ast::FunctionDef>> {
-    let mut best: Option<(u8, std::rc::Rc<crate::ast::FunctionDef>)> = None;
-    for m in &module.methods {
-        if m.name != name {
-            continue;
-        }
-        let tier = match m.args.first().and_then(|p| p.r#type.as_ref()) {
-            Some(crate::ast::Expr::Name(n)) if n.id == type_name => 2,
-            Some(_) => continue, // typed for a different type
-            None => 1,
-        };
-        match &best {
-            Some((t, _)) if *t > tier => {}
-            _ => best = Some((tier, m.clone())),
-        }
-    }
-    best.map(|(_, m)| m)
 }
