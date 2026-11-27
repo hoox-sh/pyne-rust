@@ -16,8 +16,8 @@
 //!
 //! Leading optional slots that only a named argument could fill are padded
 //! with `na` (e.g. `array.new(initial_value=1)` binds `size` to `na` and the
-//! callee reports the usual `size` error) — never with another argument's
-//! value.
+//! callee returns an empty array, matching PYNE's na-size rule) — never with
+//! another argument's value.
 
 use super::{EvalError, Value};
 use crate::lexer::Span;

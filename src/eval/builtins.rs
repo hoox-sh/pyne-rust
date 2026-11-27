@@ -96,11 +96,14 @@
 //!   `pynescript/ast/evaluator/builtins/arrays.py`). All typed fills default
 //!   to `na` when `initial` is omitted — the SoT has no per-type defaults:
 //!   `initial = args[1] if len(args) > 1 else None` / `return [initial] * size`.
-//!   Size parsing is shared with `array.new`: fractional sizes truncate, a
-//!   negative or na size is an error (PYNE's evaluator instead returns `[]`
-//!   for those — this engine keeps its long-standing strict errors), and
-//!   `initial` is validated per element type (na accepted for all kinds; a
-//!   `Series` initial is stored as-is, like `array.push`). The CamelCase
+//!   Size parsing is shared with `array.new`: fractional sizes truncate, an
+//!   na size yields an empty array (as does an omitted/zero size), and a
+//!   negative size is an error (PYNE's evaluator silently returns `[]` for a
+//!   bad size — this engine keeps its long-standing strict error for
+//!   negative sizes only). When the size is na or zero, `initial` is not
+//!   validated. Otherwise `initial` is validated per element type (na
+//!   accepted for all kinds; a `Series` initial is stored as-is, like
+//!   `array.push`). The CamelCase
 //!   spellings (`array.newfloat` …) are accepted like PYNE; drawing-typed
 //!   constructors (`array.new_label`, …) stay unknown-member errors because
 //!   this engine has no drawing-object model. `int` is never accepted as
@@ -1917,7 +1920,8 @@ pub fn call_builtin(
         }
         // Typed constructors (PYNE `_builtin_array_new_empty` path). The size
         // rules are shared with `array.new` (integral, fractional truncates,
-        // negative errors); `initial` is validated/normalized per element type.
+        // na → empty, negative errors); `initial` is validated/normalized per
+        // element type and ignored when the size is na/0.
         // Default `initial` when omitted is na for every type — mirroring the
         // SoT (`initial = args[1] if len(args) > 1 else None`). See module docs.
         "array.new_float" | "array.new_int" | "array.new_bool" | "array.new_string"
@@ -1930,9 +1934,15 @@ pub fn call_builtin(
                 _ => ArrayScalar::Color,
             };
             let size = array_new_size(&args, tag, span)?;
-            let init = match args.get(1) {
-                Some(v) => coerce_array_initial(v, kind, tag, span)?,
-                None => Value::Na, // SoT: `initial = args[1] if len(args) > 1 else None`
+            // An na/0 size yields an empty array; `initial` is ignored then
+            // (PYNE `[initial] * 0 == []`).
+            let init = if size == 0 {
+                Value::Na
+            } else {
+                match args.get(1) {
+                    Some(v) => coerce_array_initial(v, kind, tag, span)?,
+                    None => Value::Na, // SoT: `initial = args[1] if len(args) > 1 else None`
+                }
             };
             Ok(make_array(vec![init; size]))
         }
@@ -2777,9 +2787,13 @@ impl ArrayScalar {
 }
 
 /// Shared size parsing for `array.new*`: at most 2 arguments, series-aware
-/// integral coercion (fractional truncates, bool → 0/1, na errors), negative
-/// sizes error. PYNE's evaluator silently returns `[]` for a bad size; this
-/// engine keeps its long-standing strict errors (documented in the card).
+/// integral coercion (fractional truncates, bool → 0/1), an na size yields
+/// an empty array (like PYNE's `_builtin_array_new_empty`, which returns
+/// `[]` for a non-int size), and negative sizes error. PYNE's evaluator
+/// silently returns `[]` for a bad size; this engine keeps its long-standing
+/// strict error for negative sizes only (documented in the card). A zero
+/// result means the caller returns an empty array and must not validate
+/// `initial`.
 fn array_new_size(args: &[Value], what: &str, span: Span) -> Result<usize, EvalError> {
     if args.len() > 2 {
         return Err(EvalError::at(
@@ -2790,10 +2804,8 @@ fn array_new_size(args: &[Value], what: &str, span: Span) -> Result<usize, EvalE
     match args.first() {
         None => Ok(0),
         Some(v) => match int_arg(v, &format!("{what} size"), span)? {
-            None => Err(EvalError::at(
-                span,
-                format!("{what} size must be a number, not na"),
-            )),
+            // na size: empty array (PYNE `_builtin_array_new_empty`).
+            None => Ok(0),
             Some(i) if i < 0 => Err(EvalError::at(
                 span,
                 format!("{what} size must not be negative"),

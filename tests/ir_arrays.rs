@@ -60,6 +60,25 @@ fn new_with_fractional_size_truncates() {
 }
 
 #[test]
+fn new_with_na_size_yields_empty_array() {
+    // SoT `_builtin_array_new_empty`: a non-int size returns `[]`.
+    for name in [
+        "new_float",
+        "new_int",
+        "new_bool",
+        "new_string",
+        "new_color",
+    ] {
+        assert_int(&format!("x = array.{name}(na)\narray.size(x)\n"), 0);
+        // `initial` is ignored when the size is na/0
+        assert_int(&format!("x = array.{name}(na, 1)\narray.size(x)\n"), 0);
+        assert_int(&format!("x = array.{name}(0, \"bad\")\narray.size(x)\n"), 0);
+    }
+    assert_int("x = array.new<int>(na)\narray.size(x)\n", 0);
+    assert_int("x = array.new<int>(na, 5)\narray.size(x)\n", 0);
+}
+
+#[test]
 fn new_negative_size_errors_with_span() {
     let err = assert_err("array.new<int>(-1)\n", "size must not be negative");
     assert!(err.span.is_some());
@@ -689,6 +708,15 @@ fn interpreter_parity_battery() {
         "x = array.new<int>(3)\narray.size(x)\n",
         "x = array.new<float>(2, 9.5)\narray.get(x, 0)\n",
         "array.new<int>(2.9)\n",
+        "x = array.new<int>(na)\narray.size(x)\n",
+        "x = array.new<int>(na, 5)\narray.size(x)\n",
+        "x = array.new_float(na)\narray.size(x)\n",
+        "x = array.new_float(na, \"bad\")\narray.size(x)\n",
+        "x = array.new_int(na)\narray.size(x)\n",
+        "x = array.new_bool(na)\narray.size(x)\n",
+        "x = array.new_string(na)\narray.size(x)\n",
+        "x = array.new_color(na)\narray.size(x)\n",
+        "array.new<int>(na)\n",
         "x = array.from(1, 2, 3)\narray.push(x, 4)\narray.size(x)\n",
         "x = array.from(1, 2, 3)\narray.pop(x)\narray.pop(x)\n",
         "x = array.new<int>()\narray.pop(x)\n",

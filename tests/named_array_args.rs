@@ -231,9 +231,46 @@ fn mixed_positional_and_named() {
 #[test]
 fn leading_optional_slot_padded_for_named_tail() {
     // `array.new(initial_value=…)` without `size`: the leading `size` slot is
-    // padded with na; the callee reports the usual size error (the positional
-    // `array.new(na, 5)` behaves the same).
-    check_err("array.new<int>(initial_value=5)\n", "size must be a number");
+    // padded with na; the callee applies the na-size rule and returns an
+    // empty array (the positional `array.new<int>(na, 5)` behaves the same).
+    let v = check("array.new<int>(initial_value=5)\narray.size(array.new<int>(initial_value=5))\n");
+    assert_eq!(v, Value::Int(0));
+    let v = check("x = array.new<int>(initial_value=5)\nx\n");
+    assert_eq!(
+        v,
+        Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vec![])))
+    );
+}
+
+#[test]
+fn named_na_size_yields_empty_array() {
+    // `size=na` behaves exactly like positional `na`: empty array,
+    // `initial_value` ignored.
+    for name in [
+        "array.new_float",
+        "array.new_int",
+        "array.new_bool",
+        "array.new_string",
+        "array.new_color",
+    ] {
+        let v = check(&format!("{name}(size=na)\n"));
+        assert_eq!(
+            v,
+            Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vec![]))),
+            "{name}"
+        );
+        let v = check(&format!("{name}(size=na, initial_value=1)\n"));
+        assert_eq!(
+            v,
+            Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vec![]))),
+            "{name} with initial_value"
+        );
+    }
+    let v = check("array.new(size=na)\n");
+    assert_eq!(
+        v,
+        Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vec![])))
+    );
 }
 
 // ─────────────────────── duplicates and collisions

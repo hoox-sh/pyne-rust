@@ -916,9 +916,61 @@ fn typed_constructors_bool_to_number_rules() {
 }
 
 #[test]
-fn typed_constructors_na_size_errors() {
-    let err = run_err("array.new_float(na)\n");
-    assert!(err.message.contains("size must be a number"), "{err}");
+fn typed_constructors_na_size_yields_empty_array() {
+    // SoT (PYNE `_builtin_array_new_empty`): a non-int size (here: na)
+    // returns `[]`; `initial` is ignored.
+    for name in [
+        "new_float",
+        "new_int",
+        "new_bool",
+        "new_string",
+        "new_color",
+    ] {
+        assert_eq!(
+            run(&format!("x = array.{name}(na)\narray.size(x)\n")),
+            Value::Int(0),
+            "{name}"
+        );
+        // `initial` is ignored (not validated) when the size is na,
+        // even if it has the wrong type for the element kind.
+        assert_eq!(
+            run(&format!(
+                "x = array.{name}(na, \"not the right type\")\narray.size(x)\n"
+            )),
+            Value::Int(0),
+            "{name} na-size with initial"
+        );
+        // …and likewise when the size is 0
+        assert_eq!(
+            run(&format!(
+                "x = array.{name}(0, \"not the right type\")\narray.size(x)\n"
+            )),
+            Value::Int(0),
+            "{name} zero size with initial"
+        );
+    }
+    // untyped constructor follows the same rule
+    assert_eq!(
+        run("x = array.new<int>(na)\narray.size(x)\n"),
+        Value::Int(0)
+    );
+    assert_eq!(
+        run("x = array.new<int>(na, 5)\narray.size(x)\n"),
+        Value::Int(0)
+    );
+    // CamelCase aliases share the path
+    assert_eq!(
+        run("x = array.newfloat(na)\narray.size(x)\n"),
+        Value::Int(0)
+    );
+}
+
+#[test]
+fn na_size_001_style_snippet() {
+    // The 001 corpus failure mode (MathComplexEvaluate.pinescript):
+    // `=> array.new_float(na)` as the default arm of a switch.
+    let src = "f(op) =>\n    switch op\n        \"+\" => array.new_float(2, 1.0)\n        => array.new_float(na)\nr = f(\"%\")\narray.size(r)\n";
+    assert_eq!(run(src), Value::Int(0));
 }
 
 #[test]
