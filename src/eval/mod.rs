@@ -3871,4 +3871,11 @@ pub(crate) use lines::{call as lines_call, is_line_tag};
 pub(crate) use plots::{call as plots_call, plot_tag, request_security, tag_is_plot};
 pub(crate) use strategy::{call as strategy_call, member as strategy_member};
 pub(crate) use ta::call_site as ta_call_site;
+#[allow(unused_imports)]
+pub(crate) use ta::{
+    cross_step as ta_cross_step, rsi_step as ta_rsi_step, sma_step as ta_sma_step,
+    smoothed_step as ta_smoothed_step, src_val as ta_src_val,
+};
+#[allow(unused_imports)]
+pub(crate) use ta::{CrossKind as TaCrossKind, TaState};
 pub(crate) use tables::{call as tables_call, is_table_tag};

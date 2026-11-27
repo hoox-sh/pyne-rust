@@ -179,6 +179,20 @@ pub enum Op {
     JumpIfFalse,
     /// Pop; jump to `a` if truthy.
     JumpIfTrue,
+    /// Fused `ta.sma` step: operand `a` = integer length (>= 1). Pops the
+    /// source series/scalar, pushes the SMA value for this bar. Identical
+    /// semantics to the generic `CallDyn` path (same `TaState::Sma`, same
+    /// memo slot, same NaN warm-up); lowered only from an exact pattern:
+    /// `ta.sma(src, <const int len>)` with positional args.
+    TaSma,
+    /// Fused `ta.ema` (length in `a`, same rules as `TaSma`).
+    TaEma,
+    /// Fused `ta.rsi` (length in `a`, same rules as `TaSma`).
+    TaRsi,
+    /// Fused `ta.crossover(a, b)`: pops two args (b on top), pushes Bool.
+    TaCrossover,
+    /// Fused `ta.crossunder(a, b)`: pops two args (b on top), pushes Bool.
+    TaCrossunder,
     /// End of program. VM returns the top of stack, or na if empty.
     Halt,
 }
@@ -256,6 +270,8 @@ impl Op {
             Op::ArrayIdx => -1,
             Op::DestructureCheck(_) => 0,
             Op::CallDyn(_, argc) => -(*argc as i32), // pops argc args + callee, pushes result
+            Op::TaSma | Op::TaEma | Op::TaRsi => 0,
+            Op::TaCrossover | Op::TaCrossunder => -1,
             Op::Jump | Op::Halt => 0,
         }
     }
@@ -505,6 +521,12 @@ fn verify_fragment(
             }
             Op::PersistDefine | Op::TrackBind if ins.a as usize >= m.spans.len() => {
                 return Err(IrError::new(Some(span), "span index out of range"));
+            }
+            Op::TaSma | Op::TaEma | Op::TaRsi if ins.a == 0 => {
+                return Err(IrError::new(
+                    Some(span),
+                    "ta length operand must be >= 1".to_string(),
+                ));
             }
             Op::PersistCheck(a) | Op::PersistTake(a) if a as usize >= m.spans.len() => {
                 return Err(IrError::new(Some(span), "persist span index out of range"));

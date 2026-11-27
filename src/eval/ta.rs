@@ -346,28 +346,7 @@ fn dispatch(
                 sum: 0.0,
                 nan: 0,
             });
-            if let TaState::Sma { buf, sum, nan } = &mut *st {
-                let evicted = push_window(buf, src, len);
-                // Keep `sum` NaN-free: add/subtract only non-na samples; the
-                // `nan` counter gates output until the window is clean again.
-                if src.is_nan() {
-                    *nan += 1;
-                } else {
-                    *sum += src;
-                }
-                if let Some(old) = evicted {
-                    if old.is_nan() {
-                        *nan -= 1;
-                    } else {
-                        *sum -= old;
-                    }
-                }
-                if buf.len() < len || *nan > 0 {
-                    return Ok(Value::Na);
-                }
-                return Ok(to_value(*sum / len as f64));
-            }
-            unreachable!()
+            Ok(sma_step(&mut st, src, len))
         }
         "ema" => smoothed(env, key, args, true, "ta.ema", span),
         "rma" => smoothed(env, key, args, false, "ta.rma", span),
@@ -492,26 +471,7 @@ fn dispatch(
                 prev_a: None,
                 prev_b: None,
             });
-            if let TaState::Cross { prev_a, prev_b, .. } = &mut *st {
-                let out = match (*prev_a, *prev_b) {
-                    (Some(pa), Some(pb))
-                        if !a.is_nan() && !b.is_nan() && !pa.is_nan() && !pb.is_nan() =>
-                    {
-                        let over = pa <= pb && a > b;
-                        let under = pa >= pb && a < b;
-                        match kind {
-                            CrossKind::Over => over,
-                            CrossKind::Under => under,
-                            CrossKind::Either => over || under,
-                        }
-                    }
-                    _ => false,
-                };
-                *prev_a = Some(a);
-                *prev_b = Some(b);
-                return Ok(Value::Bool(out));
-            }
-            unreachable!()
+            Ok(Value::Bool(cross_step(&mut st, a, b, kind)))
         }
         "barssince" => {
             let (cond,) = one_source(args, "ta.barssince", span)?;
@@ -1319,49 +1279,7 @@ fn dispatch(
                 seed_gain: Vec::new(),
                 seed_loss: Vec::new(),
             });
-            if let TaState::Rsi {
-                prev,
-                avg_gain,
-                avg_loss,
-                seed_gain,
-                seed_loss,
-            } = &mut *st
-            {
-                let Some(p) = *prev else {
-                    *prev = Some(x);
-                    return Ok(Value::Na);
-                };
-                let d = x - p;
-                *prev = Some(x);
-                if d.is_nan() {
-                    return Ok(Value::Na);
-                }
-                let gain = d.max(0.0);
-                let loss = (-d).max(0.0);
-                match (*avg_gain, *avg_loss) {
-                    (Some(ag), Some(al)) => {
-                        let ag = (ag * (len - 1) as f64 + gain) / len as f64;
-                        let al = (al * (len - 1) as f64 + loss) / len as f64;
-                        *avg_gain = Some(ag);
-                        *avg_loss = Some(al);
-                        Ok(rsi_value(ag, al))
-                    }
-                    _ => {
-                        seed_gain.push(gain);
-                        seed_loss.push(loss);
-                        if seed_gain.len() < len {
-                            return Ok(Value::Na);
-                        }
-                        let ag = seed_gain.iter().sum::<f64>() / len as f64;
-                        let al = seed_loss.iter().sum::<f64>() / len as f64;
-                        *avg_gain = Some(ag);
-                        *avg_loss = Some(al);
-                        Ok(rsi_value(ag, al))
-                    }
-                }
-            } else {
-                unreachable!()
-            }
+            Ok(rsi_step(&mut st, x, len))
         }
         other => Err(EvalError::at(
             span,
@@ -1431,20 +1349,122 @@ fn smoothed(
     span: Span,
 ) -> Result<Value, EvalError> {
     let (src, len) = source_and_length(args, name, span)?;
+    let mut st = env.ta_state(key, || TaState::Smoothed {
+        prev: None,
+        seed: Vec::new(),
+    });
+    Ok(smoothed_step(&mut st, src, len, ema_like))
+}
+
+/// Shared ta math step for SMA — used by both the generic dispatch and the
+/// fused IR op. Keep the NaN bookkeeping exact: `sum` stays NaN-free, the
+/// `nan` counter gates the output window.
+pub(crate) fn sma_step(st: &mut TaState, src: f64, len: usize) -> Value {
+    let TaState::Sma { buf, sum, nan } = st else {
+        unreachable!()
+    };
+    let evicted = push_window(buf, src, len);
+    // Keep `sum` NaN-free: add/subtract only non-na samples; the `nan`
+    // counter gates output until the window is clean again.
+    if src.is_nan() {
+        *nan += 1;
+    } else {
+        *sum += src;
+    }
+    if let Some(old) = evicted {
+        if old.is_nan() {
+            *nan -= 1;
+        } else {
+            *sum -= old;
+        }
+    }
+    if buf.len() < len || *nan > 0 {
+        return Value::Na;
+    }
+    to_value(*sum / len as f64)
+}
+
+/// Shared ta math step for EMA/RMA — used by both the generic dispatch and
+/// the fused IR op. `ema_like` selects alpha = 2/(len+1); otherwise alpha = 1/len.
+pub(crate) fn smoothed_step(st: &mut TaState, src: f64, len: usize, ema_like: bool) -> Value {
+    let TaState::Smoothed { prev, seed } = st else {
+        unreachable!()
+    };
     let alpha = if ema_like {
         2.0 / (len as f64 + 1.0)
     } else {
         1.0 / len as f64
     };
-    let mut st = env.ta_state(key, || TaState::Smoothed {
-        prev: None,
-        seed: Vec::new(),
-    });
-    if let TaState::Smoothed { prev, seed } = &mut *st {
-        let v = rma_seed(seed, prev, src, len, alpha);
-        return Ok(to_value(v));
+    to_value(rma_seed(seed, prev, src, len, alpha))
+}
+
+/// Shared ta math step for RSI (Wilder). Mirrors the generic rsi arm exactly.
+pub(crate) fn rsi_step(st: &mut TaState, src: f64, len: usize) -> Value {
+    let TaState::Rsi {
+        prev,
+        avg_gain,
+        avg_loss,
+        seed_gain,
+        seed_loss,
+    } = st
+    else {
+        unreachable!()
+    };
+    let Some(p) = *prev else {
+        *prev = Some(src);
+        return Value::Na;
+    };
+    let d = src - p;
+    *prev = Some(src);
+    if d.is_nan() {
+        return Value::Na;
     }
-    unreachable!()
+    let gain = d.max(0.0);
+    let loss = (-d).max(0.0);
+    match (*avg_gain, *avg_loss) {
+        (Some(ag), Some(al)) => {
+            let ag = (ag * (len - 1) as f64 + gain) / len as f64;
+            let al = (al * (len - 1) as f64 + loss) / len as f64;
+            *avg_gain = Some(ag);
+            *avg_loss = Some(al);
+            rsi_value(ag, al)
+        }
+        _ => {
+            seed_gain.push(gain);
+            seed_loss.push(loss);
+            if seed_gain.len() < len {
+                return Value::Na;
+            }
+            let ag = seed_gain.iter().sum::<f64>() / len as f64;
+            let al = seed_loss.iter().sum::<f64>() / len as f64;
+            *avg_gain = Some(ag);
+            *avg_loss = Some(al);
+            rsi_value(ag, al)
+        }
+    }
+}
+
+/// Shared ta math step for crossover/crossunder/cross. Returns the boolean
+/// result; same semantics as the generic dispatch arm.
+pub(crate) fn cross_step(st: &mut TaState, a: f64, b: f64, kind: CrossKind) -> bool {
+    let TaState::Cross { prev_a, prev_b } = st else {
+        unreachable!()
+    };
+    let over = |pa: f64, pb: f64, a: f64, b: f64| pa <= pb && a > b;
+    let under = |pa: f64, pb: f64, a: f64, b: f64| pa >= pb && a < b;
+    let out = match (*prev_a, *prev_b) {
+        (Some(pa), Some(pb)) if !a.is_nan() && !b.is_nan() && !pa.is_nan() && !pb.is_nan() => {
+            match kind {
+                CrossKind::Over => over(pa, pb, a, b),
+                CrossKind::Under => under(pa, pb, a, b),
+                CrossKind::Either => over(pa, pb, a, b) || under(pa, pb, a, b),
+            }
+        }
+        _ => false,
+    };
+    *prev_a = Some(a);
+    *prev_b = Some(b);
+    out
 }
 
 fn to_value(f: f64) -> Value {
@@ -1563,7 +1583,7 @@ fn num_arg_at(args: &[Value], idx: usize, name: &str, span: Span) -> Result<f64,
     }
 }
 
-fn src_val(v: &Value) -> f64 {
+pub(crate) fn src_val(v: &Value) -> f64 {
     match v {
         Value::Int(i) => *i as f64,
         Value::Float(f) => *f,

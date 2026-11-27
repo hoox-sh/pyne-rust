@@ -1570,10 +1570,116 @@ impl Lowerer {
         Ok(fidx)
     }
 
+    /// Recognize `ta.{sma,ema,rsi,crossover,crossunder}(...)` with the exact
+    /// fused-op pattern: builtin `ta.*` callee, positional args only, and for
+    /// the windowed ops a compile-time constant integer length >= 1 that fits
+    /// in a u32. Returns the op and the constant length (0 for crosses).
+    fn match_ta_fused(&self, call: &crate::ast::Call) -> Option<(crate::ir::Op, u32)> {
+        use crate::ast::{ConstantValue, Expr};
+        // Callee must be `ta.<name>` resolved literally.
+        let mut callee: &Expr = &call.func;
+        loop {
+            match callee {
+                Expr::Specialize(sp) => callee = &sp.value,
+                Expr::Qualify(q) => callee = &q.value,
+                _ => break,
+            }
+        }
+        let attr = match callee {
+            Expr::Attribute(a) => a,
+            _ => return None,
+        };
+        let ns = match attr.value.as_ref() {
+            Expr::Name(n) => n.id.as_str(),
+            _ => return None,
+        };
+        if ns != "ta" {
+            return None;
+        }
+        if call.args.iter().any(|a| a.name.is_some()) {
+            return None;
+        }
+        let int_len = |e: &Expr| -> Option<u32> {
+            match e {
+                Expr::Constant(c) => match &c.value {
+                    ConstantValue::Int(i) if *i >= 1 && (*i as u128) <= u32::MAX as u128 => {
+                        Some(*i as u32)
+                    }
+                    ConstantValue::Float(f)
+                        if f.fract() == 0.0 && *f >= 1.0 && *f <= u32::MAX as f64 =>
+                    {
+                        Some(*f as u32)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        match attr.attr.as_str() {
+            "sma" | "ema" | "rsi" => {
+                if call.args.len() != 2 {
+                    return None;
+                }
+                let len = int_len(&call.args[1].value)?;
+                let op = match attr.attr.as_str() {
+                    "sma" => crate::ir::Op::TaSma,
+                    "ema" => crate::ir::Op::TaEma,
+                    _ => crate::ir::Op::TaRsi,
+                };
+                Some((op, len))
+            }
+            "crossover" | "crossunder" => {
+                if call.args.len() != 2 {
+                    return None;
+                }
+                let op = if attr.attr == "crossover" {
+                    crate::ir::Op::TaCrossover
+                } else {
+                    crate::ir::Op::TaCrossunder
+                };
+                Some((op, 0))
+            }
+            _ => None,
+        }
+    }
+
+    /// Emit the fused ta op. Evaluates the source argument(s) in written
+    /// order, baking the constant length into the operand; the generic
+    /// `CallDyn` path is used for anything that does not match exactly.
+    fn emit_ta_fused(
+        &mut self,
+        call: &crate::ast::Call,
+        fused: (crate::ir::Op, u32),
+    ) -> Result<(), IrError> {
+        let (op, len) = fused;
+        match op {
+            crate::ir::Op::TaSma | crate::ir::Op::TaEma | crate::ir::Op::TaRsi => {
+                // Only arg0 (the source) is evaluated; the length is baked
+                // into the operand. Stack effect: pop 1, push 1.
+                self.expr(&call.args[0].value)?;
+                self.emit(op, len, call.span);
+            }
+            _ => {
+                for arg in &call.args {
+                    self.expr(&arg.value)?;
+                }
+                self.emit(op, 0, call.span);
+            }
+        }
+        Ok(())
+    }
+
     /// `f(args...)` — resolves the callee, evaluates args left-to-right in
     /// written order, and emits the dynamic call. Unresolved bare names become
     /// `LoadFnName` for the "unknown function" error.
     fn lower_call(&mut self, call: &crate::ast::Call) -> Result<(), IrError> {
+        // Fused `ta.{sma,ema,rsi,crossover,crossunder}` shortcuts: an exact
+        // syntactic match is emitted as one IR op instead of the generic
+        // callee-push + args + CallDyn sequence. Everything else falls
+        // through to the generic path unchanged.
+        if let Some(fused) = self.match_ta_fused(call) {
+            return self.emit_ta_fused(call, fused);
+        }
         // `f<int>(...)` / qualified callees: unwrap type arguments (they are
         // parsed, never monomorphized — mirrors the interpreter).
         let mut callee: &Expr = &call.func;
