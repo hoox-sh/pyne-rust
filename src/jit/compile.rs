@@ -1,22 +1,27 @@
-//! The tier-1 slice compiler: `ta.ema(<scalar or series source>, const len)`
-//! compiled as a whole bar loop to native code via Cranelift.
+//! The tier-1 slice compiler: `ta.ema` / `ta.rsi` (constant length) compiled
+//! as a whole bar loop to native code via Cranelift.
 //!
 //! Design: `.oo/perf/phase6a-compiled-backend.md` (§3 whole-loop unit,
 //! §3.2 absolute-index NaN-padded series lanes, §3.6 fallback). Scope is
 //! deliberately brutal:
 //!
 //! - **Ops**: `LoadGlobal` (F64 series seeds + `time`/`bar_index`), `Const`
-//!   (F64/I64/Bool lanes), `TaEma` (const `len >= 1`), `Halt`. Everything
-//!   else — yes, *everything*, including other `ta.*` fused ops — is
-//!   ineligible and falls back to the VM (or hard-errors under
+//!   (F64/I64/Bool lanes), `Const`, `TaEma`, `TaRsi`, `Pop`, `Halt`.
+//!   Everything else — yes, *everything*, including other `ta.*` fused ops —
+//!   is ineligible and falls back to the VM (or hard-errors under
 //!   `backend=compiled`).
-//! - **State**: per `TaEma` site, inline in [`RunState::sites`] —
-//!   `seed_sum`, `prev`, `seed_count`, `seeded`. The recurrence mirrors
+//! - **State**: per ta site, inline in [`RunState`] — one [`EmaSiteState`]
+//!   per `TaEma` (`seed_sum`, `prev`, `seed_count`, `seeded`) and one
+//!   [`RsiSiteState`] per `TaRsi` (`prev`, `avg_gain`, `avg_loss`,
+//!   `gain_sum`, `loss_sum`, `count`, `has_prev`, `seeded`). The EMA recurrence mirrors
 //!   `ta::smoothed_step`/`rma_seed` (`x * alpha + prev * (1 - alpha)`,
 //!   `alpha = 2/(len+1)`, seeded from the first `len` non-NaN samples via a
-//!   running sum that is bit-identical to the VM's `iter().sum()` fold).
-//!   `na` is the canonical quiet NaN (`f64::from_bits(0x7ff8_0000_0000_0000)`),
-//!   matching the `enable_nan_canonicalization` ISA flag.
+//!   running sum that is bit-identical to the VM's `iter().sum()` fold);
+//!   the RSI recurrence mirrors `ta::rsi_step` exactly (Wilder seeding from
+//!   the first `len` non-NaN deltas, `avg = (avg*(len-1) + x)/len`, and the
+//!   `avg_loss == 0` special case). `na` is the canonical quiet NaN
+//!   (`f64::from_bits(0x7ff8_0000_0000_0000)`), matching the
+//!   `enable_nan_canonicalization` ISA flag.
 //! - **Series lanes**: one absolute-index, `n`-length, NaN-initialised f64
 //!   lane per ta site (a lane per site, never a ring buffer).
 //! - Tier-1 means: anything else bails the *whole module* to the VM.
@@ -34,8 +39,8 @@ use super::native_isa;
 use crate::eval::EvalOutput;
 use crate::ir::{Module as IrModule, Op};
 
-/// Maximum number of `ta.ema` sites per compiled module. Each site costs
-/// one inline state slot + one series lane pointer in [`RunState`]; this cap
+/// Maximum number of fused ta sites per compiled module. Each site costs one
+/// inline state slot + one series lane pointer in [`RunState`]; this cap
 /// keeps `RunState` a fixed, L1-resident size. More sites ⇒ ineligible.
 pub(crate) const MAX_SITES: usize = 8;
 
@@ -60,6 +65,33 @@ const SITE_SEED_COUNT: i32 = 16;
 const SITE_SEEDED: i32 = 24;
 const SITE_BYTES: i64 = std::mem::size_of::<EmaSiteState>() as i64;
 
+/// RSI site state, mirroring `TaState::Rsi`: Wilder seeding from the first
+/// `len` non-NaN *changes* (running gain/loss sums — bit-identical to the
+/// VM's `iter().sum()` fold), then `avg = (avg*(len-1) + x)/len` smoothing.
+/// Layout is shared with the generated code via the offset constants below.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RsiSiteState {
+    pub prev: f64,
+    pub avg_gain: f64,
+    pub avg_loss: f64,
+    pub gain_sum: f64,
+    pub loss_sum: f64,
+    pub count: i64,
+    pub has_prev: i64,
+    pub seeded: i64,
+}
+
+const RSI_PREV: i32 = 0;
+const RSI_AVG_GAIN: i32 = 8;
+const RSI_AVG_LOSS: i32 = 16;
+const RSI_GAIN_SUM: i32 = 24;
+const RSI_LOSS_SUM: i32 = 32;
+const RSI_COUNT: i32 = 40;
+const RSI_HAS_PREV: i32 = 48;
+const RSI_SEEDED: i32 = 56;
+const RSI_SITE_BYTES: i64 = std::mem::size_of::<RsiSiteState>() as i64;
+
 /// Flat context passed to the generated `bars_run` entry point.
 #[repr(C)]
 pub struct RunState {
@@ -79,6 +111,7 @@ pub struct RunState {
     pub error: i64,
     pub lanes: [*mut f64; MAX_SITES],
     pub sites: [EmaSiteState; MAX_SITES],
+    pub rsi_sites: [RsiSiteState; MAX_SITES],
 }
 
 const OFF_OPEN: i32 = std::mem::offset_of!(RunState, open) as i32;
@@ -97,6 +130,7 @@ const OFF_VALUES: i32 = std::mem::offset_of!(RunState, values) as i32;
 const OFF_ERROR: i32 = std::mem::offset_of!(RunState, error) as i32;
 const OFF_LANES: i32 = std::mem::offset_of!(RunState, lanes) as i32;
 const OFF_SITES: i32 = std::mem::offset_of!(RunState, sites) as i32;
+const OFF_RSI_SITES: i32 = std::mem::offset_of!(RunState, rsi_sites) as i32;
 
 /// Errors from the compiled path. Surfaced as [`crate::eval::EvalError`] at
 /// the API boundary; `Display` carries a human reason.
@@ -146,9 +180,9 @@ pub(crate) enum Audit {
 }
 
 /// Exhaustive audit of all 65 `Op` variants. Lowered set (this slice):
-/// `Const`, `LoadGlobal` (seed slots only), `TaEma`, `Halt`. Everything
-/// else bails with a specific reason. Enforced by the compiler: no wildcard
-/// arm — a new `Op` variant fails to build here until it is audited.
+/// `Const`, `LoadGlobal` (seed slots only), `TaEma`, `TaRsi`, `Pop`, `Halt`.
+/// Everything else bails with a specific reason. Enforced by the compiler:
+/// no wildcard arm — a new `Op` variant fails to build here until audited.
 pub(crate) fn audit(op: &Op) -> Audit {
     match op {
         // --- Lowered by the tier-1 slice ---
@@ -160,7 +194,7 @@ pub(crate) fn audit(op: &Op) -> Audit {
         // --- Everything else: explicit bail reasons, no silent skips ---
         Op::Load(_) => Audit::Bail("locals are not lowered (tier 1 slice)"),
         Op::Store(_) => Audit::Bail("locals are not lowered (tier 1 slice)"),
-        Op::Pop => Audit::Bail("stack scratch ops are not lowered"),
+        Op::Pop => Audit::Lower,
         Op::Add => Audit::Bail("arithmetic not in tier 1 yet"),
         Op::Sub => Audit::Bail("arithmetic not in tier 1 yet"),
         Op::Mul => Audit::Bail("arithmetic not in tier 1 yet"),
@@ -215,10 +249,10 @@ pub(crate) fn audit(op: &Op) -> Audit {
         Op::Jump => Audit::Bail("control flow is not lowered in this slice"),
         Op::JumpIfFalse => Audit::Bail("control flow is not lowered in this slice"),
         Op::JumpIfTrue => Audit::Bail("control flow is not lowered in this slice"),
-        Op::TaSma => Audit::Bail("ta.sma not in this slice (ema only)"),
-        Op::TaRsi => Audit::Bail("ta.rsi not in this slice (ema only)"),
-        Op::TaCrossover => Audit::Bail("ta.crossover not in this slice (ema only)"),
-        Op::TaCrossunder => Audit::Bail("ta.crossunder not in this slice (ema only)"),
+        Op::TaSma => Audit::Bail("ta.sma not in tier 1 yet"),
+        Op::TaRsi => Audit::Lower,
+        Op::TaCrossover => Audit::Bail("ta.crossover not in tier 1 yet"),
+        Op::TaCrossunder => Audit::Bail("ta.crossunder not in tier 1 yet"),
     }
 }
 
@@ -270,7 +304,7 @@ pub(crate) struct Eligibility {
     pub sites: usize,
 }
 
-/// Decide whether `module` compiles to the tier-1 slice. `Ok(n)` = `n` EMA
+/// Decide whether `module` compiles to the tier-1 slice. `Ok(n)` = `n` fused
 /// sites; `Err(reason)` = whole module goes to the VM. Pure; no codegen.
 pub(crate) fn eligibility(module: &IrModule) -> Result<Eligibility, String> {
     if !module.functions.is_empty() {
@@ -323,20 +357,32 @@ pub(crate) fn eligibility(module: &IrModule) -> Result<Eligibility, String> {
                     return Err(format!("op #{pc}: global `{name}` is not a seed column"));
                 }
             },
-            Op::TaEma => {
+            Op::Pop => {
+                if stack.pop().is_none() {
+                    return Err(format!("op #{pc}: stack underflow at Pop"));
+                }
+            }
+            Op::TaEma | Op::TaRsi => {
+                let name = if matches!(ins.op, Op::TaEma) {
+                    "TaEma"
+                } else {
+                    "TaRsi"
+                };
                 let len = ins.a;
                 if len == 0 {
-                    return Err(format!("op #{pc}: TaEma with len 0"));
+                    return Err(format!("op #{pc}: {name} with len 0"));
                 }
                 match stack.pop() {
                     Some(Lane::F64) | Some(Lane::I64) => {}
-                    Some(Lane::I8) => return Err(format!("op #{pc}: TaEma source is a bool lane")),
-                    None => return Err(format!("op #{pc}: stack underflow at TaEma")),
+                    Some(Lane::I8) => {
+                        return Err(format!("op #{pc}: {name} source is a bool lane"))
+                    }
+                    None => return Err(format!("op #{pc}: stack underflow at {name}")),
                 }
                 sites += 1;
                 if sites > MAX_SITES {
                     return Err(format!(
-                        "more than {MAX_SITES} ta.ema sites — outside the slice"
+                        "more than {MAX_SITES} fused ta.* sites — outside the slice"
                     ));
                 }
                 stack.push(Lane::F64);
@@ -544,6 +590,16 @@ impl CompiledModule {
                 seed_count: 0,
                 seeded: 0,
             }; MAX_SITES],
+            rsi_sites: [RsiSiteState {
+                prev: CANON_NAN,
+                avg_gain: CANON_NAN,
+                avg_loss: CANON_NAN,
+                gain_sum: 0.0,
+                loss_sum: 0.0,
+                count: 0,
+                has_prev: 0,
+                seeded: 0,
+            }; MAX_SITES],
         };
         // SAFETY: `self.func` was built for exactly this signature; `state`
         // is a valid, aligned `RunState` whose pointers reference slices that
@@ -706,18 +762,33 @@ fn emit_body(
                     }
                 }
             }
-            Op::TaEma => {
+            Op::Pop => {
+                stack.pop();
+            }
+            Op::TaEma | Op::TaRsi => {
                 let len = ins.a as i64;
                 let src = stack.pop().ok_or_else(|| {
-                    CompileError::Ineligible(format!("op #{pc}: TaEma stack underflow"))
+                    CompileError::Ineligible(format!("op #{pc}: ta stack underflow"))
                 })?;
                 let x = lift_f64(fb, src);
                 let site = site_idx;
                 site_idx += 1;
-                let site_ptr = fb
-                    .ins()
-                    .iadd_imm_s(ctx, (OFF_SITES as i64) + (site as i64) * SITE_BYTES);
-                let out = emit_ema_step(fb, flags, site_ptr, x, len, var_out[site]);
+                let out = match &ins.op {
+                    Op::TaEma => {
+                        let site_ptr = fb
+                            .ins()
+                            .iadd_imm_s(ctx, (OFF_SITES as i64) + (site as i64) * SITE_BYTES);
+                        emit_ema_step(fb, flags, site_ptr, x, len, var_out[site])
+                    }
+                    Op::TaRsi => {
+                        let site_ptr = fb.ins().iadd_imm_s(
+                            ctx,
+                            (OFF_RSI_SITES as i64) + (site as i64) * RSI_SITE_BYTES,
+                        );
+                        emit_rsi_step(fb, flags, site_ptr, x, len, var_out[site])
+                    }
+                    _ => unreachable!("matched above"),
+                };
                 let lane_ptr = fb
                     .ins()
                     .load(ptr_ty, flags, ctx, OFF_LANES + site as i32 * 8);
@@ -729,6 +800,7 @@ fn emit_body(
                     val: out,
                 });
             }
+
             Op::Halt => {
                 // End of *this bar's* execution: sink the top-of-stack into
                 // `values[i]`, then fall through to `bar_end` to advance the loop.
@@ -859,4 +931,144 @@ pub(crate) fn run_compiled(
 ) -> Result<EvalOutput, crate::eval::EvalError> {
     let compiled = CompiledModule::compile(module)?;
     compiled.run(bars)
+}
+
+/// Emit the Wilder RSI recurrence for one site. Mirrors `ta::rsi_step`
+/// bit-for-bit:
+///   bar with no previous close  -> CANON_NAN out, `prev` := src
+///   d = src - prev (prev := src first); d NaN -> CANON_NAN out, state untouched
+///   unseeded                  -> accumulate running gain/loss sums; at `len`
+///                                non-NaN deltas: seed avg = sum/len, emit RSI
+///   seeded                    -> avg' = (avg*(len-1) + x)/len, emit RSI
+///   rsi_value(ag, al): al == 0 -> (ag == 0 ? 50.0 : 100.0); else 100 - 100/(1 + ag/al)
+///
+/// `len` is the fused op's baked-in constant length (1..=u32::MAX).
+#[allow(clippy::too_many_arguments)]
+fn emit_rsi_step(
+    fb: &mut FunctionBuilder,
+    flags: cranelift_codegen::ir::MemFlagsData,
+    site_ptr: ClValue,
+    x: ClValue,
+    len: i64,
+    var_out: Variable,
+) -> ClValue {
+    let first_blk = fb.create_block();
+    let have_prev = fb.create_block();
+    let nan_blk = fb.create_block();
+    let rest_blk = fb.create_block();
+    let seed_blk = fb.create_block();
+    let seed_pending = fb.create_block();
+    let seed_done = fb.create_block();
+    let wilder_blk = fb.create_block();
+    let merge = fb.create_block();
+
+    let has_prev = fb.ins().load(types::I64, flags, site_ptr, RSI_HAS_PREV);
+    let has = fb.ins().icmp_imm_s(IntCC::NotEqual, has_prev, 0i64);
+    fb.ins().brif(has, have_prev, &[], first_blk, &[]);
+
+    // First bar seen: park the value, emit NaN (VM returns Value::Na).
+    fb.switch_to_block(first_blk);
+    fb.ins().store(flags, x, site_ptr, RSI_PREV);
+    let one = fb.ins().iconst(types::I64, 1);
+    fb.ins().store(flags, one, site_ptr, RSI_HAS_PREV);
+    let nan_first = fb.ins().f64const(CANON_NAN);
+    fb.def_var(var_out, nan_first);
+    fb.ins().jump(merge, &[]);
+
+    fb.switch_to_block(have_prev);
+    let prev = fb.ins().load(types::F64, flags, site_ptr, RSI_PREV);
+    fb.ins().store(flags, x, site_ptr, RSI_PREV); // prev := src (even if src is NaN)
+    let d = fb.ins().fsub(x, prev);
+    let d_nan = fb.ins().fcmp(FloatCC::Unordered, d, d);
+    fb.ins().brif(d_nan, nan_blk, &[], rest_blk, &[]);
+
+    fb.switch_to_block(nan_blk);
+    let nan_v = fb.ins().f64const(CANON_NAN);
+    fb.def_var(var_out, nan_v);
+    fb.ins().jump(merge, &[]);
+
+    fb.switch_to_block(rest_blk);
+    let zero = fb.ins().f64const(0.0);
+    let gain = fb.ins().fmax(d, zero);
+    let neg_d = fb.ins().fneg(d);
+    let loss = fb.ins().fmax(neg_d, zero);
+    let seeded = fb.ins().load(types::I64, flags, site_ptr, RSI_SEEDED);
+    let is_seeded = fb.ins().icmp_imm_s(IntCC::NotEqual, seeded, 0i64);
+    fb.ins().brif(is_seeded, wilder_blk, &[], seed_blk, &[]);
+
+    fb.switch_to_block(seed_blk);
+    let gs = fb.ins().load(types::F64, flags, site_ptr, RSI_GAIN_SUM);
+    let gs2 = fb.ins().fadd(gs, gain);
+    fb.ins().store(flags, gs2, site_ptr, RSI_GAIN_SUM);
+    let ls = fb.ins().load(types::F64, flags, site_ptr, RSI_LOSS_SUM);
+    let ls2 = fb.ins().fadd(ls, loss);
+    fb.ins().store(flags, ls2, site_ptr, RSI_LOSS_SUM);
+    let cnt = fb.ins().load(types::I64, flags, site_ptr, RSI_COUNT);
+    let cnt2 = fb.ins().iadd_imm_s(cnt, 1i64);
+    fb.ins().store(flags, cnt2, site_ptr, RSI_COUNT);
+    let full = fb
+        .ins()
+        .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, cnt2, len);
+    fb.ins().brif(full, seed_done, &[], seed_pending, &[]);
+
+    fb.switch_to_block(seed_pending);
+    let nan_p = fb.ins().f64const(CANON_NAN);
+    fb.def_var(var_out, nan_p);
+    fb.ins().jump(merge, &[]);
+
+    fb.switch_to_block(seed_done);
+    let len_f = fb.ins().f64const(len as f64);
+    let ag = fb.ins().fdiv(gs2, len_f);
+    let al = fb.ins().fdiv(ls2, len_f);
+    fb.ins().store(flags, ag, site_ptr, RSI_AVG_GAIN);
+    fb.ins().store(flags, al, site_ptr, RSI_AVG_LOSS);
+    let one_i = fb.ins().iconst(types::I64, 1);
+    fb.ins().store(flags, one_i, site_ptr, RSI_SEEDED);
+    let out_seed = emit_rsi_value(fb, ag, al);
+    fb.def_var(var_out, out_seed);
+    fb.ins().jump(merge, &[]);
+
+    fb.switch_to_block(wilder_blk);
+    let lenm1_f = fb.ins().f64const((len - 1) as f64);
+    let len_f2 = fb.ins().f64const(len as f64);
+    let ag0 = fb.ins().load(types::F64, flags, site_ptr, RSI_AVG_GAIN);
+    let al0 = fb.ins().load(types::F64, flags, site_ptr, RSI_AVG_LOSS);
+    // (avg * (len - 1) + x) / len  — same op order as the VM
+    let ag1 = fb.ins().fmul(ag0, lenm1_f);
+    let ag2 = fb.ins().fadd(ag1, gain);
+    let ag_n = fb.ins().fdiv(ag2, len_f2);
+    let al1 = fb.ins().fmul(al0, lenm1_f);
+    let al2 = fb.ins().fadd(al1, loss);
+    let al_n = fb.ins().fdiv(al2, len_f2);
+    fb.ins().store(flags, ag_n, site_ptr, RSI_AVG_GAIN);
+    fb.ins().store(flags, al_n, site_ptr, RSI_AVG_LOSS);
+    let out_w = emit_rsi_value(fb, ag_n, al_n);
+    fb.def_var(var_out, out_w);
+    fb.ins().jump(merge, &[]);
+
+    fb.switch_to_block(merge);
+    fb.use_var(var_out)
+}
+
+/// `rsi_value(avg_gain, avg_loss)`:
+/// `avg_loss == 0.0 -> (avg_gain == 0.0) ? 50.0 : 100.0`, else
+/// `100.0 - 100.0 / (1.0 + avg_gain / avg_loss)`.
+/// Branch-free via `select`; `fcmp Equal` on f64 is exactly `==`
+/// (NaN never equals, matching the VM's `==` on f64).
+fn emit_rsi_value(fb: &mut FunctionBuilder, avg_gain: ClValue, avg_loss: ClValue) -> ClValue {
+    let zero = fb.ins().f64const(0.0);
+    let one = fb.ins().f64const(1.0);
+    let hundred = fb.ins().f64const(100.0);
+    let fifty = fb.ins().f64const(50.0);
+
+    let al_zero = fb.ins().fcmp(FloatCC::Equal, avg_loss, zero);
+    let ag_zero = fb.ins().fcmp(FloatCC::Equal, avg_gain, zero);
+
+    let rs = fb.ins().fdiv(avg_gain, avg_loss);
+    let den = fb.ins().fadd(rs, one);
+    let quot = fb.ins().fdiv(hundred, den);
+    let normal = fb.ins().fsub(hundred, quot);
+
+    let special = fb.ins().select(ag_zero, fifty, hundred);
+    fb.ins().select(al_zero, special, normal)
 }

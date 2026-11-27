@@ -269,9 +269,9 @@ fn ema_10k_bars_leading_nan_run() {
 
 #[test]
 fn compiled_rejects_ineligible_with_hard_error() {
-    let script = parse("ta.rsi(close, 14)\n").unwrap();
+    let script = parse("ta.sma(close, 14)\n").unwrap();
     let err = eval_bars_ir_with_timeframe_and_options(&script, &bars8(), "D", &jit_opts())
-        .expect_err("compiled backend must reject `ta.rsi` (not in tier-1 slice)");
+        .expect_err("compiled backend must reject `ta.sma` (not in tier-1 slice)");
     assert!(
         err.to_string().contains("compiled backend"),
         "unexpected error: {err}"
@@ -297,10 +297,10 @@ fn auto_backend_selection_and_counters() {
 
     // 1) Ineligible module under `auto`: falls back to the VM, output
     //    bit-identical to the VM, fallback counter increments.
-    let rsi = parse("ta.rsi(close, 14)\n").unwrap();
-    let out = eval_bars_ir_with_timeframe_and_options(&rsi, &bars8(), "D", &auto_opts())
+    let sma = parse("ta.sma(close, 14)\n").unwrap();
+    let out = eval_bars_ir_with_timeframe_and_options(&sma, &bars8(), "D", &auto_opts())
         .expect("auto must fall back to the VM, not error");
-    let vm = eval_bars_ir_with_options(&rsi, &bars8(), &vm_opts()).unwrap();
+    let vm = eval_bars_ir_with_options(&sma, &bars8(), &vm_opts()).unwrap();
     assert_eq!(
         out.values.iter().map(norm).collect::<Vec<_>>(),
         vm.values.iter().map(norm).collect::<Vec<_>>(),
