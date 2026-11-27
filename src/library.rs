@@ -347,6 +347,7 @@ fn load_inner(
     let mut lib_env = Env::new();
     lib_env.set_session(std::rc::Rc::clone(&throwaway));
     lib_env.set_random_seed(caller.random_seed());
+    lib_env.set_input_overrides(caller.input_overrides_rc());
     if let Some(meta) = caller.bar_meta_opt() {
         lib_env.set_bar_meta(meta);
     }
@@ -463,6 +464,7 @@ pub(crate) fn call_library_fn(
 ) -> Result<Value, EvalError> {
     let mut lib_env = Env::new();
     lib_env.set_random_seed(caller.random_seed());
+    lib_env.set_input_overrides(caller.input_overrides_rc());
     {
         let g = f.globals.borrow();
         lib_env.frame0_replace(g.clone());

@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+//! Phase 5b: parameter-sweep support.
+//!
+//! A sweep evaluates one script over a cartesian product of input overrides
+//! and returns a `Send` row per cell. Overrides key on the input's `title`
+//! (the positional `defval` companion slot), because Pine inputs have no
+//! other stable user-facing key. Inputs without a `title` are **not**
+//! sweepable and silently keep their `defval`.
+//!
+//! Override semantics: an override **replaces the defval** before coercion,
+//! so every `input.*` knob (type coercion, `na` handling, error spans) behaves
+//! exactly as if the script had been written with the override as its literal
+//! defval. A wrong-typed override errors exactly like a wrong-typed defval.
+//! No override → behaviour is byte-identical to a run without overrides.
+//!
+//! Row order is deterministic: the grid is expanded in lexicographic order of
+//! axis declaration, last axis varying fastest, and `sweep_ir` /
+//! `sweep_ir_parallel` both preserve that order regardless of thread interleaving.
+
+use crate::eval::{EvalError, EvalOutput, Value};
+
+/// One scalar override / grid axis value. Deliberately `Send + Sync` — never
+/// carries an `Rc`, so a grid can cross threads freely.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InputScalar {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    /// `#rrggbb` / `#rrggbbaa` literal text (same representation as `Value::Color`).
+    Color(String),
+}
+
+impl InputScalar {
+    /// The value this scalar maps to when used as a defval.
+    pub(crate) fn to_value(&self) -> Value {
+        match self {
+            InputScalar::Int(i) => Value::Int(*i),
+            InputScalar::Float(f) => Value::Float(*f),
+            InputScalar::Bool(b) => Value::Bool(*b),
+            InputScalar::Str(s) => Value::Str(std::rc::Rc::from(s.as_str())),
+            InputScalar::Color(s) => Value::Color(std::rc::Rc::from(s.as_str())),
+        }
+    }
+}
+
+/// A per-bar output value, flattened to owned scalars so rows stay `Send`.
+/// Non-numeric, non-string shapes (series, arrays, UDTs, …) collapse to [`SweepScalar::Other`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SweepScalar {
+    Num(f64),
+    Str(String),
+    Bool(bool),
+    Na,
+    Other,
+}
+
+fn value_to_scalar(v: &Value) -> SweepScalar {
+    match v {
+        Value::Int(i) => SweepScalar::Num(*i as f64),
+        Value::Float(f) => SweepScalar::Num(*f),
+        Value::Bool(b) => SweepScalar::Bool(*b),
+        Value::Str(s) => SweepScalar::Str(s.to_string()),
+        Value::Na => SweepScalar::Na,
+        _ => SweepScalar::Other,
+    }
+}
+
+/// Strategy aggregates, flattened out of [`crate::eval::StrategyResult`].
+/// Per-trade detail is intentionally dropped (trade ids are `Rc<str>` in the
+/// engine); sweeps consume aggregates and the equity curve.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrategySummary {
+    pub initial_capital: f64,
+    pub net_profit: f64,
+    pub gross_profit: f64,
+    pub gross_loss: f64,
+    pub open_profit: f64,
+    pub final_equity: f64,
+    pub closed_trades: usize,
+    pub open_trades: usize,
+    pub win_trades: usize,
+    pub loss_trades: usize,
+    pub equity_curve: Vec<f64>,
+}
+
+impl From<&crate::eval::StrategyResult> for StrategySummary {
+    fn from(r: &crate::eval::StrategyResult) -> Self {
+        StrategySummary {
+            initial_capital: r.initial_capital,
+            net_profit: r.net_profit,
+            gross_profit: r.gross_profit,
+            gross_loss: r.gross_loss,
+            open_profit: r.open_profit,
+            final_equity: r.final_equity,
+            closed_trades: r.closed_trades,
+            open_trades: r.open_trades,
+            win_trades: r.win_trades,
+            loss_trades: r.loss_trades,
+            equity_curve: r.equity_curve.clone(),
+        }
+    }
+}
+
+/// What a sweep keeps from one run. Plot/line/label/table records are dropped
+/// (they carry `Value` payloads); use a single run via `eval_bars_ir` when you
+/// need them. `values` preserves the interpreter's per-bar value order
+/// (one entry per bar — the statement value pushed per bar).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SweepSummary {
+    /// Per-bar statement values, one entry per bar (see `EvalOutput::values`).
+    pub values: Vec<SweepScalar>,
+    /// Number of plot-family records emitted (plots carry `Value` payloads and are dropped).
+    pub plot_records: usize,
+    /// Strategy aggregates, present iff the script declared `strategy(...)`.
+    pub strategy: Option<StrategySummary>,
+}
+
+impl From<&EvalOutput> for SweepSummary {
+    fn from(o: &EvalOutput) -> Self {
+        SweepSummary {
+            values: o.values.iter().map(value_to_scalar).collect(),
+            plot_records: o.plots.len(),
+            strategy: o.strategy.as_ref().map(StrategySummary::from),
+        }
+    }
+}
+
+/// One grid cell's outcome. A failing cell never aborts the grid; the error
+/// (with span) is captured per row.
+#[derive(Debug)]
+pub struct SweepRow {
+    /// `(title, value)` pairs in axis declaration order.
+    pub params: Vec<(String, InputScalar)>,
+    pub outcome: Result<SweepSummary, EvalError>,
+}
+
+/// A sweep: one axis per overridden input, keyed by the input's `title`.
+#[derive(Clone, Debug, Default)]
+pub struct SweepSpec {
+    /// `(title, values)`; the grid is the cartesian product, axes in
+    /// declaration order, last axis varying fastest. Empty axes make an
+    /// empty grid.
+    pub grid: Vec<(String, Vec<InputScalar>)>,
+}
+
+impl SweepSpec {
+    /// All grid cells in deterministic order (last axis fastest).
+    pub(crate) fn cells(&self) -> Vec<Vec<(String, InputScalar)>> {
+        let mut cells = vec![Vec::new()];
+        for (name, values) in &self.grid {
+            let mut next = Vec::with_capacity(cells.len() * values.len().max(1));
+            if values.is_empty() {
+                return Vec::new();
+            }
+            for cell in &cells {
+                for v in values {
+                    let mut c = cell.clone();
+                    c.push((name.clone(), v.clone()));
+                    next.push(c);
+                }
+            }
+            cells = next;
+        }
+        cells
+    }
+}
+
+/// Run one cell: fresh module-free path — lowers inside `eval_bars_ir_with_timeframe_and_options`.
+fn run_cell(
+    module: Option<&crate::ir::Module>,
+    script: &crate::ast::Script,
+    bars: &[crate::eval::Bar],
+    timeframe: &str,
+    options: &crate::eval::EvalOptions,
+) -> Result<SweepSummary, EvalError> {
+    let out = match module {
+        // Reuse a pre-lowered module when the caller provides one.
+        Some(m) => crate::ir::eval_bars_module(m, bars, timeframe, options)?,
+        None => {
+            crate::ir::eval_bars_ir_with_timeframe_and_options(script, bars, timeframe, options)?
+        }
+    };
+    Ok(SweepSummary::from(&out))
+}
+
+fn options_for_cell(
+    base: &crate::eval::EvalOptions,
+    cell: &[(String, InputScalar)],
+) -> crate::eval::EvalOptions {
+    let mut opts = base.clone();
+    opts.input_overrides = cell.iter().cloned().collect();
+    opts
+}
+
+/// Sequential sweep over the grid. Lowers once; every cell reuses the
+/// lowered module (per-run sessions are fresh by construction).
+pub fn sweep_ir(
+    script: &crate::ast::Script,
+    bars: &[crate::eval::Bar],
+    spec: &SweepSpec,
+    timeframe: &str,
+    options: &crate::eval::EvalOptions,
+) -> Vec<SweepRow> {
+    let cells = spec.cells();
+    let module = crate::ir::lower_script_bars(script).ok();
+    cells
+        .into_iter()
+        .map(|cell| {
+            let opts = options_for_cell(options, &cell);
+            let outcome = run_cell(module.as_ref(), script, bars, timeframe, &opts);
+            SweepRow {
+                params: cell,
+                outcome,
+            }
+        })
+        .collect()
+}
+
+#[cfg(feature = "parallel")]
+mod parallel {
+    use super::*;
+
+    /// Parallel sweep over the grid behind the `parallel` cargo feature.
+    ///
+    /// Cells are dynamically work-stolen across the rayon pool; each cell
+    /// lowers the script independently (lowering is <1% of a cell's runtime).
+    /// Rows keep deterministic grid order (index-ordered collect).
+    pub fn sweep_ir_parallel(
+        script: &crate::ast::Script,
+        bars: &[crate::eval::Bar],
+        spec: &SweepSpec,
+        timeframe: &str,
+        options: &crate::eval::EvalOptions,
+    ) -> Vec<SweepRow> {
+        use rayon::prelude::*;
+
+        let cells = spec.cells();
+        // Dynamic work stealing beats static chunking for uneven cell costs.
+        // Per-cell lowering is <1% of a cell's run time, so it is not worth
+        // sharing a module across cells; each cell lowers independently.
+        cells
+            .par_iter()
+            .map(|cell| {
+                let opts = options_for_cell(options, cell);
+                let module = crate::ir::lower_script_bars(script).ok();
+                let outcome = run_cell(module.as_ref(), script, bars, timeframe, &opts);
+                SweepRow {
+                    params: cell.clone(),
+                    outcome,
+                }
+            })
+            .collect()
+    }
+}
+
+#[cfg(feature = "parallel")]
+pub use parallel::sweep_ir_parallel;
+
+// Sweep rows are plain data; a cell must be safe to ferry across threads.
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    const fn assert_send<T: Send>() {}
+    assert_send_sync::<InputScalar>();
+    assert_send::<SweepScalar>();
+    assert_send::<StrategySummary>();
+    assert_send::<SweepSummary>();
+    assert_send::<SweepRow>();
+    assert_send::<SweepSpec>();
+};

@@ -448,6 +448,9 @@ pub struct Env {
     /// Seed used if this environment has to lazily create the run's
     /// `BarSession` (headless paths set one eagerly; this is the fallback).
     random_seed: u64,
+    /// Phase 5b: per-run `input.*` overrides (keyed by input `title`).
+    /// Shared by `Rc` so fresh per-bar `Env`s can adopt it in O(1).
+    input_overrides: std::rc::Rc<std::collections::HashMap<String, crate::sweep::InputScalar>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -778,6 +781,7 @@ impl Env {
             import_state: None,
             import_aliases: std::collections::HashMap::new(),
             random_seed: DEFAULT_RANDOM_SEED,
+            input_overrides: std::rc::Rc::new(std::collections::HashMap::new()),
         }
     }
 
@@ -791,6 +795,33 @@ impl Env {
     /// The seed configured for this environment (the run's `random_seed`).
     pub(crate) fn random_seed(&self) -> u64 {
         self.random_seed
+    }
+
+    /// Install per-run input overrides (shared, O(1)).
+    pub(crate) fn set_input_overrides(
+        &mut self,
+        overrides: std::rc::Rc<std::collections::HashMap<String, crate::sweep::InputScalar>>,
+    ) {
+        self.input_overrides = overrides;
+    }
+
+    /// Shared handle for cloning into derived environments (per-bar envs,
+    /// library envs).
+    pub(crate) fn input_overrides_rc(
+        &self,
+    ) -> std::rc::Rc<std::collections::HashMap<String, crate::sweep::InputScalar>> {
+        std::rc::Rc::clone(&self.input_overrides)
+    }
+
+    /// Overrides when non-empty; `None` on the hot path otherwise.
+    pub(crate) fn input_overrides_opt(
+        &self,
+    ) -> Option<&std::collections::HashMap<String, crate::sweep::InputScalar>> {
+        if self.input_overrides.is_empty() {
+            None
+        } else {
+            Some(&self.input_overrides)
+        }
     }
 
     /// Draw the next `[0, 1)` uniform sample for `math.random` (slice 19a).
@@ -1887,7 +1918,14 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     }
                     let v = if is_input {
                         let close = env.get("close").cloned().unwrap_or(Value::Na);
-                        builtins::call_input(tag, &positional, named, call.span, close)?
+                        builtins::call_input(
+                            tag,
+                            &positional,
+                            named,
+                            call.span,
+                            close,
+                            env.input_overrides_opt(),
+                        )?
                     } else {
                         builtins::call_builtin_named(tag, &positional, named, call.span, env)?
                     };
@@ -1917,8 +1955,14 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         let any_series = positional.iter().any(value_is_series);
                         let span_key = SiteKey::Span(call.span.start, call.span.end);
                         let close = env.get("close").cloned().unwrap_or(Value::Na);
-                        let v =
-                            builtins::call_input("input", &positional, named, call.span, close)?;
+                        let v = builtins::call_input(
+                            "input",
+                            &positional,
+                            named,
+                            call.span,
+                            close,
+                            env.input_overrides_opt(),
+                        )?;
                         return Ok(Flow::Value(Some(maybe_wrap_series(
                             env, span_key, any_series, v,
                         ))));
@@ -3491,6 +3535,7 @@ pub fn eval_script_with_options(
         crate::library::ImportState::new(options.library_paths.clone()),
     )));
     env.set_random_seed(options.random_seed);
+    env.set_input_overrides(std::rc::Rc::new(options.input_overrides.clone()));
     let mut last = None;
     for stmt in &script.body {
         match eval_stmt_flow(stmt, &mut env)? {
@@ -3592,6 +3637,13 @@ pub struct EvalOptions {
     /// engine deliberately fixes a seed instead. Set a different value for
     /// a different (still deterministic) stream.
     pub random_seed: u64,
+    /// Phase 5b: per-run overrides for `input.*` defvals, keyed by the
+    /// input's `title` (positional slot 1 or the `title=` kwarg). An
+    /// override replaces the defval and flows through the same coercion as
+    /// a literal defval. Inputs without a `title` are not sweepable.
+    /// Empty by default; empty maps add one hash lookup per `input.*`
+    /// call and nothing else.
+    pub input_overrides: std::collections::HashMap<String, crate::sweep::InputScalar>,
 }
 
 impl Default for EvalOptions {
@@ -3599,6 +3651,7 @@ impl Default for EvalOptions {
         Self {
             library_paths: Vec::new(),
             random_seed: DEFAULT_RANDOM_SEED,
+            input_overrides: std::collections::HashMap::new(),
         }
     }
 }
@@ -3615,6 +3668,7 @@ impl EvalOptions {
         EvalOptions {
             library_paths: paths,
             random_seed: DEFAULT_RANDOM_SEED,
+            input_overrides: std::collections::HashMap::new(),
         }
     }
 
@@ -3778,6 +3832,7 @@ pub fn eval_bars_full_with_timeframe_and_options(
     let import_state = std::rc::Rc::new(std::cell::RefCell::new(crate::library::ImportState::new(
         options.library_paths.clone(),
     )));
+    let input_overrides = std::rc::Rc::new(options.input_overrides.clone());
     let mut out = Vec::with_capacity(bars.len());
 
     for (i, bar) in bars.iter().enumerate() {
@@ -3794,6 +3849,7 @@ pub fn eval_bars_full_with_timeframe_and_options(
         }
         let mut env = Env::new();
         env.set_random_seed(options.random_seed);
+        env.set_input_overrides(std::rc::Rc::clone(&input_overrides));
         env.session = Some(std::rc::Rc::clone(&session));
         env.set_import_state(std::rc::Rc::clone(&import_state));
         env.bar_meta = Some(BarMeta::new(

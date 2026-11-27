@@ -37,6 +37,7 @@ pub(crate) fn run_with_options(
         crate::library::ImportState::new(options.library_paths.clone()),
     )));
     env.set_random_seed(options.random_seed);
+    env.set_input_overrides(std::rc::Rc::new(options.input_overrides.clone()));
     let mut vm = Vm::new(module, None);
     vm.reset();
     let mut cx = Cx {
@@ -576,8 +577,14 @@ impl<'m> Vm<'m> {
                             }
                             if tag.starts_with("input.") {
                                 let close = cx.env.get("close").cloned().unwrap_or(Value::Na);
-                                match crate::eval::call_input(tag, &positional, named, span, close)
-                                {
+                                match crate::eval::call_input(
+                                    tag,
+                                    &positional,
+                                    named,
+                                    span,
+                                    close,
+                                    cx.env.input_overrides_opt(),
+                                ) {
                                     Ok(v) => {
                                         stack.push(crate::eval::maybe_wrap_series(
                                             cx.env,
@@ -668,6 +675,7 @@ impl<'m> Vm<'m> {
                                     named,
                                     span,
                                     close,
+                                    cx.env.input_overrides_opt(),
                                 ) {
                                     Ok(v) => {
                                         stack.push(crate::eval::maybe_wrap_series(

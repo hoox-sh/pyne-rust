@@ -10,4 +10,5 @@ pub mod lexer;
 /// loading, export collection. See the module docs for the contract.
 pub mod library;
 pub mod parser;
+pub mod sweep;
 pub mod unparse;

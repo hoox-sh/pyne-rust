@@ -342,6 +342,7 @@ name = "pyne"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "rayon",
 ]
 
 [[package]]

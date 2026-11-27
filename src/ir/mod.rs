@@ -948,6 +948,7 @@ pub fn eval_bars_module(
     // once; `set_bar_position` updates the bar index/time in place per bar.
     let mut env = crate::eval::Env::new();
     env.set_random_seed(options.random_seed);
+    env.set_input_overrides(std::rc::Rc::new(options.input_overrides.clone()));
     env.set_session(std::rc::Rc::clone(&session));
     env.set_import_state(std::rc::Rc::clone(&import_state));
     env.set_bar_meta(crate::eval::BarMeta::new(0, bars.len(), &timeframe, None));

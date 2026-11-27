@@ -2605,18 +2605,44 @@ fn merge_input_args(
 /// (`defval`) feeds the returned value; the remaining slots are UI metadata
 /// and are dropped headless. When no `defval` is provided anywhere, the
 /// per-kind built-in default applies.
+///
+/// Phase 5b: `overrides` (keyed by the input's `title` — slot 1 after the
+/// kwarg merge, i.e. the positional title or the `title=` kwarg) replaces
+/// the defval before coercion, so an override flows through the exact same
+/// [`input_typed`] path a literal defval would. Inputs without a `title`
+/// are never overridden. `None`/empty map = byte-identical to the
+/// no-override path.
 pub(crate) fn call_input(
     tag: &str,
     positional: &[Value],
     named: Vec<(String, Value)>,
     span: Span,
     source_default: Value,
+    overrides: Option<&std::collections::HashMap<String, crate::sweep::InputScalar>>,
 ) -> Result<Value, EvalError> {
     let Some(order) = input_kwarg_order(tag) else {
         return Err(EvalError::at(span, format!("unknown builtin `{tag}`")));
     };
-    let defval_provided = !positional.is_empty() || named.iter().any(|(n, _)| n == "defval");
-    let merged = merge_input_args(positional.to_vec(), &named, order);
+    let mut defval_provided = !positional.is_empty() || named.iter().any(|(n, _)| n == "defval");
+    let mut merged = merge_input_args(positional.to_vec(), &named, order);
+    if let Some(map) = overrides {
+        // order[1] is always "title" for every input tag.
+        let title = merged.get(1).and_then(|v| match v {
+            Value::Str(s) => Some(s.as_ref().to_string()),
+            _ => None,
+        });
+        if let Some(title) = title {
+            if let Some(ov) = map.get(&title) {
+                let v = ov.to_value();
+                if merged.is_empty() {
+                    merged.push(v);
+                } else {
+                    merged[0] = v;
+                }
+                defval_provided = true;
+            }
+        }
+    }
     match tag {
         // PYNE `_handle_input`: the value *is* the defval, unchanged — its
         // type follows the defval's type; nothing is coerced.
