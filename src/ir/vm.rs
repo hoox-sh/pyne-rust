@@ -900,21 +900,15 @@ impl<'m> Vm<'m> {
                     let key = crate::eval::SiteKey::Slot(ta_slot);
                     let bar = cx.bar_index as u64;
                     let len = ins.a as usize;
-                    if let Some((memo_bar, cached)) = cx.env.ta_memo_get(key) {
-                        if memo_bar == bar {
-                            stack.push(crate::eval::maybe_wrap_series(
-                                cx.env,
-                                crate::eval::SiteKey::Slot(series_slot),
-                                is_series,
-                                cached,
-                            ));
-                            frames[cur].pc = pc + 1;
-                            continue;
-                        }
-                    }
                     let src_f = crate::eval::ta_src_val(&src);
-                    let out = {
-                        let mut st = cx.env.ta_state(key, || match ins.op {
+                    // One session borrow for memo probe + state step + memo
+                    // write + series wrap (see `Env::ta_fused_step`).
+                    let out = cx.env.ta_fused_step(
+                        key,
+                        crate::eval::SiteKey::Slot(series_slot),
+                        bar,
+                        is_series,
+                        || match ins.op {
                             Op::TaSma => crate::eval::TaState::Sma {
                                 buf: std::collections::VecDeque::new(),
                                 sum: 0.0,
@@ -931,20 +925,14 @@ impl<'m> Vm<'m> {
                                 seed_gain: Vec::new(),
                                 seed_loss: Vec::new(),
                             },
-                        });
-                        match ins.op {
-                            Op::TaSma => crate::eval::ta_sma_step(&mut st, src_f, len),
-                            Op::TaEma => crate::eval::ta_smoothed_step(&mut st, src_f, len, true),
-                            _ => crate::eval::ta_rsi_step(&mut st, src_f, len),
-                        }
-                    };
-                    cx.env.ta_memo_set(key, bar, out.clone());
-                    stack.push(crate::eval::maybe_wrap_series(
-                        cx.env,
-                        crate::eval::SiteKey::Slot(series_slot),
-                        is_series,
-                        out,
-                    ));
+                        },
+                        |st| match ins.op {
+                            Op::TaSma => crate::eval::ta_sma_step(st, src_f, len),
+                            Op::TaEma => crate::eval::ta_smoothed_step(st, src_f, len, true),
+                            _ => crate::eval::ta_rsi_step(st, src_f, len),
+                        },
+                    );
+                    stack.push(out);
                 }
                 Op::TaCrossover | Op::TaCrossunder => {
                     let b = pop!(ins);
@@ -955,38 +943,24 @@ impl<'m> Vm<'m> {
                     let series_slot = module.site_series[ins.span as usize];
                     let key = crate::eval::SiteKey::Slot(ta_slot);
                     let bar = cx.bar_index as u64;
-                    if let Some((memo_bar, cached)) = cx.env.ta_memo_get(key) {
-                        if memo_bar == bar {
-                            stack.push(crate::eval::maybe_wrap_series(
-                                cx.env,
-                                crate::eval::SiteKey::Slot(series_slot),
-                                is_series,
-                                cached,
-                            ));
-                            frames[cur].pc = pc + 1;
-                            continue;
-                        }
-                    }
                     let (fa, fb) = (crate::eval::ta_src_val(&a), crate::eval::ta_src_val(&b));
                     let kind = if ins.op == Op::TaCrossover {
                         crate::eval::TaCrossKind::Over
                     } else {
                         crate::eval::TaCrossKind::Under
                     };
-                    let out = {
-                        let mut st = cx.env.ta_state(key, || crate::eval::TaState::Cross {
+                    let out = cx.env.ta_fused_step(
+                        key,
+                        crate::eval::SiteKey::Slot(series_slot),
+                        bar,
+                        is_series,
+                        || crate::eval::TaState::Cross {
                             prev_a: None,
                             prev_b: None,
-                        });
-                        Value::Bool(crate::eval::ta_cross_step(&mut st, fa, fb, kind))
-                    };
-                    cx.env.ta_memo_set(key, bar, out.clone());
-                    stack.push(crate::eval::maybe_wrap_series(
-                        cx.env,
-                        crate::eval::SiteKey::Slot(series_slot),
-                        is_series,
-                        out,
-                    ));
+                        },
+                        |st| Value::Bool(crate::eval::ta_cross_step(st, fa, fb, kind)),
+                    );
+                    stack.push(out);
                 }
                 Op::Jump => {
                     frames[cur].pc = ins.a as usize;

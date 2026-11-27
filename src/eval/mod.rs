@@ -1112,6 +1112,77 @@ impl Env {
         }
     }
 
+    /// One-borrow fused `ta.*` step for the IR hot path.
+    ///
+    /// The separate helpers (`ta_memo_get` → `ta_state` → `ta_memo_set` →
+    /// `maybe_wrap_series`) take four `BarSession` borrows per series call
+    /// (one shared, three mutable) and clone the session `Rc` once. This
+    /// performs the same sequence under a single borrow. Invariants are
+    /// unchanged: the memo holds the unwrapped scalar, a memo hit still
+    /// writes the series slot (last write wins within a bar), the series view
+    /// is created once per site, and bool results are stored as 0.0/1.0.
+    pub(crate) fn ta_fused_step(
+        &mut self,
+        ta_key: SiteKey,
+        series_key: SiteKey,
+        bar: u64,
+        is_series: bool,
+        init: impl FnOnce() -> crate::eval::ta::TaState,
+        step: impl FnOnce(&mut crate::eval::ta::TaState) -> Value,
+    ) -> Value {
+        let total = self.bar_total();
+        let sess = self.session.get_or_insert_with(|| {
+            std::rc::Rc::new(std::cell::RefCell::new(BarSession::default()))
+        });
+        let mut session = sess.borrow_mut();
+        let s = &mut *session;
+
+        // Memo probe: a hit must not advance the state, but must still write
+        // the series slot for this bar.
+        let cached = match ta_key {
+            SiteKey::Slot(slot) => {
+                SiteTables::ensure(&mut s.site_tables.ta_memo, slot);
+                match &s.site_tables.ta_memo[slot as usize] {
+                    Some((memo_bar, v)) if *memo_bar == bar => Some(v.clone()),
+                    _ => None,
+                }
+            }
+            SiteKey::Span(start, _) => match s.ta_memo.get(&(start as u64)) {
+                Some((memo_bar, v)) if *memo_bar == bar => Some(v.clone()),
+                _ => None,
+            },
+        };
+        if let Some(v) = cached {
+            return write_series_value(s, series_key, bar, total, is_series, v);
+        }
+
+        // Advance the site's state exactly once for this bar.
+        let out = match ta_key {
+            SiteKey::Slot(slot) => {
+                SiteTables::ensure(&mut s.site_tables.ta, slot);
+                let st = s.site_tables.ta[slot as usize].get_or_insert_with(init);
+                step(st)
+            }
+            SiteKey::Span(start, _) => {
+                let st = s.ta.entry(start as u64).or_insert_with(init);
+                step(st)
+            }
+        };
+
+        // The memo stores the unwrapped scalar, never the series view.
+        match ta_key {
+            SiteKey::Slot(slot) => {
+                SiteTables::ensure(&mut s.site_tables.ta_memo, slot);
+                s.site_tables.ta_memo[slot as usize] = Some((bar, out.clone()));
+            }
+            SiteKey::Span(start, _) => {
+                s.ta_memo.insert(start as u64, (bar, out.clone()));
+            }
+        }
+
+        write_series_value(s, series_key, bar, total, is_series, out)
+    }
+
     pub fn at_global_scope(&self) -> bool {
         self.frames[self.current].kind == FrameKind::Global
     }
@@ -3091,38 +3162,74 @@ pub(crate) fn make_series_typed(env: &mut Env, site: SiteKey, value: Value) -> V
     }
 }
 
+/// Create a series site sized for `total` bars, padded through `bar`.
+fn new_series_site(total: usize, bar: usize) -> SeriesSite {
+    let mut v = Vec::with_capacity(total.max(bar + 1));
+    v.resize(bar + 1, Slot::Na);
+    let buf = std::rc::Rc::new(std::cell::RefCell::new(v));
+    SeriesSite {
+        series: Series::from_buf(std::rc::Rc::clone(&buf)),
+        buf,
+    }
+}
+
+/// Write one bar's slot into `site` and return the shared series view.
+fn write_series_slot(
+    s: &mut BarSession,
+    site: SiteKey,
+    bar: usize,
+    total: usize,
+    slot: Slot,
+) -> Value {
+    let entry: &mut SeriesSite = match site {
+        SiteKey::Slot(idx) => {
+            SiteTables::ensure(&mut s.site_tables.series, idx);
+            s.site_tables.series[idx as usize].get_or_insert_with(|| new_series_site(total, bar))
+        }
+        SiteKey::Span(start, end) => s
+            .series_sites
+            .entry((start, end))
+            .or_insert_with(|| new_series_site(total, bar)),
+    };
+    let mut b = entry.buf.borrow_mut();
+    if b.len() <= bar {
+        b.resize(bar + 1, Slot::Na);
+    }
+    b[bar] = slot; // last write wins within the bar (loops)
+    Value::Series(std::rc::Rc::clone(&entry.series))
+}
+
+/// Write `v` into `site` at `bar` and return the series view. Returns `v`
+/// unwrapped when `is_series` is false or `v` has no scalar slot
+/// (strings/arrays/…), matching [`maybe_wrap_series`].
+fn write_series_value(
+    s: &mut BarSession,
+    site: SiteKey,
+    bar: u64,
+    total: usize,
+    is_series: bool,
+    v: Value,
+) -> Value {
+    if !is_series {
+        return v;
+    }
+    let slot = match &v {
+        Value::Bool(b) => Slot::Float(if *b { 1.0 } else { 0.0 }),
+        other => match Slot::from_value(other) {
+            Some(slot) => slot,
+            None => return v,
+        },
+    };
+    write_series_slot(s, site, bar as usize, total, slot)
+}
+
 fn make_series_slot(env: &mut Env, site: SiteKey, slot: Slot) -> Value {
     let bar = env.bar_index();
     let total = env.bar_total();
-    let new_site = || {
-        let mut v = Vec::with_capacity(total.max(bar + 1));
-        v.resize(bar + 1, Slot::Na);
-        let buf = std::rc::Rc::new(std::cell::RefCell::new(v));
-        SeriesSite {
-            series: Series::from_buf(std::rc::Rc::clone(&buf)),
-            buf,
-        }
-    };
     match env.session.as_ref().map(std::rc::Rc::clone) {
         Some(sess) => {
             let mut sess = sess.borrow_mut();
-            let entry: &mut SeriesSite = match site {
-                SiteKey::Slot(slot) => {
-                    let tables = &mut sess.site_tables;
-                    SiteTables::ensure(&mut tables.series, slot);
-                    tables.series[slot as usize].get_or_insert_with(new_site)
-                }
-                SiteKey::Span(start, end) => sess
-                    .series_sites
-                    .entry((start, end))
-                    .or_insert_with(new_site),
-            };
-            let mut b = entry.buf.borrow_mut();
-            if b.len() <= bar {
-                b.resize(bar + 1, Slot::Na);
-            }
-            b[bar] = slot; // last write wins within the bar (loops)
-            Value::Series(std::rc::Rc::clone(&entry.series))
+            write_series_slot(&mut sess, site, bar, total, slot)
         }
         None => Value::Series(Series::from_buf(std::rc::Rc::new(std::cell::RefCell::new(
             vec![slot],
