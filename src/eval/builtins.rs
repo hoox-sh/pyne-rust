@@ -11,6 +11,12 @@
 //!   the interpreter and the IR, so runs are reproducible. `na` args
 //!   propagate without consuming the stream; >2 args is an arity error.
 //!   `min > max` is tolerated (same interpolation as `random.uniform`).
+//! - Slice 28a — `math.sin`/`math.cos`/`math.atan`/`math.asin`/`math.acos`
+//!   (trig + inverse trig, SoT `math` entries in `builtins/numeric.py`, all
+//!   `_math_unary`): NaN results (e.g. `asin`/`acos` outside `[-1, 1]`) map to
+//!   `na` like every other domain error here; `math.atan` is total
+//!   (`±∞ → ±π/2`). `sin`/`cos` were pulled in because the 001 dependency
+//!   chain (`MathComplexCore`, `MathComplexOperator`) calls them.
 //! - Arity violations raise `EvalError` with a span (PYNE raises too).
 //! - A value of the wrong kind where a number is required (e.g. an
 //!   unparseable string) raises `EvalError` too — PYNE absorbs these as `na`,
@@ -691,6 +697,11 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "log",
         "log10",
         "exp",
+        "sin",
+        "cos",
+        "atan",
+        "asin",
+        "acos",
         "todegrees",
         "toradians",
         "random",
@@ -1307,6 +1318,11 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("math", "log") => "math.log",
         ("math", "log10") => "math.log10",
         ("math", "exp") => "math.exp",
+        ("math", "sin") => "math.sin",
+        ("math", "cos") => "math.cos",
+        ("math", "atan") => "math.atan",
+        ("math", "asin") => "math.asin",
+        ("math", "acos") => "math.acos",
         ("math", "todegrees") => "math.todegrees",
         ("math", "toradians") => "math.toradians",
         ("math", "random") => "math.random",
@@ -1758,6 +1774,16 @@ pub fn call_builtin(
             Value::Float(f) if !f.is_finite() => Value::Na,
             other => other,
         }),
+        // Slice 28a — trig + inverse trig (SoT `_math_unary` entries).
+        // `asin`/`acos` outside [-1, 1] yield NaN in Rust → `na` via
+        // `one_num` (PYNE's `math.asin`/`math.acos` raise ValueError → None →
+        // na). `atan` is total; ±inf → ±π/2, matching Python. `sin`/`cos` are
+        // total except NaN propagation.
+        "math.sin" => one_num("math.sin", &args, span, f64::sin),
+        "math.cos" => one_num("math.cos", &args, span, f64::cos),
+        "math.atan" => one_num("math.atan", &args, span, f64::atan),
+        "math.asin" => one_num("math.asin", &args, span, f64::asin),
+        "math.acos" => one_num("math.acos", &args, span, f64::acos),
         "math.todegrees" => one_num("math.todegrees", &args, span, f64::to_degrees),
         "math.toradians" => one_num("math.toradians", &args, span, f64::to_radians),
         // Deterministic per-run PRNG (slice 19a). PYNE's `math.random` delegates
