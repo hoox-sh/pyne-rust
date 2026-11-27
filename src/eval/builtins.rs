@@ -357,6 +357,80 @@ fn str_of_value(v: &Value) -> String {
     }
 }
 
+/// `str.tonumber(source)` — SoT `_builtin_str_tonumber`
+/// (pynescript `builtins/strings.py`): parse the source as a float, or `na`
+/// when it is not parseable. Never raises.
+///
+/// - `na` → `na`. A `Series` argument reads its current bar (the engine's
+///   scalar-builtin rule), so `str.tonumber(series_of_str)` works.
+/// - `bool` → `1.0`/`0.0` (PYNE `float(int(v))`); `int` → its float value;
+///   `float` → itself, except NaN → `na` (PYNE's `value != value` check);
+///   `inf` passes through (PYNE `float('inf')` → `inf`, matching here).
+/// - Anything else goes through Python `str(value)` first ([`str_of_value`],
+///   which cannot fail, so PYNE's `try/except` around `str(value)` collapses
+///   to the same parse attempt), then parses.
+/// - The string is trimmed (PYNE `str.strip()`); empty → `na`. `float()`
+///   formats accepted (see [`py_float_parse`]): signs, fraction, exponent,
+///   `inf`/`infinity`/`nan` (case-insensitive), PEP 515 underscores between
+///   digits. Unicode Nd digits are NOT supported (documented divergence).
+///
+/// Return type is always `Float`/`na`; the caller (`call sites`) wraps the
+/// result in a `Series` when any argument was a series.
+fn str_tonumber(v: &Value) -> Value {
+    match cast_scalar(v) {
+        Value::Na => Value::Na,
+        Value::Bool(b) => Value::Float(if b { 1.0 } else { 0.0 }),
+        Value::Int(i) => Value::Float(i as f64),
+        Value::Float(f) => {
+            if f.is_nan() {
+                Value::Na
+            } else {
+                Value::Float(f)
+            }
+        }
+        Value::Str(s) => tonumber_parse(&s),
+        other => tonumber_parse(&str_of_value(&other)),
+    }
+}
+
+/// Parse an already-trimmed string as a Python `float`. Returns `None` on
+/// any format violation (→ `na` for the caller).
+fn tonumber_parse(s: &str) -> Value {
+    let t = s.trim();
+    if t.is_empty() {
+        return Value::Na;
+    }
+    match py_float_parse(t) {
+        Some(f) => Value::Float(f),
+        None => Value::Na,
+    }
+}
+
+/// Python `float(s)` on a trimmed, non-empty string.
+///
+/// Rust's `f64::from_str` already covers signs, fraction, exponent,
+/// case-insensitive `inf`/`infinity`/`nan`, and overflow-to-`inf` — all the
+/// same as CPython. The one gap closed here, before parsing, is PEP 515
+/// underscores (`1_000.5`, `1e1_0`), legal only between two digits.
+/// Unicode Nd digits are NOT supported (documented divergence); anything
+/// else is rejected, matching CPython's `ValueError`.
+fn py_float_parse(s: &str) -> Option<f64> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '_' {
+            let prev_digit = i > 0 && chars[i - 1].is_ascii_digit();
+            let next_digit = i + 1 < chars.len() && chars[i + 1].is_ascii_digit();
+            if !prev_digit || !next_digit {
+                return None;
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out.parse::<f64>().ok()
+}
+
 /// `str.tostring(value, format)` — Pine pattern subset: `#` optional digit,
 /// `0` required digit, optional `.`, grouping `,`, trailing `%`, and the
 /// keywords `percent`/`mintick`/`price`/`volume`. Anything else falls back to
@@ -640,6 +714,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "substring",
         "format",
         "split",
+        "tonumber",
     ];
     const TA_FNS: &[&str] = crate::eval::ta::TA_MEMBERS;
     const INPUT_FNS: &[&str] = &[
@@ -1247,6 +1322,7 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("str", "substring") => "str.substring",
         ("str", "format") => "str.format",
         ("str", "split") => "str.split",
+        ("str", "tonumber") => "str.tonumber",
         ("input", "int") => "input.int",
         ("input", "float") => "input.float",
         ("input", "bool") => "input.bool",
@@ -1434,9 +1510,10 @@ fn array_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
 /// Named-argument specs for the `str.*` family that carry SoT parameter
 /// names (`_KWARG_ORDER` in PYNE's `builtins/strings.py` where declared;
 /// otherwise the handler-signature names, which is what PYNE's kwargs merge
-/// falls back to — `str.split` declares no `_KWARG_ORDER`). `OptKind::Any`
-/// for every slot: the callee owns value checks (matching the array table),
-/// so named and positional calls behave identically.
+/// falls back to — `str.split` and `str.tonumber` declare no
+/// `_KWARG_ORDER`). `OptKind::Any` for every slot: the callee owns value
+/// checks (matching the array table), so named and positional calls behave
+/// identically.
 const STR_SPECS: &[(&str, &[ParamSpec])] = &[
     (
         "str.replace",
@@ -1462,6 +1539,9 @@ const STR_SPECS: &[(&str, &[ParamSpec])] = &[
             p("separator", OptKind::Any, false),
         ],
     ),
+    // No `_KWARG_ORDER` in PYNE either; the name comes from the Pine
+    // reference (`str.tonumber(source)`), like `str.split`.
+    ("str.tonumber", &[p("source", OptKind::Any, true)]),
 ];
 
 fn str_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
@@ -1470,8 +1550,8 @@ fn str_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
 
 /// Entry point for builtins that may carry named arguments: binds them to
 /// positional slots for the builtins with a spec table (`array.*` and the
-/// `str.replace`/`str.replace_all`/`str.split` trio) and forwards to
-/// [`call_builtin`].
+/// `str.replace`/`str.replace_all`/`str.split`/`str.tonumber` set) and
+/// forwards to [`call_builtin`].
 /// Everything else keeps the historical rejection. With an empty `named`
 /// this is exactly `call_builtin`.
 pub(crate) fn call_builtin_named(
@@ -1911,6 +1991,14 @@ pub fn call_builtin(
                 Some(s) => source.split(s).map(|s| Value::Str(s.to_string())).collect(),
             };
             Ok(make_array(parts))
+        }
+        // SoT: `str.tonumber(source)` → float, or `na` when not parseable
+        // (pynescript `_builtin_str_tonumber`). Never raises; non-string
+        // sources coerce (see `str_tonumber`). Pine types the result
+        // `series float` — the call sites wrap it when an arg was a series.
+        "str.tonumber" => {
+            arity("str.tonumber", &args, 1, 1, span)?;
+            Ok(str_tonumber(&args[0]))
         }
         // ---------------- array.*
         "array.new" => {

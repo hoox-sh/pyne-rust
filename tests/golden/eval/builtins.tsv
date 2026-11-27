@@ -152,3 +152,27 @@ input_bool_int	input.bool(1)	bool:true
 input_string	input.string('abc')	str:abc
 input_string_number	input.string(5)	str:5
 input_string_bool	input.string(true)	str:True
+tonumber_int	str.tonumber('42')	float:42.0
+tonumber_neg_int	str.tonumber('-17')	float:-17.0
+tonumber_float	str.tonumber('3.25')	float:3.25
+tonumber_neg_float	str.tonumber('-3.25')	float:-3.25
+tonumber_plus_sign	str.tonumber('+42')	float:42.0
+tonumber_leading_dot	str.tonumber('.5')	float:0.5
+tonumber_trailing_dot	str.tonumber('5.')	float:5.0
+tonumber_whitespace	str.tonumber('  42  ')	float:42.0
+tonumber_sci	str.tonumber('1e3')	float:1000.0
+tonumber_sci_neg_exp	str.tonumber('1E-3')	float:0.001
+tonumber_underscores	str.tonumber('1_000.5')	float:1000.5
+tonumber_inf	str.tonumber('inf')	float:inf
+tonumber_neg_inf	str.tonumber('-Infinity')	float:-inf
+tonumber_empty	str.tonumber('')	na
+tonumber_spaces	str.tonumber('   ')	na
+tonumber_invalid	str.tonumber('abc')	na
+tonumber_partial_invalid	str.tonumber('12a3')	na
+tonumber_thousands_sep	str.tonumber('1,000')	na
+tonumber_placeholder	str.tonumber('YYYY-MM')	na
+tonumber_na	str.tonumber(na)	na
+tonumber_bool_true	str.tonumber(true)	float:1.0
+tonumber_bool_false	str.tonumber(false)	float:0.0
+tonumber_int_arg	str.tonumber(7)	float:7.0
+tonumber_float_arg	str.tonumber(2.5)	float:2.5
