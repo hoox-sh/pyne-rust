@@ -351,6 +351,15 @@ fn group_thousands(int_part: &str) -> String {
     }
 }
 
+/// Python `str.split()` with no argument splits on runs of whitespace where
+/// whitespace is Unicode White_Space plus the four ASCII information
+/// separators U+001C..U+001F (which `str.split()` treats as whitespace and
+/// Rust's `char::is_whitespace` does not). Leading/trailing runs and empty
+/// pieces are dropped via the `filter` at the call site.
+fn is_python_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
 /// SoT `_replace_nth` (strings.py):
 /// - `occurrence < 0` → `source` unchanged (never an error);
 /// - empty `needle` → insert at the `occurrence`-th code-point boundary
@@ -525,6 +534,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "replace_all",
         "substring",
         "format",
+        "split",
     ];
     const TA_FNS: &[&str] = crate::eval::ta::TA_MEMBERS;
     const INPUT_FNS: &[&str] = &[
@@ -1127,6 +1137,7 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("str", "replace_all") => "str.replace_all",
         ("str", "substring") => "str.substring",
         ("str", "format") => "str.format",
+        ("str", "split") => "str.split",
         ("input", "int") => "input.int",
         ("input", "float") => "input.float",
         ("input", "bool") => "input.bool",
@@ -1287,7 +1298,9 @@ fn array_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
 }
 
 /// Named-argument specs for the `str.*` family that carry SoT parameter
-/// names (`_KWARG_ORDER` in PYNE's `builtins/strings.py`). `OptKind::Any`
+/// names (`_KWARG_ORDER` in PYNE's `builtins/strings.py` where declared;
+/// otherwise the handler-signature names, which is what PYNE's kwargs merge
+/// falls back to — `str.split` declares no `_KWARG_ORDER`). `OptKind::Any`
 /// for every slot: the callee owns value checks (matching the array table),
 /// so named and positional calls behave identically.
 const STR_SPECS: &[(&str, &[ParamSpec])] = &[
@@ -1308,6 +1321,13 @@ const STR_SPECS: &[(&str, &[ParamSpec])] = &[
             p("replacement", OptKind::Any, true),
         ],
     ),
+    (
+        "str.split",
+        &[
+            p("source", OptKind::Any, true),
+            p("separator", OptKind::Any, false),
+        ],
+    ),
 ];
 
 fn str_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
@@ -1316,7 +1336,8 @@ fn str_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
 
 /// Entry point for builtins that may carry named arguments: binds them to
 /// positional slots for the builtins with a spec table (`array.*` and the
-/// `str.replace`/`str.replace_all` pair) and forwards to [`call_builtin`].
+/// `str.replace`/`str.replace_all`/`str.split` trio) and forwards to
+/// [`call_builtin`].
 /// Everything else keeps the historical rejection. With an empty `named`
 /// this is exactly `call_builtin`.
 pub(crate) fn call_builtin_named(
@@ -1707,6 +1728,42 @@ pub fn call_builtin(
                 i += 1;
             }
             Ok(Value::Str(out))
+        }
+        // SoT: `str.split(source, separator?)` → array of strings
+        // (pynescript `builtins/strings.py` `_builtin_str_split`):
+        // - na source → `""` (soft path): `str.split(na)` → `[]`,
+        //   `str.split(na, ',')` → `[""]`, `str.split(na, '')` → `[]`;
+        // - no separator (or na separator) → split on runs of whitespace
+        //   (leading/trailing stripped), like Python `str.split()`;
+        // - empty separator → split into code points (Python forbids
+        //   `"".split("")`; Pine splits into characters);
+        // - otherwise Python `str.split(sep)` semantics: consecutive and
+        //   leading/trailing separators yield empty strings.
+        // Non-string arguments are `str()`-coerced (never an error); the
+        // result is always `array<string>`.
+        "str.split" => {
+            arity("str.split", &args, 1, 2, span)?;
+            let source = match &args[0] {
+                Value::Na => String::new(),
+                other => str_of_value(other),
+            };
+            let sep = match args.get(1) {
+                None | Some(Value::Na) => None,
+                Some(v) => Some(match v {
+                    Value::Str(s) => s.clone(),
+                    other => str_of_value(other),
+                }),
+            };
+            let parts: Vec<Value> = match sep.as_deref() {
+                None => source
+                    .split(is_python_space)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| Value::Str(s.to_string()))
+                    .collect(),
+                Some("") => source.chars().map(|c| Value::Str(c.to_string())).collect(),
+                Some(s) => source.split(s).map(|s| Value::Str(s.to_string())).collect(),
+            };
+            Ok(make_array(parts))
         }
         // ---------------- array.*
         "array.new" => {
