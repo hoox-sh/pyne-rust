@@ -3779,6 +3779,29 @@ pub(crate) fn note_vm_fallback(reason: &str) {
     }
 }
 
+/// Take the session out of the run and build the [`EvalOutput`] both the VM
+/// and the compiled backend return. Shared so the two paths can never drift
+/// on the trailing shape (plots/strategy/exports).
+pub(crate) fn finish_session(
+    session: std::rc::Rc<std::cell::RefCell<BarSession>>,
+    values: Vec<Value>,
+) -> EvalOutput {
+    let sess = std::mem::take(&mut *session.borrow_mut());
+    let strategy = matches!(&sess.library, Some(info) if info.script_type == "strategy")
+        .then(|| sess.strategy.into_result());
+    EvalOutput {
+        values,
+        plots: sess.plots,
+        library: sess.library,
+        exports: sess.exports,
+        alerts: sess.alerts,
+        lines: sess.lines,
+        labels: sess.labels,
+        tables: sess.tables,
+        strategy,
+    }
+}
+
 /// Output of a full bar-loop run: per-bar output values plus everything a
 /// host needs to consume the run: recorded plot calls (`plots`, one record
 /// per call site execution, in execution order, each with its bar index), the

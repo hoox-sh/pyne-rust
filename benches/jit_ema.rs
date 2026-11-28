@@ -79,7 +79,9 @@ fn main() {
 
     // One-shot correctness gate before timing anything.
     let vm_out = eval_bars_module(&module, &bars, "D", &vm_opts).expect("vm run");
-    let jit_out = compiled.run(&bars).expect("compiled run");
+    let jit_out = compiled
+        .run(&bars, "D", &EvalOptions::default())
+        .expect("compiled run");
     assert_eq!(
         bits(&vm_out),
         bits(&jit_out),
@@ -90,7 +92,7 @@ fn main() {
     // Warmup both paths.
     for _ in 0..2 {
         std::hint::black_box(eval_bars_module(&module, &bars, "D", &vm_opts).unwrap());
-        std::hint::black_box(compiled.run(&bars).unwrap());
+        std::hint::black_box(compiled.run(&bars, "D", &EvalOptions::default()).unwrap());
     }
 
     let mut vm_ns = Vec::with_capacity(ROUNDS);
@@ -101,7 +103,7 @@ fn main() {
         let vm = t.elapsed().as_nanos() as f64;
 
         let t = Instant::now();
-        std::hint::black_box(compiled.run(&bars).unwrap());
+        std::hint::black_box(compiled.run(&bars, "D", &EvalOptions::default()).unwrap());
         let jit = t.elapsed().as_nanos() as f64;
 
         vm_ns.push(vm);

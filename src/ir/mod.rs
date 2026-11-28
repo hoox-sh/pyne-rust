@@ -817,7 +817,7 @@ pub fn eval_bars_module(
             // errors, never a silent fallback (phase 6a §3.6).
             #[cfg(feature = "jit")]
             {
-                crate::jit::run_compiled(module, bars)
+                crate::jit::run_compiled(module, bars, timeframe, options)
             }
             #[cfg(not(feature = "jit"))]
             {
@@ -831,7 +831,7 @@ pub fn eval_bars_module(
         crate::eval::Backend::Auto => {
             #[cfg(feature = "jit")]
             {
-                match crate::jit::run_compiled(module, bars) {
+                match crate::jit::run_compiled(module, bars, timeframe, options) {
                     Ok(out) => {
                         crate::eval::note_compiled_run();
                         return Ok(out);
@@ -1056,18 +1056,5 @@ fn eval_bars_module_vm(
         values.push(crate::eval::unbox_series(v));
     }
 
-    let sess = std::mem::take(&mut *session.borrow_mut());
-    let strategy = matches!(&sess.library, Some(info) if info.script_type == "strategy")
-        .then(|| sess.strategy.into_result());
-    Ok(crate::eval::EvalOutput {
-        values,
-        plots: sess.plots,
-        library: sess.library,
-        exports: sess.exports,
-        alerts: sess.alerts,
-        lines: sess.lines,
-        labels: sess.labels,
-        tables: sess.tables,
-        strategy,
-    })
+    Ok(crate::eval::finish_session(session, values))
 }

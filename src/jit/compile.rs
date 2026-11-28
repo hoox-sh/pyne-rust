@@ -36,6 +36,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, Linkage, Module};
 
 use super::native_isa;
+use super::strategy::StrategySite;
 use crate::eval::EvalOutput;
 use crate::ir::{Module as IrModule, Op};
 
@@ -166,6 +167,11 @@ pub struct RunState {
     /// Bound flags for scripted globals (0 = unbound, 1 = stored). Loads of
     /// unbound slots produce NaN and set the sticky error flag (exit code 3).
     pub slot_kinds: *mut u8,
+    /// The live interpreter environment; the shims borrow it for the run.
+    pub env: *mut crate::eval::Env,
+    /// Strategy call-site plan (owned by the `CompiledModule`); valid for
+    /// the whole run.
+    pub strategy_sites: *const [StrategySite],
 }
 
 const OFF_OPEN: i32 = std::mem::offset_of!(RunState, open) as i32;
@@ -240,26 +246,36 @@ pub(crate) enum Audit {
 }
 
 /// Exhaustive audit of all 65 `Op` variants. Lowered set (this slice):
-/// `Const`, `LoadGlobal` (seed slots only), `TaEma`, `TaRsi`, `Pop`, `Halt`.
-/// Everything else bails with a specific reason. Enforced by the compiler:
-/// no wildcard arm — a new `Op` variant fails to build here until audited.
+/// `Const`, `Load`, `Store`, `LoadGlobal`, `StoreGlobal`, `LoadBuiltin`,
+/// `GetAttr`, `CallDyn` (strategy family only, compile-time-constant),
+/// `TrackBind`, `Cmp`, `Jump`, `JumpIfFalse`, `TaEma`, `TaRsi`, `TaSma`,
+/// `TaCrossover`, `TaCrossunder`, `Pop`, `Halt`. Everything else bails with a
+/// specific reason. Enforced by the compiler: no wildcard arm — a new `Op`
+/// variant fails to build here until audited.
 pub(crate) fn audit(op: &Op) -> Audit {
     match op {
         // --- Lowered by the tier-1 slice ---
         Op::Const(_) => Audit::Lower,
+        Op::Load(_) => Audit::Lower, // frame locals, typed per-slot
+        Op::Store(_) => Audit::Lower,
         Op::LoadGlobal(_) => Audit::Lower, // seed + in-module non-seed slots; checked in the lane pass
         Op::StoreGlobal(_) => Audit::Lower,
-        Op::TrackBind => Audit::Lower, // no-op (tracked-history bookkeeping lives in the VM)
+        Op::LoadBuiltin(_) => Audit::Lower, // `strategy` only; enforced in the lane pass
+        Op::GetAttr(_) => Audit::Lower,     // `strategy.{entry,close,long,short}` only
+        Op::CallDyn(_, _) => Audit::Lower,  // strategy family, const callee+args only
+        Op::TrackBind => Audit::Lower,      // no-op (tracked-history bookkeeping lives in the VM)
         Op::Cmp(_) => Audit::Lower,
         Op::Jump => Audit::Lower,
         Op::JumpIfFalse => Audit::Lower,
         Op::TaEma => Audit::Lower,
+        Op::TaRsi => Audit::Lower,
+        Op::TaSma => Audit::Lower,
+        Op::TaCrossover => Audit::Lower,
+        Op::TaCrossunder => Audit::Lower,
+        Op::Pop => Audit::Lower,
         Op::Halt => Audit::Lower,
 
         // --- Everything else: explicit bail reasons, no silent skips ---
-        Op::Load(_) => Audit::Bail("locals are not lowered (tier 1 slice)"),
-        Op::Store(_) => Audit::Bail("locals are not lowered (tier 1 slice)"),
-        Op::Pop => Audit::Lower,
         Op::Add => Audit::Bail("arithmetic not in tier 1 yet"),
         Op::Sub => Audit::Bail("arithmetic not in tier 1 yet"),
         Op::Mul => Audit::Bail("arithmetic not in tier 1 yet"),
@@ -279,14 +295,11 @@ pub(crate) fn audit(op: &Op) -> Audit {
         Op::LoadNamed(_) => Audit::Bail("name resolution is dynamic; not in tier 1"),
         Op::LoadFnName(_) => Audit::Bail("function name resolution not in tier 1"),
         Op::TestBound(_) => Audit::Bail("bound-parameter probes are not lowered"),
-        Op::CallDyn(_, _) => Audit::Bail("dynamic calls are not in tier 1"),
         Op::IsNa => Audit::Bail("is_na is not lowered in this slice"),
         Op::MakeNumber => Audit::Bail("number coercion not in tier 1"),
         Op::Match => Audit::Bail("match/switch not in tier 1"),
         Op::Dup => Audit::Bail("stack duplication not lowered"),
         Op::Trap => Audit::Bail("trap is a hard VM error path, not lowered"),
-        Op::LoadBuiltin(_) => Audit::Bail("builtin namespaces are not lowered"),
-        Op::GetAttr(_) => Audit::Bail("member access is not in tier 1"),
         Op::ArraySet => Audit::Bail("arrays are not in tier 1"),
         Op::ForInSnapshot => Audit::Bail("for..in is not in tier 1"),
         Op::FunctionValue(_) => Audit::Bail("function values are not in tier 1"),
@@ -309,10 +322,6 @@ pub(crate) fn audit(op: &Op) -> Audit {
         Op::ArrayIdx => Audit::Bail("arrays are not in tier 1"),
         Op::DestructureCheck(_) => Audit::Bail("destructuring is not in tier 1"),
         Op::JumpIfTrue => Audit::Bail("control flow is not lowered in this slice"),
-        Op::TaSma => Audit::Lower,
-        Op::TaRsi => Audit::Lower,
-        Op::TaCrossover => Audit::Lower,
-        Op::TaCrossunder => Audit::Lower,
     }
 }
 
@@ -326,6 +335,9 @@ pub(crate) enum Lane {
     F64,
     I64,
     I8,
+    /// Compile-time-only value: a string/builtin marker in the const pool.
+    /// Never reaches generated code; consumed by CallDyn/GetAttr lowering.
+    Marker,
 }
 
 /// Which `LoadGlobal` slots the slice can load, and as what lane.
@@ -629,6 +641,7 @@ fn transfer(
         match s.0 {
             Lane::F64 | Lane::I64 => Ok(s),
             Lane::I8 => Err(format!("op #{pc}: {what} source is a bool lane")),
+            Lane::Marker => Err(format!("op #{pc}: {what} source is a compile-time const")),
         }
     };
     let _ = tracked;
@@ -642,6 +655,8 @@ fn transfer(
                 crate::eval::Value::Float(_) | crate::eval::Value::Na => Lane::F64,
                 crate::eval::Value::Int(_) => Lane::I64,
                 crate::eval::Value::Bool(_) => Lane::I8,
+                crate::eval::Value::Namespace(ns) if *ns == "strategy" => Lane::Marker,
+                crate::eval::Value::Str(_) => Lane::Marker,
                 other => {
                     return Err(format!(
                         "op #{pc}: const of kind {} is not lowerable",
@@ -726,6 +741,68 @@ fn transfer(
                 ));
             }
             stack.push((Lane::I8, a.1 || b.1));
+        }
+        Op::LoadBuiltin(idx) => {
+            let name = module
+                .strings
+                .get(*idx as usize)
+                .map(|s| s.as_str())
+                .unwrap_or("");
+            if name != "strategy" {
+                return Err(format!(
+                    "op #{pc}: builtin `{name}` not supported by tier 1 (only `strategy`)"
+                ));
+            }
+            stack.push((Lane::Marker, false));
+        }
+        Op::GetAttr(idx) => {
+            let attr = module
+                .strings
+                .get(*idx as usize)
+                .map(|s| s.as_str())
+                .unwrap_or("");
+            match pop(stack, "GetAttr receiver")?.0 {
+                Lane::Marker => {}
+                other => {
+                    return Err(format!(
+                        "op #{pc}: GetAttr on a non-constant receiver (lane {other:?})"
+                    ))
+                }
+            }
+            match attr {
+                "entry" | "close" | "long" | "short" => {}
+                _ => {
+                    return Err(format!(
+                        "op #{pc}: `strategy.{attr}` not supported by tier 1"
+                    ))
+                }
+            }
+            stack.push((Lane::Marker, false));
+        }
+        Op::CallDyn(site_idx, argc) => {
+            // Callee was pushed first (deepest), args in written order on top.
+            let argc = *argc as usize;
+            for _ in 0..argc {
+                pop(stack, "CallDyn argument")?;
+            }
+            let callee = pop(stack, "CallDyn callee")?;
+            match callee.0 {
+                Lane::Marker => {}
+                other => {
+                    return Err(format!(
+                        "op #{pc}: CallDyn callee is not a strategy builtin (lane {other:?})"
+                    ))
+                }
+            }
+            match module.call_sites.get(*site_idx as usize) {
+                Some(site) if site.len() == argc => {}
+                _ => {
+                    return Err(format!(
+                        "op #{pc}: call site {site_idx} binding does not match argc {argc}"
+                    ))
+                }
+            }
+            stack.push((Lane::F64, false));
         }
         Op::JumpIfFalse => {
             let cond = pop(stack, "JumpIfFalse condition")?;
@@ -859,7 +936,7 @@ fn value_kind(v: &crate::eval::Value) -> &'static str {
 // Code generation
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct SsaVal {
     lane: Lane,
     val: ClValue,
@@ -869,6 +946,9 @@ struct SsaVal {
     /// operands but `Value::Bool` for all-scalar operands; the Halt path
     /// needs this bit to reproduce that exactly.
     series: bool,
+    /// Compile-time constant payload when known (`Const`, `LoadBuiltin`,
+    /// `GetAttr` chains). Required for `CallDyn` lowering; never a runtime value.
+    constant: Option<crate::eval::Value>,
 }
 
 /// A compiled, ready-to-run tier-1 module. Owns the JIT code memory.
@@ -878,6 +958,7 @@ pub struct CompiledModule {
     sites: usize,
     sma_pool_f64: u64,
     n_globals: usize,
+    strategy_sites: Vec<StrategySite>,
 }
 
 /// Bar columns in the exact layout the compiled code reads. Derived columns
@@ -970,8 +1051,47 @@ impl CompiledModule {
         let isa = native_isa().map_err(CompileError::Build)?;
         let frontend_config = isa.frontend_config();
         let ptr_ty = isa.pointer_type();
-        let jit_builder = JITBuilder::with_isa(isa, default_libcall_names());
+        let mut jit_builder = JITBuilder::with_isa(isa, default_libcall_names());
+        jit_builder.symbol(
+            "pyne_rt_begin_bar",
+            crate::jit::strategy::pyne_rt_begin_bar as *const u8,
+        );
+        jit_builder.symbol(
+            "pyne_rt_end_bar",
+            crate::jit::strategy::pyne_rt_end_bar as *const u8,
+        );
+        jit_builder.symbol(
+            "pyne_rt_strategy",
+            crate::jit::strategy::pyne_rt_strategy as *const u8,
+        );
         let mut jit_module = JITModule::new(jit_builder);
+
+        // Declarations for the three runtime shims this module may call.
+        // Declared unconditionally so `declare_func_in_func` works even for
+        // modules that never call them.
+        let mut sig_begin = Signature::new(CallConv::SystemV);
+        sig_begin.params.push(AbiParam::new(ptr_ty));
+        sig_begin.params.push(AbiParam::new(types::I64));
+        sig_begin.returns.push(AbiParam::new(types::I32));
+        let fid_begin = jit_module
+            .declare_function("pyne_rt_begin_bar", Linkage::Import, &sig_begin)
+            .map_err(|e| CompileError::Build(e.to_string()))?;
+        let fid_end = jit_module
+            .declare_function("pyne_rt_end_bar", Linkage::Import, &sig_begin)
+            .map_err(|e| CompileError::Build(e.to_string()))?;
+        let mut sig_strategy = Signature::new(CallConv::SystemV);
+        sig_strategy.params.push(AbiParam::new(ptr_ty));
+        sig_strategy.params.push(AbiParam::new(types::I64));
+        sig_strategy.params.push(AbiParam::new(types::I64));
+        sig_strategy.returns.push(AbiParam::new(types::I32));
+        let fid_strategy = jit_module
+            .declare_function("pyne_rt_strategy", Linkage::Import, &sig_strategy)
+            .map_err(|e| CompileError::Build(e.to_string()))?;
+        let fids = FuncIds {
+            begin_bar: fid_begin,
+            end_bar: fid_end,
+            strategy: fid_strategy,
+        };
 
         let mut sig = Signature::new(CallConv::SystemV);
         sig.params.push(AbiParam::new(ptr_ty));
@@ -980,10 +1100,20 @@ impl CompiledModule {
         let mut ctx = jit_module.make_context();
         ctx.func.signature = sig;
 
+        let mut strategy_sites: Vec<StrategySite> = Vec::new();
         {
             let mut fb_ctx = FunctionBuilderContext::new();
             let mut fb = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
-            emit_body(&mut fb, module, ptr_ty, &plan, &blocks)?;
+            emit_body(
+                &mut fb,
+                module,
+                ptr_ty,
+                &plan,
+                &blocks,
+                &mut jit_module,
+                &fids,
+                &mut strategy_sites,
+            )?;
             fb.finalize(frontend_config);
         }
 
@@ -1010,6 +1140,7 @@ impl CompiledModule {
             sites,
             sma_pool_f64,
             n_globals: module.n_globals as usize,
+            strategy_sites,
         })
     }
 
@@ -1020,11 +1151,56 @@ impl CompiledModule {
 
     /// Run the bar loop over `bars`. Allocates the per-run scratch (series
     /// lanes, output sink) up front; nothing is allocated per bar.
-    pub fn run(&self, bars: &[crate::eval::Bar]) -> Result<EvalOutput, crate::eval::EvalError> {
+    pub fn run(
+        &self,
+        bars: &[crate::eval::Bar],
+        timeframe: &str,
+        options: &crate::eval::EvalOptions,
+    ) -> Result<EvalOutput, crate::eval::EvalError> {
         if bars.is_empty() {
+            // VM path: zero bars -> no declaration, empty output; match it.
             return Ok(empty_output());
         }
+        let timeframe = crate::eval::normalize_timeframe(timeframe);
         let n = bars.len();
+
+        // Build the interpreter environment exactly as the VM path does
+        // (same session, seed, bar meta) so the strategy shims observe the
+        // same state the VM would.
+        let session = std::rc::Rc::new(std::cell::RefCell::new(
+            crate::eval::BarSession::with_seed(options.random_seed),
+        ));
+        let import_state = std::rc::Rc::new(std::cell::RefCell::new(
+            crate::library::ImportState::new(options.library_paths.clone()),
+        ));
+        let mut env = crate::eval::Env::new();
+        env.set_random_seed(options.random_seed);
+        env.set_input_overrides(std::rc::Rc::new(options.input_overrides.clone()));
+        env.set_session(std::rc::Rc::clone(&session));
+        env.set_import_state(import_state);
+        env.set_bar_meta(crate::eval::BarMeta::new(0, bars.len(), &timeframe, None));
+        {
+            let mut sess = session.borrow_mut();
+            sess.strategy.presize(bars.len());
+        }
+
+        // Hoist the strategy declaration out of the bar loop: identical to
+        // the VM's per-bar declaration work (which is idempotent there),
+        // applied once up front. The VM with zero bars never applies it —
+        // we only reach here with bars.len() >= 1, matching that behavior.
+        if let Some(decl) = self
+            .strategy_sites
+            .iter()
+            .find(|s| matches!(s, StrategySite::Decl { .. }))
+        {
+            if let Err(e) = super::strategy::apply_decl(&mut env, decl, bars.len()) {
+                return Err(crate::eval::EvalError {
+                    message: format!("bar 0: {}", e.message),
+                    span: e.span,
+                });
+            }
+        }
+
         let cols = BarColumns::from_bars(bars);
         let mut lanes: Vec<Vec<f64>> = (0..self.sites).map(|_| vec![CANON_NAN; n]).collect();
         let mut lane_ptrs = [std::ptr::null_mut::<f64>(); MAX_SITES];
@@ -1039,6 +1215,8 @@ impl CompiledModule {
         let mut slot_bits = vec![0.0f64; self.n_globals];
         let mut slot_kinds = vec![0u8; self.n_globals];
         let mut state = RunState {
+            env: &mut env as *mut crate::eval::Env,
+            strategy_sites: self.strategy_sites.as_slice() as *const [StrategySite],
             open: cols.open.as_ptr(),
             high: cols.high.as_ptr(),
             low: cols.low.as_ptr(),
@@ -1089,14 +1267,17 @@ impl CompiledModule {
         // SAFETY: `self.func` was built for exactly this signature; `state`
         // is a valid, aligned `RunState` whose pointers reference slices that
         // outlive the call; the generated code touches at most `n` elements
-        // per column and at most `self.sites` lanes.
+        // per column and at most `self.sites` lanes; `env` outlives the call.
         let code = unsafe { (self.func)(&mut state) };
+        let values = materialize_values(values, kinds);
         match code {
-            0 => {
-                let mut out = empty_output();
-                out.values = materialize_values(values, kinds);
-                Ok(out)
-            }
+            0 => Ok(crate::eval::finish_session(session, values)),
+            4 => Err({
+                super::strategy::take_shim_error().unwrap_or(crate::eval::EvalError {
+                    message: "bar ?".to_string(),
+                    span: None,
+                })
+            }),
             2 => Err(crate::eval::EvalError {
                 message: "compiled backend: fuel exhausted (this indicates a miscompile; the VM is unaffected)"
                     .to_string(),
@@ -1123,6 +1304,7 @@ fn lift_f64(fb: &mut FunctionBuilder, v: SsaVal) -> ClValue {
             let wide = fb.ins().uextend(types::I64, v.val);
             fb.ins().fcvt_from_sint(types::F64, wide)
         }
+        Lane::Marker => unreachable!("marker lane reached arithmetic; eligibility prevents this"),
     }
 }
 
@@ -1133,11 +1315,16 @@ fn cmp_operands(
     a: &SsaVal,
     b: &SsaVal,
 ) -> Result<(ClValue, ClValue, bool), CompileError> {
-    use Lane::{F64, I64, I8};
+    use Lane::{Marker, F64, I64, I8};
     let zext = |fb: &mut FunctionBuilder, v: ClValue| fb.ins().uextend(types::I64, v);
     let to_f64 = |fb: &mut FunctionBuilder, v: ClValue| fb.ins().fcvt_from_sint(types::F64, v);
     Ok(match (a.lane, b.lane) {
         (F64, F64) => (a.val, b.val, true),
+        (Marker, _) | (_, Marker) => {
+            return Err(CompileError::Ineligible(
+                "comparison on a compile-time const marker".to_string(),
+            ))
+        }
         (I64, I64) => (a.val, b.val, false),
         (I8, I8) => {
             let (av, bv) = (zext(fb, a.val), zext(fb, b.val));
@@ -1214,20 +1401,33 @@ fn emit_cmp(
     }
 }
 
+pub(crate) struct FuncIds {
+    pub begin_bar: cranelift_module::FuncId,
+    pub end_bar: cranelift_module::FuncId,
+    pub strategy: cranelift_module::FuncId,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_body(
     fb: &mut FunctionBuilder,
     module: &IrModule,
     ptr_ty: cranelift_codegen::ir::Type,
     plan: &[SiteKind],
     blocks: &[BlockInfo],
+    jit_module: &mut cranelift_jit::JITModule,
+    fids: &FuncIds,
+    strategy_sites: &mut Vec<StrategySite>,
 ) -> Result<(), CompileError> {
     let flags = MemFlagsData::trusted();
 
     let entry = fb.create_block();
     let loop_head = fb.create_block();
     let body = fb.create_block();
+    let bar_begin = fb.create_block();
     let bar_end = fb.create_block();
+    let bar_tail = fb.create_block();
     let fuel_fail = fb.create_block();
+    let strategy_fail = fb.create_block();
     let exit_ok = fb.create_block();
 
     // One CLIF block per analysis block; pc → block index map for jump targets.
@@ -1273,7 +1473,18 @@ fn emit_body(
     let fuel_ok = fb
         .ins()
         .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, fuel2, 0i64);
-    fb.ins().brif(fuel_ok, block_ids[0], &[], fuel_fail, &[]);
+    fb.ins().brif(fuel_ok, bar_begin, &[], fuel_fail, &[]);
+
+    // bar_begin: fill resting orders at this bar's open, push equity, then
+    // set the bar position on the environment (mirrors the VM's prelude).
+    fb.switch_to_block(bar_begin);
+    let i_begin = fb.use_var(var_i);
+    let fref_begin = jit_module.declare_func_in_func(fids.begin_bar, fb.func);
+    let begin_ret = fb.ins().call(fref_begin, &[ctx, i_begin]);
+    let begin_code = fb.inst_results(begin_ret)[0];
+    let begin_ok = fb.ins().icmp_imm_s(IntCC::Equal, begin_code, 0i64);
+    fb.ins()
+        .brif(begin_ok, block_ids[0], &[], strategy_fail, &[]);
 
     // Slot variables for cross-block SSA. Indexed by operand-stack depth.
     let mut slots = SlotAlloc::default();
@@ -1312,6 +1523,7 @@ fn emit_body(
                         Lane::F64 => fb.ins().f64const(CANON_NAN),
                         Lane::I64 => fb.ins().iconst(types::I64, 0),
                         Lane::I8 => fb.ins().iconst(types::I8, 0),
+                        Lane::Marker => fb.ins().iconst(types::I8, 0),
                     };
                     fb.def_var(var, v);
                 }
@@ -1327,6 +1539,7 @@ fn emit_body(
                 lane,
                 val: v,
                 series,
+                constant: None,
             });
         }
         let mut terminated = false;
@@ -1339,19 +1552,63 @@ fn emit_body(
                     match module.consts.get(k) {
                         Some(crate::eval::Value::Float(f)) => {
                             let v = fb.ins().f64const(*f);
-                            push_slot(fb, &mut slots, &mut stack, Lane::F64, false, v);
+                            push_slot(fb, &mut slots, &mut stack, Lane::F64, false, v, None);
                         }
                         Some(crate::eval::Value::Na) => {
                             let v = fb.ins().f64const(CANON_NAN);
-                            push_slot(fb, &mut slots, &mut stack, Lane::F64, false, v);
+                            push_slot(
+                                fb,
+                                &mut slots,
+                                &mut stack,
+                                Lane::F64,
+                                false,
+                                v,
+                                Some(crate::eval::Value::Na),
+                            );
                         }
                         Some(crate::eval::Value::Int(i)) => {
                             let v = fb.ins().iconst(types::I64, *i);
-                            push_slot(fb, &mut slots, &mut stack, Lane::I64, false, v);
+                            push_slot(
+                                fb,
+                                &mut slots,
+                                &mut stack,
+                                Lane::I64,
+                                false,
+                                v,
+                                Some(crate::eval::Value::Int(*i)),
+                            );
                         }
                         Some(crate::eval::Value::Bool(b)) => {
                             let v = fb.ins().iconst(types::I8, *b as i64);
-                            push_slot(fb, &mut slots, &mut stack, Lane::I8, false, v);
+                            push_slot(
+                                fb,
+                                &mut slots,
+                                &mut stack,
+                                Lane::I8,
+                                false,
+                                v,
+                                Some(crate::eval::Value::Bool(*b)),
+                            );
+                        }
+                        Some(
+                            cst @ (crate::eval::Value::Str(_) | crate::eval::Value::Namespace(_)),
+                        ) => {
+                            let normalized = match cst {
+                                crate::eval::Value::Namespace(ns) => {
+                                    crate::eval::Value::Str(std::rc::Rc::from(*ns))
+                                }
+                                other => other.clone(),
+                            };
+                            let v = fb.ins().iconst(types::I8, 0);
+                            push_slot(
+                                fb,
+                                &mut slots,
+                                &mut stack,
+                                Lane::Marker,
+                                false,
+                                v,
+                                Some(normalized),
+                            );
                         }
                         other => {
                             return Err(CompileError::Ineligible(format!(
@@ -1369,7 +1626,7 @@ fn emit_body(
                             let b = fb.ins().imul_imm_s(i0, 8);
                             let addr = fb.ins().iadd(col, b);
                             let v = fb.ins().load(types::F64, flags, addr, 0);
-                            push_slot(fb, &mut slots, &mut stack, Lane::F64, true, v);
+                            push_slot(fb, &mut slots, &mut stack, Lane::F64, true, v, None);
                         }
                         Some(Seed::TimeColumn) => {
                             let i0 = fb.use_var(var_i);
@@ -1377,11 +1634,11 @@ fn emit_body(
                             let b = fb.ins().imul_imm_s(i0, 8);
                             let addr = fb.ins().iadd(col, b);
                             let v = fb.ins().load(types::I64, flags, addr, 0);
-                            push_slot(fb, &mut slots, &mut stack, Lane::I64, true, v);
+                            push_slot(fb, &mut slots, &mut stack, Lane::I64, true, v, None);
                         }
                         Some(Seed::BarIndex) => {
                             let i0 = fb.use_var(var_i);
-                            push_slot(fb, &mut slots, &mut stack, Lane::I64, true, i0);
+                            push_slot(fb, &mut slots, &mut stack, Lane::I64, true, i0, None);
                         }
                         None => {
                             // Script global: per-run slot table; unbound read
@@ -1403,7 +1660,7 @@ fn emit_body(
                             let new_err = fb.ins().select(unbound, err3, prev_err);
                             fb.ins().store(flags, new_err, ctx, OFF_ERROR);
                             let series = tracked.contains(&slot16);
-                            push_slot(fb, &mut slots, &mut stack, Lane::F64, series, v);
+                            push_slot(fb, &mut slots, &mut stack, Lane::F64, series, v, None);
                         }
                     }
                 }
@@ -1437,7 +1694,7 @@ fn emit_body(
                     let (lane, series) = locals[idx].unwrap_or((Lane::F64, false));
                     let var = local_vars.ensure(fb, idx, lane);
                     let v = fb.use_var(var);
-                    push_slot(fb, &mut slots, &mut stack, lane, series, v);
+                    push_slot(fb, &mut slots, &mut stack, lane, series, v, None);
                 }
                 Op::Store(slot) => {
                     let idx = *slot as usize;
@@ -1466,7 +1723,7 @@ fn emit_body(
                     let series = a.series || b.series;
                     let (x, y, is_float) = cmp_operands(fb, &a, &b)?;
                     let out = emit_cmp(fb, x, y, is_float, which);
-                    push_slot(fb, &mut slots, &mut stack, Lane::I8, series, out);
+                    push_slot(fb, &mut slots, &mut stack, Lane::I8, series, out, None);
                 }
                 Op::TaEma | Op::TaRsi => {
                     let name = if matches!(ins.op, Op::TaEma) {
@@ -1504,7 +1761,7 @@ fn emit_body(
                     let laddr = fb.ins().iadd(lane_ptr, b);
                     fb.ins().store(flags, out, laddr, 0);
                     let _ = name;
-                    push_slot(fb, &mut slots, &mut stack, Lane::F64, src_series, out);
+                    push_slot(fb, &mut slots, &mut stack, Lane::F64, src_series, out, None);
                 }
                 Op::TaSma => {
                     let src = pop_slot(&mut stack);
@@ -1537,7 +1794,7 @@ fn emit_body(
                     let b = fb.ins().imul_imm_s(i0, 8);
                     let laddr = fb.ins().iadd(lane_ptr, b);
                     fb.ins().store(flags, out, laddr, 0);
-                    push_slot(fb, &mut slots, &mut stack, Lane::F64, src_series, out);
+                    push_slot(fb, &mut slots, &mut stack, Lane::F64, src_series, out, None);
                 }
                 Op::TaCrossover | Op::TaCrossunder => {
                     let over = matches!(ins.op, Op::TaCrossover);
@@ -1570,6 +1827,164 @@ fn emit_body(
                         Lane::I8,
                         a_series || b_series,
                         out,
+                        None,
+                    );
+                }
+                Op::LoadBuiltin(idx) => {
+                    let name = module
+                        .strings
+                        .get(*idx as usize)
+                        .map(|s| s.as_str())
+                        .unwrap_or("");
+                    if name != "strategy" {
+                        return Err(CompileError::Ineligible(format!(
+                            "op #{pc}: builtin `{name}` not supported by tier 1 (only `strategy`)"
+                        )));
+                    }
+                    let v = fb.ins().iconst(types::I8, 0);
+                    push_slot(
+                        fb,
+                        &mut slots,
+                        &mut stack,
+                        Lane::Marker,
+                        false,
+                        v,
+                        Some(crate::eval::Value::Str(std::rc::Rc::from("strategy"))),
+                    );
+                }
+                Op::GetAttr(idx) => {
+                    let attr = module
+                        .strings
+                        .get(*idx as usize)
+                        .map(|s| s.as_str())
+                        .unwrap_or("");
+                    let recv = pop_slot(&mut stack);
+                    let path = match &recv.constant {
+                        Some(crate::eval::Value::Str(p)) if p.as_ref() == "strategy" => {
+                            match attr {
+                                "entry" | "close" => format!("strategy.{attr}"),
+                                "long" | "short" => attr.to_string(),
+                                _ => {
+                                    return Err(CompileError::Ineligible(format!(
+                                        "op #{pc}: `strategy.{attr}` not supported by tier 1"
+                                    )))
+                                }
+                            }
+                        }
+                        _ => {
+                            return Err(CompileError::Ineligible(format!(
+                                "op #{pc}: GetAttr on a non-strategy receiver"
+                            )))
+                        }
+                    };
+                    let v = fb.ins().iconst(types::I8, 0);
+                    push_slot(
+                        fb,
+                        &mut slots,
+                        &mut stack,
+                        Lane::Marker,
+                        false,
+                        v,
+                        Some(crate::eval::Value::Str(std::rc::Rc::from(path))),
+                    );
+                }
+                Op::CallDyn(site_idx, argc) => {
+                    let argc = *argc as usize;
+                    // Args pushed in written order on top; callee deepest.
+                    let mut args = Vec::with_capacity(argc);
+                    for _ in 0..argc {
+                        let a = pop_slot(&mut stack);
+                        let c = a.constant.ok_or_else(|| {
+                            CompileError::Ineligible(format!(
+                                "op #{pc}: non-const argument to a strategy call"
+                            ))
+                        })?;
+                        args.push(c);
+                    }
+                    args.reverse();
+                    let callee = pop_slot(&mut stack);
+                    let callee_path = match &callee.constant {
+                        Some(crate::eval::Value::Str(p)) => p.to_string(),
+                        _ => {
+                            return Err(CompileError::Ineligible(format!(
+                                "op #{pc}: CallDyn callee is not a constant"
+                            )))
+                        }
+                    };
+                    if !matches!(
+                        callee_path.as_str(),
+                        "strategy" | "strategy.entry" | "strategy.close"
+                    ) {
+                        return Err(CompileError::Ineligible(format!(
+                            "op #{pc}: `{callee_path}` not supported by tier 1 (strategy family only)"
+                        )));
+                    }
+                    let bindings = module.call_sites.get(*site_idx as usize).ok_or_else(|| {
+                        CompileError::Ineligible(format!(
+                            "op #{pc}: call site table missing {site_idx}"
+                        ))
+                    })?;
+                    if bindings.len() != argc {
+                        return Err(CompileError::Ineligible(format!(
+                            "op #{pc}: call site {site_idx} has {} bindings for {argc} args",
+                            bindings.len()
+                        )));
+                    }
+                    let mut positional: Vec<crate::eval::Value> = Vec::with_capacity(argc);
+                    let mut named: Vec<(String, crate::eval::Value)> = Vec::new();
+                    for (i, binding) in bindings.iter().enumerate() {
+                        match binding {
+                            crate::ir::ArgBinding::Positional => positional.push(args[i].clone()),
+                            crate::ir::ArgBinding::Named(n) => {
+                                named.push((module.strings[*n as usize].clone(), args[i].clone()))
+                            }
+                        }
+                    }
+                    let span = module.spans[ins.span as usize];
+                    let site_kind = match callee_path.as_str() {
+                        "strategy" => StrategySite::Decl {
+                            args: positional,
+                            named,
+                            span,
+                        },
+                        "strategy.entry" => StrategySite::Entry {
+                            args: positional,
+                            named,
+                            span,
+                        },
+                        "strategy.close" => StrategySite::Close {
+                            args: positional,
+                            named,
+                            span,
+                        },
+                        _ => unreachable!("callee checked above"),
+                    };
+                    let is_decl = matches!(site_kind, StrategySite::Decl { .. });
+                    strategy_sites.push(site_kind);
+                    let site_no = (strategy_sites.len() - 1) as i64;
+                    if !is_decl {
+                        // Emit the call to the Rust shim; the shim applies the
+                        // same semantics the VM applies inline.
+                        let site_v = fb.ins().iconst(types::I64, site_no);
+                        let i0 = fb.use_var(var_i);
+                        let fref = jit_module.declare_func_in_func(fids.strategy, fb.func);
+                        let ret = fb.ins().call(fref, &[ctx, site_v, i0]);
+                        let code = fb.inst_results(ret)[0];
+                        let bad = fb.ins().icmp_imm_s(IntCC::NotEqual, code, 0i64);
+                        let cont = fb.create_block();
+                        fb.ins().brif(bad, strategy_fail, &[], cont, &[]);
+                        fb.switch_to_block(cont);
+                    }
+                    // The VM pushes Value::Na for these calls; keep the stack shape.
+                    let v = fb.ins().f64const(CANON_NAN);
+                    push_slot(
+                        fb,
+                        &mut slots,
+                        &mut stack,
+                        Lane::F64,
+                        false,
+                        v,
+                        Some(crate::eval::Value::Na),
                     );
                 }
                 Op::JumpIfFalse => {
@@ -1618,6 +2033,12 @@ fn emit_body(
                         Lane::F64 => 0i64,
                         Lane::I64 => 1,
                         Lane::I8 => 2,
+                        Lane::Marker => {
+                            return Err(CompileError::Ineligible(
+                                "op #Halt: a compile-time marker reached the output sink"
+                                    .to_string(),
+                            ));
+                        }
                     } | if top.series { 4 } else { 0 };
                     let bits = match (top.lane, top.series) {
                         (Lane::F64, _) => top.val,
@@ -1629,13 +2050,19 @@ fn emit_body(
                             let wide = fb.ins().uextend(types::I64, top.val);
                             fb.ins().bitcast(types::F64, MemFlagsData::new(), wide)
                         }
+                        (Lane::Marker, _) => {
+                            return Err(CompileError::Ineligible(
+                                "op #Halt: a compile-time marker reached the output sink"
+                                    .to_string(),
+                            ));
+                        }
                     };
                     fb.ins().store(flags, bits, addr, 0);
                     let kinds_ptr = fb.ins().load(ptr_ty, flags, ctx, OFF_KINDS);
                     let kaddr = fb.ins().iadd(kinds_ptr, i0);
                     let kind_v = fb.ins().iconst(types::I8, kind_tag);
                     fb.ins().store(flags, kind_v, kaddr, 0);
-                    fb.ins().jump(bar_end, &[]);
+                    fb.ins().jump(bar_tail, &[]);
                     terminated = true;
                 }
                 other => {
@@ -1657,7 +2084,16 @@ fn emit_body(
         }
     }
 
-    // `bar_end`: end of one bar's body — advance the counter and loop.
+    // `bar_tail`: after the body ran (values sunk), mark equity and finish the bar.
+    fb.switch_to_block(bar_tail);
+    let i_tail = fb.use_var(var_i);
+    let fref_end = jit_module.declare_func_in_func(fids.end_bar, fb.func);
+    let end_ret = fb.ins().call(fref_end, &[ctx, i_tail]);
+    let end_code = fb.inst_results(end_ret)[0];
+    let end_ok = fb.ins().icmp_imm_s(IntCC::Equal, end_code, 0i64);
+    fb.ins().brif(end_ok, bar_end, &[], strategy_fail, &[]);
+
+    // `bar_end`: advance the counter and loop.
     fb.switch_to_block(bar_end);
     let i_done = fb.use_var(var_i);
     let i_next = fb.ins().iadd_imm_s(i_done, 1i64);
@@ -1667,6 +2103,11 @@ fn emit_body(
     fb.switch_to_block(fuel_fail);
     let err2 = fb.ins().iconst(types::I64, 2);
     fb.ins().store(flags, err2, ctx, OFF_ERROR);
+    fb.ins().jump(exit_ok, &[]);
+
+    fb.switch_to_block(strategy_fail);
+    let err4 = fb.ins().iconst(types::I64, 4);
+    fb.ins().store(flags, err4, ctx, OFF_ERROR);
     fb.ins().jump(exit_ok, &[]);
 
     // exit_ok: if a sticky error flag was set (e.g. unbound global slot),
@@ -1686,7 +2127,7 @@ fn emit_body(
 /// (index, lane) pair gets its own variable.
 #[derive(Default)]
 struct SlotAlloc {
-    vars: Vec<[Option<Variable>; 3]>,
+    vars: Vec<[Option<Variable>; 4]>,
 }
 
 impl SlotAlloc {
@@ -1695,12 +2136,13 @@ impl SlotAlloc {
             Lane::F64 => 0,
             Lane::I64 => 1,
             Lane::I8 => 2,
+            Lane::Marker => 3,
         }
     }
 
     fn ensure(&mut self, fb: &mut FunctionBuilder, idx: usize, lane: Lane) -> Variable {
         if idx >= self.vars.len() {
-            self.vars.resize(idx + 1, [None, None, None]);
+            self.vars.resize(idx + 1, [None, None, None, None]);
         }
         let li = Self::lane_idx(lane);
         match self.vars[idx][li] {
@@ -1710,6 +2152,7 @@ impl SlotAlloc {
                     Lane::F64 => types::F64,
                     Lane::I64 => types::I64,
                     Lane::I8 => types::I8,
+                    Lane::Marker => types::I8,
                 };
                 let v = fb.declare_var(ty);
                 self.vars[idx][li] = Some(v);
@@ -1726,11 +2169,17 @@ fn push_slot(
     lane: Lane,
     series: bool,
     val: ClValue,
+    constant: Option<crate::eval::Value>,
 ) {
     let idx = stack.len();
     let var = slots.ensure(fb, idx, lane);
     fb.def_var(var, val);
-    stack.push(SsaVal { lane, val, series });
+    stack.push(SsaVal {
+        lane,
+        val,
+        series,
+        constant,
+    });
 }
 
 fn pop_slot(stack: &mut Vec<SsaVal>) -> SsaVal {
@@ -1816,9 +2265,11 @@ fn emit_ema_step(
 pub(crate) fn run_compiled(
     module: &IrModule,
     bars: &[crate::eval::Bar],
+    timeframe: &str,
+    options: &crate::eval::EvalOptions,
 ) -> Result<EvalOutput, crate::eval::EvalError> {
     let compiled = CompiledModule::compile(module)?;
-    compiled.run(bars)
+    compiled.run(bars, timeframe, options)
 }
 
 /// Emit the Wilder RSI recurrence for one site. Mirrors `ta::rsi_step`

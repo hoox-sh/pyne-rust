@@ -15,6 +15,7 @@
 
 mod compile;
 pub mod floor;
+mod strategy;
 
 pub(crate) use compile::run_compiled;
 pub use compile::{CompileError, CompiledModule};
