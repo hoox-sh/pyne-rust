@@ -172,6 +172,10 @@ pub struct RunState {
     /// Strategy call-site plan (owned by the `CompiledModule`); valid for
     /// the whole run.
     pub strategy_sites: *const [StrategySite],
+    /// Cached `Rc::as_ptr` of the environment's session; valid for the
+    /// whole run (the owning `Rc` lives inside `env`, which outlives the
+    /// JIT call). Lets shims skip a per-call `Rc` clone.
+    pub session: *const std::cell::RefCell<crate::eval::BarSession>,
 }
 
 const OFF_OPEN: i32 = std::mem::offset_of!(RunState, open) as i32;
@@ -959,6 +963,11 @@ pub struct CompiledModule {
     sma_pool_f64: u64,
     n_globals: usize,
     strategy_sites: Vec<StrategySite>,
+    /// True when the module reads any `strategy.<series>` attribute (e.g.
+    /// `strategy.equity`); the compiled run then keeps the per-bar strategy
+    /// series buffers populated. When false the buffers are dead stores and
+    /// the per-bar pushes are skipped (identical output either way).
+    strategy_series_live: bool,
 }
 
 /// Bar columns in the exact layout the compiled code reads. Derived columns
@@ -1042,6 +1051,25 @@ impl CompiledModule {
     /// Compile `module`. Runs the eligibility pass first; ineligibility is a
     /// hard [`CompileError::Ineligible`], never a partial compile.
     pub fn compile(module: &IrModule) -> Result<Self, CompileError> {
+        // Does the module read any `strategy.<series>` attribute? Those reads
+        // lower to GetAttr with one of the series names; anything else
+        // GetAttr-shaped is ineligible anyway. Scanning the raw code is
+        // sufficient and conservative.
+        const SERIES_ATTRS: &[&str] = &[
+            "position_size",
+            "position_avg_price",
+            "equity",
+            "netprofit",
+            "openprofit",
+            "closedtrades",
+            "opentrades",
+            "wintrades",
+            "losstrades",
+        ];
+        let strategy_series_live = module.code.iter().any(|ins| {
+            matches!(ins.op, Op::GetAttr(idx)
+                if module.strings.get(idx as usize).is_some_and(|s| SERIES_ATTRS.contains(&s.as_str())))
+        });
         let elig = eligibility(module).map_err(CompileError::Ineligible)?;
         let plan = elig.sites;
         let sma_pool_f64 = elig.sma_pool_f64;
@@ -1141,6 +1169,7 @@ impl CompiledModule {
             sma_pool_f64,
             n_globals: module.n_globals as usize,
             strategy_sites,
+            strategy_series_live,
         })
     }
 
@@ -1182,6 +1211,8 @@ impl CompiledModule {
         {
             let mut sess = session.borrow_mut();
             sess.strategy.presize(bars.len());
+            // Dead-series elimination for the per-bar strategy buffers.
+            sess.strategy.series_live = self.strategy_series_live;
         }
 
         // Hoist the strategy declaration out of the bar loop: identical to
@@ -1214,9 +1245,13 @@ impl CompiledModule {
         let mut kinds = vec![0u8; n];
         let mut slot_bits = vec![0.0f64; self.n_globals];
         let mut slot_kinds = vec![0u8; self.n_globals];
+        let session_ptr = env
+            .session_ptr()
+            .expect("compiled run requires the environment to carry a session");
         let mut state = RunState {
             env: &mut env as *mut crate::eval::Env,
             strategy_sites: self.strategy_sites.as_slice() as *const [StrategySite],
+            session: session_ptr,
             open: cols.open.as_ptr(),
             high: cols.high.as_ptr(),
             low: cols.low.as_ptr(),

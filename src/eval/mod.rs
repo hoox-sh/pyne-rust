@@ -843,6 +843,15 @@ impl Env {
         self.session.clone()
     }
 
+    /// Raw pointer to the session for the compiled backend's run loop. The
+    /// `Rc` is owned by the `Env`, which outlives the JIT run, so the
+    /// pointer stays valid; the compiled path only ever reborrows it while
+    /// that run is on the stack.
+    #[cfg(feature = "jit")]
+    pub(crate) fn session_ptr(&self) -> Option<*const std::cell::RefCell<BarSession>> {
+        self.session.as_ref().map(std::rc::Rc::as_ptr)
+    }
+
     pub(crate) fn set_bar_meta(&mut self, meta: BarMeta) {
         self.bar_meta = Some(meta);
     }

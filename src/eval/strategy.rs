@@ -252,6 +252,16 @@ pub(crate) struct StrategyState {
     gross_loss: f64,
     win_trades: usize,
     loss_trades: usize,
+    /// Set when `apply_declaration` changes `initial_capital` (possible only
+    /// when a declaration re-applies). Lets `end_bar` skip its equity
+    /// recompute when nothing that feeds it changed since `begin_bar`.
+    decl_capital_dirty: bool,
+    /// When false, the nine per-bar strategy series buffers
+    /// (`buf_position_size` … `buf_losstrades`) are not written. They exist
+    /// solely to back `strategy.*` series reads from scripts; a module that
+    /// never reads them cannot observe them, so the compiled backend clears
+    /// this flag (the VM leaves it `true`). `equity_curve` is always written.
+    pub(crate) series_live: bool,
     /// Scratch buffer for the close_position leg filter so a close
     /// does not allocate a fresh Vec per call.
     leg_scratch: Vec<OpenLeg>,
@@ -298,6 +308,8 @@ impl StrategyState {
             gross_loss: 0.0,
             win_trades: 0,
             loss_trades: 0,
+            decl_capital_dirty: false,
+            series_live: true,
             buf_position_size: buf(),
             buf_avg_price: buf(),
             buf_equity: buf(),
@@ -439,22 +451,24 @@ impl StrategyState {
         self.last_open_profit = open_profit;
         self.equity_curve.push(equity);
 
-        let signed = self.signed_size();
-        push_slot(&self.buf_position_size, Slot::Float(signed));
-        push_slot(
-            &self.buf_avg_price,
-            match self.avg_price() {
-                Some(p) => Slot::Float(p),
-                None => Slot::Na,
-            },
-        );
-        push_slot(&self.buf_equity, Slot::Float(equity));
-        push_slot(&self.buf_netprofit, Slot::Float(self.net_profit));
-        push_slot(&self.buf_openprofit, Slot::Float(open_profit));
-        push_slot(&self.buf_closedtrades, Slot::Int(self.trades.len() as i64));
-        push_slot(&self.buf_opentrades, Slot::Int(self.legs.len() as i64));
-        push_slot(&self.buf_wintrades, Slot::Int(self.win_trades as i64));
-        push_slot(&self.buf_losstrades, Slot::Int(self.loss_trades as i64));
+        if self.series_live {
+            let signed = self.signed_size();
+            push_slot(&self.buf_position_size, Slot::Float(signed));
+            push_slot(
+                &self.buf_avg_price,
+                match self.avg_price() {
+                    Some(p) => Slot::Float(p),
+                    None => Slot::Na,
+                },
+            );
+            push_slot(&self.buf_equity, Slot::Float(equity));
+            push_slot(&self.buf_netprofit, Slot::Float(self.net_profit));
+            push_slot(&self.buf_openprofit, Slot::Float(open_profit));
+            push_slot(&self.buf_closedtrades, Slot::Int(self.trades.len() as i64));
+            push_slot(&self.buf_opentrades, Slot::Int(self.legs.len() as i64));
+            push_slot(&self.buf_wintrades, Slot::Int(self.win_trades as i64));
+            push_slot(&self.buf_losstrades, Slot::Int(self.loss_trades as i64));
+        }
     }
 
     /// Settle the per-bar snapshot after the script body ran. Only the
@@ -463,17 +477,26 @@ impl StrategyState {
     /// positions and net profit cannot change here (fills happen only in
     /// `begin_bar`). Overwrites this bar's equity/openprofit slots in place.
     pub(crate) fn end_bar(&mut self, close: f64) {
+        if !self.decl_capital_dirty {
+            // Nothing that feeds the equity mark changed since `begin_bar`
+            // snapshotted it this bar (fills happen only in `begin_bar`,
+            // and no declaration changed `initial_capital` this bar).
+            return;
+        }
+        self.decl_capital_dirty = false;
         let open_profit = self.open_profit(close);
         let equity = self.initial_capital + self.net_profit + open_profit;
         self.last_open_profit = open_profit;
         if let Some(last) = self.equity_curve.last_mut() {
             *last = equity;
         }
-        if let Some(slot) = self.buf_equity.borrow_mut().last_mut() {
-            *slot = Slot::Float(equity);
-        }
-        if let Some(slot) = self.buf_openprofit.borrow_mut().last_mut() {
-            *slot = Slot::Float(open_profit);
+        if self.series_live {
+            if let Some(slot) = self.buf_equity.borrow_mut().last_mut() {
+                *slot = Slot::Float(equity);
+            }
+            if let Some(slot) = self.buf_openprofit.borrow_mut().last_mut() {
+                *slot = Slot::Float(open_profit);
+            }
         }
     }
 
@@ -726,6 +749,7 @@ impl StrategyState {
     }
 }
 
+#[inline(always)]
 fn push_slot(buf: &std::rc::Rc<std::cell::RefCell<Vec<Slot>>>, slot: Slot) {
     buf.borrow_mut().push(slot);
 }
@@ -747,6 +771,9 @@ pub(crate) fn apply_declaration(
     if let Some(v) = opt("initial_capital") {
         let cap = parse_number(v)
             .ok_or_else(|| EvalError::at(span, "strategy: `initial_capital` must be a number"))?;
+        if state.initial_capital != cap {
+            state.decl_capital_dirty = true;
+        }
         state.initial_capital = cap;
     }
     if let Some(v) = opt("currency") {

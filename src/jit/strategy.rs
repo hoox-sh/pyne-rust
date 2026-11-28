@@ -99,22 +99,21 @@ pub unsafe extern "C" fn pyne_rt_begin_bar(
 ) -> i32 {
     let bar = bar_index as usize;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let env = unsafe { &mut *(*ctx).env };
         let open = unsafe { *(*ctx).open.add(bar) };
         let high = unsafe { *(*ctx).high.add(bar) };
         let low = unsafe { *(*ctx).low.add(bar) };
         let close = unsafe { *(*ctx).close.add(bar) };
         let time = unsafe { *(*ctx).time.add(bar) };
-        if let Some(sess) = env.session_rc() {
-            sess.borrow_mut()
-                .strategy
-                .begin_bar(bar, time, open, high, low, close);
-        }
+        let sess = unsafe { &*(*ctx).session };
+        sess.borrow_mut()
+            .strategy
+            .begin_bar(bar, time, open, high, low, close);
         let prev_time = if bar > 0 {
             Some(unsafe { *(*ctx).time.add(bar - 1) })
         } else {
             None
         };
+        let env = unsafe { &mut *(*ctx).env };
         env.set_bar_position(bar, prev_time);
         0i32
     }));
@@ -132,11 +131,9 @@ pub unsafe extern "C" fn pyne_rt_end_bar(
 ) -> i32 {
     let bar = bar_index as usize;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let env = unsafe { &mut *(*ctx).env };
         let close = unsafe { *(*ctx).close.add(bar) };
-        if let Some(sess) = env.session_rc() {
-            sess.borrow_mut().strategy.end_bar(close);
-        }
+        let sess = unsafe { &*(*ctx).session };
+        sess.borrow_mut().strategy.end_bar(close);
         0i32
     }));
     result.unwrap_or_else(|_| panic_msg(bar_index))
