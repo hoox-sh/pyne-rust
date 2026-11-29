@@ -341,14 +341,17 @@ pub use compiled_parallel::sweep_ir_compiled_parallel;
 
 /// Compile the script **once** for the whole grid and run one instance per
 /// cell, feeding the `input.*` values for that cell through the runtime
-/// parameter block (`CompiledModule::run_with_params`) instead of recompiling
-/// per cell. Axes must be numeric (`Int`/`Float`/`Bool`); a `Str`/`Color`
-/// axis makes every cell an `Err` row with an explanatory message (the VM
-/// sweep path remains the fallback for those). Row order matches `sweep_ir`;
-/// parameter slots follow axis declaration order.
+/// parameter block ([`crate::jit::CompiledModule::run_with_params`]) instead
+/// of recompiling per cell.
 ///
-/// Ineligible scripts produce `Err` rows for **every** cell rather than
-/// falling back mid-grid; use [`sweep_ir`] for those.
+/// Row-compatible with [`sweep_ir`]/[`sweep_ir_compiled`]: identical grid
+/// order (last axis fastest); ineligible scripts — or cells with a non-numeric
+/// axis (`Str`/`Color`) — produce `Err` rows and never abort the grid; the
+/// caller picks the fallback (typically [`sweep_ir`]), mirroring
+/// `Auto` vs `Compiled` semantics. Parameter slots follow axis declaration
+/// order (slot *i* = `grid[i].0`). SMA windows are the only runtime-length
+/// feature (`TaSmaDyn`); any `ta.sma` length is fine, `ta.ema`/`ta.rsi`
+/// stay constant-length.
 #[cfg(feature = "jit")]
 pub fn sweep_ir_compiled_params(
     script: &crate::ast::Script,
@@ -418,10 +421,12 @@ fn cell_params(cell: &[(String, InputScalar)]) -> Result<Vec<f64>, EvalError> {
 mod compiled_params_parallel {
     use super::*;
 
-    /// Parallel variant of [`sweep_ir_compiled_params`]: the single compiled
-    /// module is shared read-only across rayon workers; per-cell state lives
+    /// Parallel variant of [`sweep_ir_compiled_params`]. The compiled module
+    /// is not `Sync` (Cranelift internals), so **each rayon worker compiles
+    /// its own copy once per sweep**, not once per cell; per-cell state lives
     /// entirely inside `run_with_params` (fresh `RunState` per call), so no
-    /// synchronization is needed. Row order matches `sweep_ir`.
+    /// synchronization is needed beyond that. Row order matches `sweep_ir`;
+    /// row-compatible with [`sweep_ir_compiled_params`].
     pub fn sweep_ir_compiled_params_parallel(
         script: &crate::ast::Script,
         bars: &[crate::eval::Bar],

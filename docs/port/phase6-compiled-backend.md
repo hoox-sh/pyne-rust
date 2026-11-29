@@ -125,8 +125,13 @@ fills the block; arity mismatch is a hard error, and plain `run()` on a
 param module errors out (the VM refuses the new ops by construction).
 Measured on the 5b 3×3 probe grid: **1.91× faster than per-cell
 recompilation (7b), 24.5× vs the VM**, with one compile per sweep (per
-rayon worker in parallel sweeps). SMA-only for now; no other ta op is
-parameterized yet. See `.oo/perf/phase7c-runtime-length-lanes.md`.
+rayon worker in parallel sweeps); on the full 10×10 100-cell grid:
+**7c fully-parallel sweep ≈ 33–37 ms vs VM parallel ≈ 0.69–0.70 s
+(≈19–21×)** (`benches/sweep_bench.rs`; medians of interleaved rounds,
+`nice -n 19 ionice -c3`). `CompiledModule` is not `Sync` — the parallel
+path compiles once per rayon worker. SMA-only for now; no other ta op is
+parameterized yet; param modules never run on the VM (constant-specialized
+twins are the parity oracle). See `.oo/perf/phase7c-runtime-length-lanes.md`.
 
 ## Compiler flags (recorded)
 

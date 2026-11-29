@@ -1246,7 +1246,17 @@ impl CompiledModule {
 
     /// Like [`Self::run`], but binds the sweep parameter block for modules
     /// built from a [`crate::specialize::specialize_inputs_dynamic`] script.
-    /// `params.len()` must equal [`Self::param_count`].
+    ///
+    /// Contract: `params.len()` must equal [`Self::param_count`] (the number
+    /// of leading [`crate::ir::Op::LoadParam`] slots in the module). A mismatch
+    /// is an error *before* any bar is executed, as is calling [`Self::run`]
+    /// on such a module. Each call gets a fresh `RunState`, so concurrent
+    /// calls from multiple threads are independent — but `CompiledModule`
+    /// itself is not `Sync`; call it from one thread per module instance or
+    /// via the per-worker compilation in `sweep_ir_compiled_params_parallel`.
+    /// Unspecified trailing slots (if any) are NaN; lengths from the stack are
+    /// truncated toward zero and clamped to `[1, 4096]` at the `TaSmaDyn`
+    /// site, so no input can corrupt memory.
     pub fn run_with_params(
         &self,
         bars: &[crate::eval::Bar],

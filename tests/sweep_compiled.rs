@@ -325,6 +325,31 @@ fn param_sweep_three_way_parity_3x3() {
     }
 }
 
+#[test]
+fn param_sweep_100_cells_three_way() {
+    let script = parse(SCRIPT).unwrap();
+    let bars = bars_n(2_000);
+    let spec = grid_10x10();
+    assert_eq!(spec.cells().len(), 100);
+    let opts = EvalOptions::default();
+
+    let rows_vm = sweep_ir(&script, &bars, &spec, "D", &opts);
+    let rows_7c = sweep_ir_compiled_params(&script, &bars, &spec, "D", &opts);
+    assert_eq!(rows_vm.len(), 100);
+    assert_eq!(rows_7c.len(), 100);
+    for (vm_row, c_row) in rows_vm.iter().zip(&rows_7c) {
+        assert_eq!(vm_row.params, c_row.params, "grid order");
+        let vm_out = vm_row.outcome.as_ref().expect("vm cell");
+        let c_out = c_row.outcome.as_ref().expect("compiled cell");
+        let cell: Vec<(String, InputScalar)> = vm_row.params.clone();
+        let specialized = specialize_inputs(&script, &cell);
+        let interp = eval_bars_full(&specialized, &bars).expect("interp cell");
+        let interp_sum = SweepSummary::from(&interp);
+        assert_sweep_summaries_eq(&interp_sum, vm_out, "interp vs vm");
+        assert_sweep_summaries_eq(vm_out, c_out, "vm vs compiled-params");
+    }
+}
+
 #[cfg(feature = "parallel")]
 #[test]
 fn param_sweep_parallel_matches_serial() {
