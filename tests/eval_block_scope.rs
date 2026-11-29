@@ -133,26 +133,72 @@ fn same_scope_block_rebind_stays_local() {
     assert_series(&vm(src, &bars), &[0.0; 6]);
 }
 
-// NOTE (pre-existing divergence, deliberately NOT changed by the
-// block-scope fix): the interpreter's `var`/`varip` persist path writes a
-// plain `=` in a block through to the var's tracked buffer (interp yields
-// [1,0,1,...]), while the VM binds a block-local and the var stays 0.
-// The card for this fix scoped `var`/`varip` out; this pins both engines'
-// current behavior so a future change to either side is explicit.
+// A plain `=` on a `var`/`varip` name inside a block binds a block-local;
+// the var itself is untouched (VM semantics, pinned against both engines).
+// A plain `=` in the *same* scope as the `var` binds the var itself.
 #[test]
-fn var_binding_plain_assign_in_block_current_behavior() {
+fn var_plain_assign_in_block_binds_block_local() {
     let src = "var x = 0.0\nif close > open\n    x = 1.0\nx\n";
     let bars = alt_bars();
-    assert_series(&interp(src, &bars), &[1.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
+    assert_series(&interp(src, &bars), &[0.0; 6]);
     assert_series(&vm(src, &bars), &[0.0; 6]);
 }
 
 #[test]
-fn varip_binding_plain_assign_in_block_current_behavior() {
+fn varip_plain_assign_in_block_binds_block_local() {
     let src = "varip x = 0.0\nif close > open\n    x = 1.0\nx\n";
     let bars = alt_bars();
-    assert_series(&interp(src, &bars), &[1.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
+    assert_series(&interp(src, &bars), &[0.0; 6]);
     assert_series(&vm(src, &bars), &[0.0; 6]);
+}
+
+#[test]
+fn var_plain_assign_same_scope_binds_the_var() {
+    let src = "var x = 0.0\nx = 1.0\nx\n";
+    let bars = alt_bars();
+    assert_series(&interp(src, &bars), &[1.0; 6]);
+    assert_series(&vm(src, &bars), &[1.0; 6]);
+}
+
+#[test]
+fn varip_plain_assign_same_scope_binds_the_var() {
+    let src = "varip x = 0.0\nx = 1.0\nx\n";
+    let bars = alt_bars();
+    assert_series(&interp(src, &bars), &[1.0; 6]);
+    assert_series(&vm(src, &bars), &[1.0; 6]);
+}
+
+#[test]
+fn var_block_assign_does_not_pollute_history() {
+    // VM-pinned: outer `x[1]` history is untouched by the block's `=`,
+    // while `:=` in the same position lands in the var buffer.
+    let shadow = "var x = 0.0\nif close > open\n    x = 1.0\nx[1]\n";
+    let through = "var x = 0.0\nif close > open\n    x := 1.0\nx[1]\n";
+    let bars = alt_bars();
+    assert_series(&interp(shadow, &bars), &[f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_series(&vm(shadow, &bars), &[f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_series(
+        &interp(through, &bars),
+        &[f64::NAN, 1.0, 1.0, 1.0, 1.0, 1.0],
+    );
+    assert_series(&vm(through, &bars), &[f64::NAN, 1.0, 1.0, 1.0, 1.0, 1.0]);
+}
+
+#[test]
+fn var_block_aug_assign_writes_through() {
+    let src = "var x = 10.0\nif close > open\n    x += 1.0\nx\n";
+    let bars = alt_bars();
+    assert_series(&interp(src, &bars), &[11.0, 11.0, 12.0, 12.0, 13.0, 13.0]);
+    assert_series(&vm(src, &bars), &[11.0, 11.0, 12.0, 12.0, 13.0, 13.0]);
+}
+
+#[test]
+fn var_same_scope_double_assign_shares_history() {
+    let src = "var x = 0.0\nx = 1.0\nx = 2.0\nx[1]\n";
+    let bars = alt_bars();
+    let want = [f64::NAN, 2.0, 2.0, 2.0, 2.0, 2.0];
+    assert_series(&interp(src, &bars), &want);
+    assert_series(&vm(src, &bars), &want);
 }
 
 #[test]

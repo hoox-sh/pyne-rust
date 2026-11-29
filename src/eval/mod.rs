@@ -1222,6 +1222,13 @@ impl Env {
 
     /// The persist key for `name` in the nearest visible frame, if `name`
     /// is a `var`/`varip` binding.
+    /// Persist key for `name` in the **current frame only** — the plain
+    /// `=` case binds in the current scope, so an outer `var` must not
+    /// capture the write.
+    pub(crate) fn persist_key_lookup_current(&self, name: &str) -> Option<VarKey> {
+        self.frames[self.current].persist_keys.get(name).copied()
+    }
+
     pub(crate) fn persist_key_lookup(&self, name: &str) -> Option<VarKey> {
         for i in (0..=self.current).rev() {
             if let Some(&k) = self.frames[i].persist_keys.get(name) {
@@ -3372,7 +3379,11 @@ fn track_scalar_binding(
     // `+=`, which passes allow_start=false). `na` is a fine start for a
     // declared var (unwritten `var x` reads as `na`), unlike a fresh plain
     // binding.
-    if let Some(persist_key) = env.persist_key_lookup(name) {
+    let persist_key = match scope {
+        TrackScope::Current => env.persist_key_lookup_current(name),
+        TrackScope::Visible => env.persist_key_lookup(name),
+    };
+    if let Some(persist_key) = persist_key {
         if let Some(key) = env.tracked_lookup(name) {
             return tracked_bind(env, key, value);
         }
