@@ -77,3 +77,22 @@ oo hooks compose
 
 - [Architecture](architecture.md)
 - [Security](security.md)
+
+## Compiled backend (experimental)
+
+The `jit` cargo feature (default **off**) enables an experimental Cranelift-
+compiled backend for the bar loop. Ineligible modules run on the VM
+byte-identically (`Auto` + `vm_fallbacks` counter) or error out (`Compiled`);
+`PYNE_BACKEND=vm|auto|compiled` selects the backend when
+`EvalOptions::backend` is left at its default; the default is the VM.
+
+```sh
+cargo test --features jit          # the jit suite (2020 tests)
+PYNE_BACKEND=auto cargo test --features jit
+```
+
+Trusted, first-party scripts only — the JIT is not a sandbox; bounds, fuel
+and no-unwind guarantees are the design's (see
+`docs/port/phase6-compiled-backend.md`). No 50M/s claim; measured ~8.8× on
+`sma_cross_strategy` (10k bars) vs the VM. Productization (aarch64, CI/fuzzing,
+security review) is a separate decision, not started.
