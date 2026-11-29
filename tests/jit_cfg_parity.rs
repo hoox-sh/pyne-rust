@@ -165,9 +165,7 @@ fn assert_three_way(src: &str, bars: &[Bar]) {
 
 #[test]
 fn if_else_simple_both_arms_bit_exact() {
-    // `:=` writes through to the declared `x`; `=` inside the branch would
-    // create a block-local (VM shadowing semantics), which the interpreter
-    // gets wrong — see the shadowing test below.
+    // `:=` writes through to the declared `x` in every engine.
     let src = "x = 0.0\nif close > open\n    x := 1.0\nelse\n    x := 2.0\nx\n";
     for bars in [&bars8()[..], &bars_with_na_gap()[..], &bars_10k()[..]] {
         assert_three_way(src, bars);
@@ -249,24 +247,31 @@ fn backward_jump_is_ineligible() {
 }
 
 #[test]
-fn shadow_binding_in_branch_vm_compiled_agree() {
-    // `x = 1.0` inside the branch rebinds a *block-local* x: the VM leaves
-    // the outer `x` untouched, and the compiled path mirrors that exactly
-    // (bit-exact, including NaN). The interpreter disagrees here — it has a
-    // pre-existing bug where a branch `x = …` writes through to the outer
-    // binding even though `=` creates a block-local. Tracked as
-    // pyne-rust-bug-interpreter-in-a-b-49a427a8. Do not "fix" this test to
-    // match the interpreter; VM is the oracle for this shape in tier 1.
+fn shadow_binding_in_branch_all_three_engines_agree() {
+    // `x = …` inside a branch binds a *block-local*: the outer `x` stays
+    // 0.0 on every bar. Interpreter, VM and the compiled backend all agree
+    // (bit-exact). (Regression test for pyne-rust-bug-interpreter-in-a-b-49a427a8.)
     let src = "x = 0.0\nif close > open\n    x = 1.0\nelse\n    x = 2.0\nx\n";
+    let mixed: Vec<Bar> = (0..12)
+        .map(|i| {
+            let up = i % 2 == 0;
+            let (o, c): (f64, f64) = if up { (10.0, 12.0) } else { (12.0, 10.0) };
+            Bar::new(
+                o,
+                c.max(o) + 1.5,
+                c.min(o) - 1.5,
+                c,
+                1000.0 + i as f64,
+                (i as i64 + 1) * 1000,
+            )
+        })
+        .collect();
+    // Bars where the condition is always false (bars8 has open == close) as
+    // well as mixed up/down bars.
+    assert_three_way(src, &bars8());
+    assert_three_way(src, &mixed);
+    assert_three_way(src, &bars_with_na_gap());
     let script = parse(src).unwrap();
-    let vm = eval_bars_ir_with_options(&script, &bars8(), &vm_opts()).expect("vm run failed");
-    let jit = eval_bars_ir_with_timeframe_and_options(&script, &bars8(), "D", &jit_opts())
-        .expect("compiled backend rejected a supported script");
-    assert_eq!(
-        vm.values.iter().map(norm).collect::<Vec<_>>(),
-        jit.values.iter().map(norm).collect::<Vec<_>>(),
-        "compiled backend diverges from the VM on block-local shadowing"
-    );
-    // The VM leaves the outer `x` untouched on bars where the else arm ran.
+    let vm = eval_bars_ir_with_options(&script, &mixed, &vm_opts()).expect("vm run failed");
     assert!(vm.values.iter().all(|v| matches!(v, Value::Float(0.0))));
 }

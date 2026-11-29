@@ -1241,6 +1241,13 @@ impl Env {
         None
     }
 
+    /// Tracked-buffer key for `name` in the **current frame only**. Plain
+    /// `=` must not write through to an outer tracked binding: `=` binds
+    /// in the current scope, so the lookup stops at the innermost frame.
+    pub(crate) fn tracked_lookup_current(&self, name: &str) -> Option<VarKey> {
+        self.frames[self.current].tracked.get(name).copied()
+    }
+
     /// Register `name` → tracked-buffer `key` in the innermost frame.
     pub(crate) fn tracked_register(&mut self, name: &str, key: VarKey) {
         self.frames[self.current]
@@ -3341,12 +3348,22 @@ pub(crate) fn track_persisted_binding(
 /// bindings are tracked too, keyed by their declaration span (see
 /// [`track_persisted_binding`]); write-through on a later `:=` keeps that
 /// same buffer.
+/// Which frames the tracked-buffer lookup may consult.
+/// `Visible` — innermost-out, for write-through operators (`:=`, `+=`).
+/// `Current` — current frame only, for plain `=` (it binds in the current scope).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrackScope {
+    Current,
+    Visible,
+}
+
 fn track_scalar_binding(
     env: &mut Env,
     name: &str,
     value: Value,
     site: u64,
     allow_start: bool,
+    scope: TrackScope,
 ) -> Value {
     // `var`/`varip` bindings track under their declaration key (declaration
     // span + enclosing call site), not under the current statement's span.
@@ -3365,7 +3382,11 @@ fn track_scalar_binding(
         }
         return value;
     }
-    if let Some(key) = env.tracked_lookup(name) {
+    let tracked = match scope {
+        TrackScope::Current => env.tracked_lookup_current(name),
+        TrackScope::Visible => env.tracked_lookup(name),
+    };
+    if let Some(key) = tracked {
         return tracked_bind(env, key, value);
     }
     match &value {
@@ -3458,9 +3479,14 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
                 value
             } else {
                 match &a.target {
-                    Expr::Name(n) => {
-                        track_scalar_binding(env, &n.id, value, span.start as u64, true)
-                    }
+                    Expr::Name(n) => track_scalar_binding(
+                        env,
+                        &n.id,
+                        value,
+                        span.start as u64,
+                        true,
+                        TrackScope::Current,
+                    ),
                     _ => value,
                 }
             };
@@ -3498,7 +3524,14 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
             let value = ev!(env, &r.value);
             let span = stmt.span();
             let value = match &r.target {
-                Expr::Name(n) => track_scalar_binding(env, &n.id, value, span.start as u64, true),
+                Expr::Name(n) => track_scalar_binding(
+                    env,
+                    &n.id,
+                    value,
+                    span.start as u64,
+                    true,
+                    TrackScope::Visible,
+                ),
                 _ => value,
             };
             if let Expr::Attribute(attr) = &r.target {
@@ -3536,7 +3569,14 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
             })?;
             let rhs = ev!(env, &a.value);
             let updated = binop(a.op, &current, &rhs)?;
-            let updated = track_scalar_binding(env, &name, updated, span.start as u64, false);
+            let updated = track_scalar_binding(
+                env,
+                &name,
+                updated,
+                span.start as u64,
+                false,
+                TrackScope::Visible,
+            );
             env.assign(&name, updated.clone()).map_err(|e| EvalError {
                 message: e.message,
                 span: Some(span),
