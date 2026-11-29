@@ -258,6 +258,43 @@ mod parallel {
     }
 }
 
+/// Compiled-backend sweep (phase 7b probe). Each cell gets the script
+/// specialized with the cell's overrides (`input.*` → literal constants),
+/// is lowered and compiled (Cranelift), and run through the tier-1 backend.
+/// Falls back is *not* applied: a cell whose specialized module is not
+/// tier-1 eligible yields an `Err` row (the caller decides what to do),
+/// matching how `Auto`/`Compiled` behave; row order matches `sweep_ir`.
+#[cfg(feature = "jit")]
+pub fn sweep_ir_compiled(
+    script: &crate::ast::Script,
+    bars: &[crate::eval::Bar],
+    spec: &SweepSpec,
+    timeframe: &str,
+    options: &crate::eval::EvalOptions,
+) -> Vec<SweepRow> {
+    let cells = spec.cells();
+    cells
+        .into_iter()
+        .map(|cell| {
+            let outcome = (|| {
+                let specialized = crate::specialize::specialize_inputs(script, &cell);
+                let module = crate::ir::lower_script_bars(&specialized).map_err(EvalError::from)?;
+                crate::ir::verify(&module).map_err(EvalError::from)?;
+                let compiled = crate::jit::CompiledModule::compile(&module)?;
+                let mut opts = options_for_cell(options, &cell);
+                // The constants are baked in; overrides would double-apply.
+                opts.input_overrides.clear();
+                let out = compiled.run(bars, timeframe, &opts)?;
+                Ok(SweepSummary::from(&out))
+            })();
+            SweepRow {
+                params: cell,
+                outcome,
+            }
+        })
+        .collect()
+}
+
 #[cfg(feature = "parallel")]
 pub use parallel::sweep_ir_parallel;
 
