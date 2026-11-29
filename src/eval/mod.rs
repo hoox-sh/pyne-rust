@@ -1712,6 +1712,14 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                 .ok_or_else(|| EvalError::at(n.span, format!("undefined name `{}`", n.id)))?;
             Ok(Flow::Value(Some(v)))
         }
+        Expr::Param(p) => Err(EvalError::at(
+            p.span,
+            format!(
+                "sweep parameter `{}` reached the interpreter; run with backend=compiled \
+                 (the interpreter cannot evaluate sweep parameter references)",
+                p.name
+            ),
+        )),
         Expr::UnaryOp(u) => {
             let v = ev!(env, &u.operand);
             let was_series = value_is_series(&v);

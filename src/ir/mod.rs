@@ -24,6 +24,9 @@ use crate::lexer::Span;
 pub const SPAN_NONE: u32 = u32::MAX;
 pub const MAX_STACK: usize = 1024;
 
+/// Maximum number of sweep parameters (`RunState::params`) per module.
+pub(crate) const MAX_PARAMS: u32 = 16;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     /// Push consts[a].
@@ -193,6 +196,15 @@ pub enum Op {
     TaCrossover,
     /// Fused `ta.crossunder(a, b)`: pops two args (b on top), pushes Bool.
     TaCrossunder,
+    /// `ta.sma` with the window length taken from the **stack** (f64 on
+    /// top; truncated toward zero, clamped to `1..=4096`). Pops `len`, then
+    /// the source; pushes the SMA value. Emitted only by sweep-parameter
+    /// modules ([`crate::specialize::specialize_inputs_dynamic`]); a static
+    /// `TaSma` remains the fused default.
+    TaSmaDyn,
+    /// Push the sweep parameter in slot `a` (f64 from `RunState::params`).
+    /// Only present in sweep-parameter modules; the VM refuses to run them.
+    LoadParam(u32),
     /// End of program. VM returns the top of stack, or na if empty.
     Halt,
 }
@@ -271,6 +283,8 @@ impl Op {
             Op::DestructureCheck(_) => 0,
             Op::CallDyn(_, argc) => -(*argc as i32), // pops argc args + callee, pushes result
             Op::TaSma | Op::TaEma | Op::TaRsi => 0,
+            Op::TaSmaDyn => -1,
+            Op::LoadParam(_) => 1,
             Op::TaCrossover | Op::TaCrossunder => -1,
             Op::Jump | Op::Halt => 0,
         }
@@ -526,6 +540,12 @@ fn verify_fragment(
                 return Err(IrError::new(
                     Some(span),
                     "ta length operand must be >= 1".to_string(),
+                ));
+            }
+            Op::LoadParam(slot) if (slot as usize) >= MAX_PARAMS as usize => {
+                return Err(IrError::new(
+                    Some(span),
+                    format!("sweep parameter slot {slot} exceeds the limit of {MAX_PARAMS}"),
                 ));
             }
             Op::PersistCheck(a) | Op::PersistTake(a) if a as usize >= m.spans.len() => {

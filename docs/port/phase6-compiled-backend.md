@@ -113,6 +113,21 @@ bandwidth not saturated): VM ≈ 180–220 ms, compiled ≈ 15–25 ms. See
 No 50M claim is made. The win is an aggregate-sweep effect, not a new
 per-bar hot-path record.
 
+## Runtime sweep parameters (phase 7c)
+
+For sweeps, `SweepSpec` axes can be bound **without recompiling per cell**:
+`specialize_inputs_dynamic` rewrites `input.*` calls whose title is an axis to
+`Expr::Param { slot }` (slot = axis order); the lowerer emits `Op::LoadParam`
+(f64 from `RunState::params[16]`) and `ta.sma(src, param)` fuses into
+`TaSmaDyn` (length popped from the stack, truncated toward zero, clamped to
+`[1, 4096]`). `CompiledModule::run_with_params(bars, tf, opts, params)`
+fills the block; arity mismatch is a hard error, and plain `run()` on a
+param module errors out (the VM refuses the new ops by construction).
+Measured on the 5b 3×3 probe grid: **1.91× faster than per-cell
+recompilation (7b), 24.5× vs the VM**, with one compile per sweep (per
+rayon worker in parallel sweeps). SMA-only for now; no other ta op is
+parameterized yet. See `.oo/perf/phase7c-runtime-length-lanes.md`.
+
 ## Compiler flags (recorded)
 
 `enable_nan_canonicalization=true` (required for bit-exactness),

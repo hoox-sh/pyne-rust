@@ -176,6 +176,9 @@ pub struct RunState {
     /// whole run (the owning `Rc` lives inside `env`, which outlives the
     /// JIT call). Lets shims skip a per-call `Rc` clone.
     pub session: *const std::cell::RefCell<crate::eval::BarSession>,
+    /// Per-run sweep parameters (f64 slots; ints are exact up to 2^53).
+    /// Filled by `run_with_params`; NaN elsewhere. Read by `LoadParam`.
+    pub params: [f64; crate::ir::MAX_PARAMS as usize],
 }
 
 const OFF_OPEN: i32 = std::mem::offset_of!(RunState, open) as i32;
@@ -201,6 +204,7 @@ const OFF_ERROR: i32 = std::mem::offset_of!(RunState, error) as i32;
 const OFF_LANES: i32 = std::mem::offset_of!(RunState, lanes) as i32;
 const OFF_SITES: i32 = std::mem::offset_of!(RunState, sites) as i32;
 const OFF_RSI_SITES: i32 = std::mem::offset_of!(RunState, rsi_sites) as i32;
+const OFF_PARAMS: i32 = std::mem::offset_of!(RunState, params) as i32;
 
 /// Errors from the compiled path. Surfaced as [`crate::eval::EvalError`] at
 /// the API boundary; `Display` carries a human reason.
@@ -267,6 +271,8 @@ pub(crate) fn audit(op: &Op) -> Audit {
         Op::LoadBuiltin(_) => Audit::Lower, // `strategy` only; enforced in the lane pass
         Op::GetAttr(_) => Audit::Lower,     // `strategy.{entry,close,long,short}` only
         Op::CallDyn(_, _) => Audit::Lower,  // strategy family, const callee+args only
+        Op::LoadParam(_) => Audit::Lower,   // sweep parameter block (slot bound in the verifier)
+        Op::TaSmaDyn => Audit::Lower,       // ta.sma with the length popped from the stack
         Op::TrackBind => Audit::Lower,      // no-op (tracked-history bookkeeping lives in the VM)
         Op::Cmp(_) => Audit::Lower,
         Op::Jump => Audit::Lower,
@@ -866,6 +872,36 @@ fn transfer(
             }
             stack.push((Lane::F64, src.1));
         }
+        Op::LoadParam(_) => {
+            stack.push((Lane::F64, false));
+        }
+        Op::TaSmaDyn => {
+            let len = pop_f64_like(stack, "TaSmaDyn len")?;
+            if !matches!(len.0, Lane::F64) {
+                return Err(format!(
+                    "op #{pc}: TaSmaDyn length operand must be an f64 lane, got {:?}",
+                    len.0
+                ));
+            }
+            let src = pop_f64_like(stack, "TaSmaDyn source")?;
+            *sma_pool_f64 += MAX_SMA_LEN;
+            if *sma_pool_f64 > MAX_SMA_POOL_F64 {
+                return Err(format!(
+                    "op #{pc}: total ta.sma window storage exceeds {MAX_SMA_POOL_F64} f64 slots"
+                ));
+            }
+            let pool_offset_f64 = *sma_pool_f64 - MAX_SMA_LEN;
+            site_plan.push(SiteKind::Sma {
+                pool_offset_f64,
+                len: MAX_SMA_LEN,
+            });
+            if site_plan.len() > MAX_SITES {
+                return Err(format!(
+                    "more than {MAX_SITES} fused ta.* sites — outside the slice"
+                ));
+            }
+            stack.push((Lane::F64, src.1));
+        }
         Op::TaCrossover | Op::TaCrossunder => {
             let name = if matches!(ins.op, Op::TaCrossover) {
                 "TaCrossover"
@@ -968,6 +1004,10 @@ pub struct CompiledModule {
     /// series buffers populated. When false the buffers are dead stores and
     /// the per-bar pushes are skipped (identical output either way).
     strategy_series_live: bool,
+    /// Number of leading `RunState::params` slots the module reads
+    /// (`Op::LoadParam`). `0` means `run()` works as usual; non-zero
+    /// modules require [`CompiledModule::run_with_params`].
+    param_count: u32,
 }
 
 /// Bar columns in the exact layout the compiled code reads. Derived columns
@@ -1051,6 +1091,11 @@ impl CompiledModule {
     /// Compile `module`. Runs the eligibility pass first; ineligibility is a
     /// hard [`CompileError::Ineligible`], never a partial compile.
     pub fn compile(module: &IrModule) -> Result<Self, CompileError> {
+        // Sweep-parameter slots referenced by this module (`Op::LoadParam`).
+        let param_count = module.code.iter().fold(0u32, |acc, ins| match ins.op {
+            Op::LoadParam(slot) => acc.max(slot + 1),
+            _ => acc,
+        });
         // Does the module read any `strategy.<series>` attribute? Those reads
         // lower to GetAttr with one of the series names; anything else
         // GetAttr-shaped is ineligible anyway. Scanning the raw code is
@@ -1170,6 +1215,7 @@ impl CompiledModule {
             n_globals: module.n_globals as usize,
             strategy_sites,
             strategy_series_live,
+            param_count,
         })
     }
 
@@ -1178,14 +1224,65 @@ impl CompiledModule {
         self.sites
     }
 
+    /// Number of sweep-parameter slots this module consumes
+    /// (`Op::LoadParam` slots below this index). `0` for ordinary modules.
+    pub fn param_count(&self) -> u32 {
+        self.param_count
+    }
+
     /// Run the bar loop over `bars`. Allocates the per-run scratch (series
     /// lanes, output sink) up front; nothing is allocated per bar.
+    ///
+    /// Fails if this module was lowered from a sweep-parameter script
+    /// ([`Self::param_count`] > 0); use [`Self::run_with_params`].
     pub fn run(
         &self,
         bars: &[crate::eval::Bar],
         timeframe: &str,
         options: &crate::eval::EvalOptions,
     ) -> Result<EvalOutput, crate::eval::EvalError> {
+        self.run_impl(bars, timeframe, options, None)
+    }
+
+    /// Like [`Self::run`], but binds the sweep parameter block for modules
+    /// built from a [`crate::specialize::specialize_inputs_dynamic`] script.
+    /// `params.len()` must equal [`Self::param_count`].
+    pub fn run_with_params(
+        &self,
+        bars: &[crate::eval::Bar],
+        timeframe: &str,
+        options: &crate::eval::EvalOptions,
+        params: &[f64],
+    ) -> Result<EvalOutput, crate::eval::EvalError> {
+        if params.len() != self.param_count as usize {
+            return Err(crate::eval::EvalError {
+                message: format!(
+                    "compiled sweep module expects {} sweep parameter(s), got {}",
+                    self.param_count,
+                    params.len()
+                ),
+                span: None,
+            });
+        }
+        self.run_impl(bars, timeframe, options, Some(params))
+    }
+
+    fn run_impl(
+        &self,
+        bars: &[crate::eval::Bar],
+        timeframe: &str,
+        options: &crate::eval::EvalOptions,
+        params: Option<&[f64]>,
+    ) -> Result<EvalOutput, crate::eval::EvalError> {
+        if self.param_count > 0 && params.is_none() {
+            return Err(crate::eval::EvalError {
+                message: format!(
+                    "compiled module carries {} sweep parameter(s); use run_with_params",
+                    self.param_count
+                ),
+                span: None,
+            });
+        }
         if bars.is_empty() {
             // VM path: zero bars -> no declaration, empty output; match it.
             return Ok(empty_output());
@@ -1248,10 +1345,15 @@ impl CompiledModule {
         let session_ptr = env
             .session_ptr()
             .expect("compiled run requires the environment to carry a session");
+        let mut param_block = [f64::NAN; crate::ir::MAX_PARAMS as usize];
+        if let Some(p) = params {
+            param_block[..p.len()].copy_from_slice(p);
+        }
         let mut state = RunState {
             env: &mut env as *mut crate::eval::Env,
             strategy_sites: self.strategy_sites.as_slice() as *const [StrategySite],
             session: session_ptr,
+            params: param_block,
             open: cols.open.as_ptr(),
             high: cols.high.as_ptr(),
             low: cols.low.as_ptr(),
@@ -1820,8 +1922,77 @@ fn emit_body(
                         .iadd_imm_s(ctx, (OFF_SMA_SITES as i64) + site as i64 * SMA_SITE_BYTES);
                     let pool_base = fb.ins().load(ptr_ty, flags, ctx, OFF_SMA_POOL);
                     let site_pool = fb.ins().iadd_imm_s(pool_base, pool_off);
-                    let out =
-                        emit_sma_step(fb, flags, site_ptr, site_pool, x, len_u64, var_out[site]);
+                    let len_i = fb.ins().iconst(types::I64, len_u64);
+                    let len_f = fb.ins().f64const(len_u64 as f64);
+                    let out = emit_sma_step(
+                        fb,
+                        flags,
+                        site_ptr,
+                        site_pool,
+                        x,
+                        len_i,
+                        len_f,
+                        var_out[site],
+                    );
+                    let lane_ptr = fb
+                        .ins()
+                        .load(ptr_ty, flags, ctx, OFF_LANES + site as i32 * 8);
+                    let i0 = fb.use_var(var_i);
+                    let b = fb.ins().imul_imm_s(i0, 8);
+                    let laddr = fb.ins().iadd(lane_ptr, b);
+                    fb.ins().store(flags, out, laddr, 0);
+                    push_slot(fb, &mut slots, &mut stack, Lane::F64, src_series, out, None);
+                }
+                Op::LoadParam(slot) => {
+                    let v = fb
+                        .ins()
+                        .load(types::F64, flags, ctx, OFF_PARAMS + (*slot as i32) * 8);
+                    push_slot(fb, &mut slots, &mut stack, Lane::F64, false, v, None);
+                }
+                Op::TaSmaDyn => {
+                    let len_v = pop_slot(&mut stack);
+                    let src = pop_slot(&mut stack);
+                    let src_series = src.series;
+                    let x = lift_f64(fb, src);
+                    let lenf = lift_f64(fb, len_v);
+                    // Truncating cast, NaN -> 0, negatives -> 0; then clamp
+                    // into the pool's window range. Garbage in -> clamped,
+                    // never UB.
+                    let len0 = fb.ins().fcvt_to_uint_sat(types::I64, lenf);
+                    let one = fb.ins().iconst(types::I64, 1);
+                    let maxv = fb.ins().iconst(types::I64, MAX_SMA_LEN as i64);
+                    let too_small = fb.ins().icmp(IntCC::UnsignedLessThan, len0, one);
+                    let capped = fb.ins().select(too_small, one, len0);
+                    let too_big = fb.ins().icmp(IntCC::UnsignedGreaterThan, capped, maxv);
+                    let len_i = fb.ins().select(too_big, maxv, capped);
+                    let len_f = fb.ins().fcvt_from_sint(types::F64, len_i);
+                    let site = site_idx;
+                    site_idx += 1;
+                    let site_ptr = fb
+                        .ins()
+                        .iadd_imm_s(ctx, (OFF_SMA_SITES as i64) + site as i64 * SMA_SITE_BYTES);
+                    let pool_base = fb.ins().load(ptr_ty, flags, ctx, OFF_SMA_POOL);
+                    let pool_off = match &plan[site] {
+                        SiteKind::Sma {
+                            pool_offset_f64, ..
+                        } => *pool_offset_f64 as i64 * 8,
+                        _ => {
+                            return Err(CompileError::Ineligible(format!(
+                                "op #{pc}: site plan kind mismatch (TaSmaDyn expected)"
+                            )))
+                        }
+                    };
+                    let site_pool = fb.ins().iadd_imm_s(pool_base, pool_off);
+                    let out = emit_sma_step(
+                        fb,
+                        flags,
+                        site_ptr,
+                        site_pool,
+                        x,
+                        len_i,
+                        len_f,
+                        var_out[site],
+                    );
                     let lane_ptr = fb
                         .ins()
                         .load(ptr_ty, flags, ctx, OFF_LANES + site as i32 * 8);
@@ -2452,13 +2623,15 @@ fn emit_rsi_value(fb: &mut FunctionBuilder, avg_gain: ClValue, avg_loss: ClValue
 ///   the window holds fewer than `len` samples or any NaN; otherwise
 ///   `sum / len`. `head`/`count` are kept in state; `len` and the pool
 ///   offset are compile-time constants.
+#[allow(clippy::too_many_arguments)]
 fn emit_sma_step(
     fb: &mut FunctionBuilder,
     flags: cranelift_codegen::ir::MemFlagsData,
     site_ptr: ClValue,
     pool_base: ClValue,
     x: ClValue,
-    len: i64,
+    len: ClValue,
+    len_f: ClValue,
     var_out: Variable,
 ) -> ClValue {
     let cnt = fb.ins().load(types::I64, flags, site_ptr, SMA_COUNT);
@@ -2477,9 +2650,7 @@ fn emit_sma_step(
     let x_nan = fb.ins().fcmp(FloatCC::Unordered, x, x);
     let old_nan = fb.ins().fcmp(FloatCC::Unordered, old, old);
     let one = fb.ins().iconst(types::I64, 1);
-    let full = fb
-        .ins()
-        .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, cnt, len);
+    let full = fb.ins().icmp(IntCC::SignedGreaterThanOrEqual, cnt, len);
 
     // nan' = nan + (x is nan) - (full && old is nan)
     let nan_cnt1 = fb.ins().iadd(nan_cnt, one);
@@ -2498,7 +2669,7 @@ fn emit_sma_step(
 
     // Advance ring position.
     let head_next = fb.ins().iadd_imm_s(head, 1i64);
-    let wraps = fb.ins().icmp_imm_s(IntCC::Equal, head_next, len);
+    let wraps = fb.ins().icmp(IntCC::Equal, head_next, len);
     let zero64 = fb.ins().iconst(types::I64, 0);
     let head2 = fb.ins().select(wraps, zero64, head_next);
     let cnt2 = fb.ins().iadd_imm_s(cnt, 1i64);
@@ -2509,13 +2680,10 @@ fn emit_sma_step(
     fb.ins().store(flags, cnt2, site_ptr, SMA_COUNT);
 
     // out = (cnt2 >= len && nan2 == 0) ? sum / len : NaN
-    let full_now = fb
-        .ins()
-        .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, cnt2, len);
+    let full_now = fb.ins().icmp(IntCC::SignedGreaterThanOrEqual, cnt2, len);
     let has_nan = fb.ins().icmp_imm_s(IntCC::SignedGreaterThan, nan2, 0i64);
     let clear = fb.ins().bxor_imm_s(has_nan, 1i64);
     let ok = fb.ins().band(full_now, clear);
-    let len_f = fb.ins().f64const(len as f64);
     let quot = fb.ins().fdiv(sum2, len_f);
     let nan_out = fb.ins().f64const(CANON_NAN);
     let out = fb.ins().select(ok, quot, nan_out);

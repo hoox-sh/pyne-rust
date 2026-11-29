@@ -261,6 +261,7 @@ fn render(e: &Expr, _min_prec: u8, indent: usize) -> Result<String, UnparseError
             qual_text(&q.qualifier),
             render(&q.value, P_ATOM, indent)?
         )),
+        Expr::Param(p) => Ok(format!("param({:?}, {})", p.name, p.slot)),
         Expr::Specialize(sp) => {
             let base = render_expr(&sp.value, P_ATOM, indent)?;
             let args = match &sp.args {

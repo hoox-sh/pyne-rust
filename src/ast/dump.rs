@@ -252,6 +252,10 @@ fn expr_str(e: &Expr) -> String {
                 ),
             ],
         ),
+        Expr::Param(p) => node(
+            "Param",
+            vec![format!("name={}", p.name), format!("slot={}", p.slot)],
+        ),
         Expr::Call(c) => node(
             "Call",
             vec![

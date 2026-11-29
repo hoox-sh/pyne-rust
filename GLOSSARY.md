@@ -100,6 +100,7 @@ Terms for the experimental Cranelift JIT backend (the `jit` feature, phase 6). U
 - **Fuel** — the per-bar instruction budget (1 unit/bar) enforced inside compiled code; exhaustion exits with a distinct error code (no watchdog or timer — JIT code cannot be interrupted from outside). _Avoid:_ gas, step limit (VM-specific name for the same idea).
 - **Compiled sweep** — a parameter sweep (`SweepSpec` grid) executed on the compiled backend: each cell is specialized (`input.*` → literals), re-lowered, compiled, and run; cells are independent and parallelize across rayon. Row order matches `sweep_ir`; ineligible cells are per-cell `Err` rows. _Avoid:_ native sweep (unqualified).
 - **Input specialization** — the compile-time rewrite of `input.*` calls to literal constants from a sweep axis (`title` → grid value), applied per cell before lowering; the counterpart of the runtime `input_overrides` mechanism for the tier-1 backend. _Avoid:_ input inlining (ambiguous with function inlining).
+- **Runtime-length lane** — a lane whose width is set from `RunState::params` at run start instead of being baked at compile time; `ta.sma`'s window is the only one so far (`Op::TaSmaDyn`). Lets one compiled module serve every cell of a sweep. _Avoid:_ dynamic lane (reserved for a different meaning), parameter lane.
 
 ## Licensing vocabulary
 

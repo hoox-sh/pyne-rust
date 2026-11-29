@@ -14,8 +14,10 @@
 use pyne::eval::{eval_bars_full, Bar, EvalOptions};
 use pyne::ir::{lower_script_bars, verify, Op};
 use pyne::parser::parse;
-use pyne::specialize::specialize_inputs;
-use pyne::sweep::{sweep_ir, sweep_ir_compiled, InputScalar, SweepSpec, SweepSummary};
+use pyne::specialize::{specialize_inputs, specialize_inputs_dynamic};
+use pyne::sweep::{
+    sweep_ir, sweep_ir_compiled, sweep_ir_compiled_params, InputScalar, SweepSpec, SweepSummary,
+};
 
 const SCRIPT: &str = "strategy(\"t\", initial_capital=10000)\nfast_len = input.int(5, \"Fast\")\nslow_len = input.int(20, \"Slow\")\nfast = ta.sma(close, fast_len)\nslow = ta.sma(close, slow_len)\nif ta.crossover(fast, slow)\n    strategy.entry(\"L\", strategy.long)\nif ta.crossunder(fast, slow)\n    strategy.close(\"L\")\nfast\n";
 
@@ -246,6 +248,232 @@ fn compiled_sweep_parallel_matches_serial() {
             _ => panic!("outcome kind mismatch for {:?}", a.params),
         }
     }
+}
+
+fn grid_3x3() -> SweepSpec {
+    SweepSpec {
+        grid: vec![
+            (
+                "Fast".to_string(),
+                vec![
+                    InputScalar::Int(5),
+                    InputScalar::Int(10),
+                    InputScalar::Int(15),
+                ],
+            ),
+            (
+                "Slow".to_string(),
+                vec![
+                    InputScalar::Int(20),
+                    InputScalar::Int(30),
+                    InputScalar::Int(40),
+                ],
+            ),
+        ],
+    }
+}
+
+#[test]
+fn dynamic_param_module_fuses_ta_sma() {
+    let script = parse(SCRIPT).unwrap();
+    let spec = specialize_inputs_dynamic(&script, &["Fast".to_string(), "Slow".to_string()]);
+    let text = pyne::unparse::unparse(&spec).unwrap();
+    eprintln!("--- dynamic param script ---\n{text}");
+    let module = lower_script_bars(&spec).expect("lower");
+    verify(&module).unwrap();
+    assert!(
+        module.code.iter().any(|i| matches!(i.op, Op::TaSmaDyn)),
+        "expected at least one TaSmaDyn op"
+    );
+    assert!(
+        module.code.iter().any(|i| matches!(i.op, Op::LoadParam(_))),
+        "expected LoadParam ops"
+    );
+    // No static fused TaSma left: both SMAs are parameter-driven here.
+    assert!(
+        !module.code.iter().any(|i| matches!(i.op, Op::TaSma)),
+        "no static TaSma expected in the dynamic module"
+    );
+}
+
+#[test]
+fn param_sweep_three_way_parity_3x3() {
+    let script = parse(SCRIPT).unwrap();
+    let bars = bars_n(2_000);
+    let spec = grid_3x3();
+    let opts = EvalOptions::default();
+
+    let rows_vm = sweep_ir(&script, &bars, &spec, "D", &opts);
+    let rows_7b = sweep_ir_compiled(&script, &bars, &spec, "D", &opts);
+    let rows_7c = sweep_ir_compiled_params(&script, &bars, &spec, "D", &opts);
+    assert_eq!(rows_vm.len(), 9);
+    assert_eq!(rows_7b.len(), rows_vm.len());
+    assert_eq!(rows_7c.len(), rows_vm.len());
+    for ((vm_row, a), b) in rows_vm.iter().zip(&rows_7b).zip(&rows_7c) {
+        assert_eq!(vm_row.params, a.params);
+        assert_eq!(vm_row.params, b.params);
+        let vm_out = vm_row.outcome.as_ref().expect("vm cell");
+        let a_out = a.outcome.as_ref().expect("7b cell");
+        let b_out = b.outcome.as_ref().expect("7c cell");
+        let cell: Vec<(String, InputScalar)> = vm_row.params.clone();
+        let specialized = specialize_inputs(&script, &cell);
+        let interp = eval_bars_full(&specialized, &bars).expect("interp cell");
+        let interp_sum = SweepSummary::from(&interp);
+        assert_sweep_summaries_eq(&interp_sum, vm_out, "interp vs vm");
+        assert_sweep_summaries_eq(vm_out, a_out, "vm vs 7b-specialized");
+        assert_sweep_summaries_eq(vm_out, b_out, "vm vs 7c-params");
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn param_sweep_parallel_matches_serial() {
+    let script = parse(SCRIPT).unwrap();
+    let bars = bars_n(2_000);
+    let spec = grid_3x3();
+    let opts = EvalOptions::default();
+    let serial = sweep_ir_compiled_params(&script, &bars, &spec, "D", &opts);
+    let par = pyne::sweep::sweep_ir_compiled_params_parallel(&script, &bars, &spec, "D", &opts);
+    for (a, b) in serial.iter().zip(&par) {
+        assert_eq!(a.params, b.params);
+        match (&a.outcome, &b.outcome) {
+            (Ok(x), Ok(y)) => assert_eq!(x, y, "cell {:?}", a.params),
+            (Err(_), Err(_)) => {}
+            _ => panic!("outcome kind mismatch for {:?}", a.params),
+        }
+    }
+}
+
+#[test]
+fn param_module_contract() {
+    let script = parse(SCRIPT).unwrap();
+    let spec = specialize_inputs_dynamic(&script, &["Fast".to_string(), "Slow".to_string()]);
+    let module = lower_script_bars(&spec).expect("lower");
+    verify(&module).unwrap();
+    let compiled = pyne::jit::CompiledModule::compile(&module).expect("compile");
+    assert_eq!(compiled.param_count(), 2);
+    let bars = bars_n(64);
+    let opts = EvalOptions::default();
+    // wrong arity rejected
+    assert!(compiled.run_with_params(&bars, "D", &opts, &[5.0]).is_err());
+    assert!(compiled
+        .run_with_params(&bars, "D", &opts, &[5.0, 20.0, 30.0])
+        .is_err());
+    // plain run() on a param module is rejected (use run_with_params)
+    assert!(compiled.run(&bars, "D", &opts).is_err());
+    // valid run works
+    assert!(compiled
+        .run_with_params(&bars, "D", &opts, &[5.0, 20.0])
+        .is_ok());
+}
+
+#[test]
+fn param_sweep_out_of_range_length_is_clamped_not_fatal() {
+    // Fast = 0 must clamp to 1 (len 1 SMA == identity); no panic, finite out.
+    let script = parse(SCRIPT).unwrap();
+    let bars = bars_n(256);
+    let spec = SweepSpec {
+        grid: vec![
+            ("Fast".to_string(), vec![InputScalar::Int(0)]),
+            ("Slow".to_string(), vec![InputScalar::Int(20)]),
+        ],
+    };
+    let rows = sweep_ir_compiled_params(&script, &bars, &spec, "D", &EvalOptions::default());
+    assert_eq!(rows.len(), 1);
+    let out = rows[0].outcome.as_ref().expect("cell must succeed");
+    for v in &out.values {
+        match v {
+            pyne::sweep::SweepScalar::Num(f) => assert!(f.is_finite(), "non-finite value"),
+            pyne::sweep::SweepScalar::Na => {}
+            other => panic!("unexpected sweep scalar: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn param_sweep_ineligible_script_yields_err_rows() {
+    // `close + 1.0` is tier-1-ineligible (Add): every cell must be an Err
+    // row and the sweep must not panic.
+    let script =
+        parse("fast_len = input.int(5, \"Fast\")\nfast = ta.sma(close, fast_len) + 1.0\nfast\n")
+            .unwrap();
+    let bars = bars_n(64);
+    let spec = SweepSpec {
+        grid: vec![(
+            "Fast".to_string(),
+            vec![InputScalar::Int(5), InputScalar::Int(10)],
+        )],
+    };
+    let rows = sweep_ir_compiled_params(&script, &bars, &spec, "D", &EvalOptions::default());
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r.outcome.is_err()));
+}
+
+fn fast_slow_report(
+    label: &str,
+    spec: &SweepSpec,
+    script: &pyne::ast::Script,
+    bars: &[Bar],
+) -> (f64, f64, f64, f64) {
+    let opts = EvalOptions::default();
+    let t = std::time::Instant::now();
+    let _ = sweep_ir_compiled_params(script, bars, spec, "D", &opts);
+    let params_ms = t.elapsed().as_secs_f64() * 1e3;
+    let t = std::time::Instant::now();
+    let _ = sweep_ir_compiled(script, bars, spec, "D", &opts);
+    let percell_ms = t.elapsed().as_secs_f64() * 1e3;
+    let t = std::time::Instant::now();
+    let _ = sweep_ir(script, bars, spec, "D", &opts);
+    let vm_ms = t.elapsed().as_secs_f64() * 1e3;
+    // one-off compile cost of the param module
+    let spec_script = specialize_inputs_dynamic(script, &["Fast".to_string(), "Slow".to_string()]);
+    let module = lower_script_bars(&spec_script).unwrap();
+    verify(&module).unwrap();
+    let t = std::time::Instant::now();
+    let _ = pyne::jit::CompiledModule::compile(&module).unwrap();
+    let compile_ms = t.elapsed().as_secs_f64() * 1e3;
+    println!("[{label}] vm {vm_ms:.1} ms | 7b per-cell {percell_ms:.1} ms | 7c params {params_ms:.1} ms (incl. {compile_ms:.3} ms compile)");
+    (vm_ms, percell_ms, params_ms, compile_ms)
+}
+
+#[test]
+#[ignore = "timing probe; run with --release --features jit -- --nocapture"]
+fn phase7c_probe_3x3_10k_bars() {
+    println!("== phase 7c probe: 3x3 grid, 10k bars, 2 vCPU ==");
+    let script = parse(SCRIPT).unwrap();
+    let bars = bars_n(10_000);
+    let spec = grid_3x3();
+    let opts = EvalOptions::default();
+
+    // sanity: parity of the compiled-params sweep on this grid
+    let rows_vm = sweep_ir(&script, &bars, &spec, "D", &opts);
+    let rows_7c = sweep_ir_compiled_params(&script, &bars, &spec, "D", &opts);
+    for (a, b) in rows_vm.iter().zip(&rows_7c) {
+        assert_eq!(a.params, b.params);
+        assert_eq!(
+            a.outcome.as_ref().unwrap().values.len(),
+            b.outcome.as_ref().unwrap().values.len()
+        );
+    }
+
+    // warm both paths once, then report the best of 5 iterations
+    let mut best = (f64::MAX, f64::MAX, f64::MAX, f64::MAX);
+    for _ in 0..5 {
+        let (v, pc, p, c) = fast_slow_report("iter", &spec, &script, &bars);
+        best.0 = best.0.min(v);
+        best.1 = best.1.min(pc);
+        best.2 = best.2.min(p);
+        best.3 = best.3.min(c);
+    }
+    println!(
+        "best-of-5: vm {:.1} ms | 7b per-cell {:.1} ms | 7c params {:.1} ms | compile {:.3} ms",
+        best.0, best.1, best.2, best.3
+    );
+    println!(
+        "7c vs vm: {:.2}x | 7c vs 7b: {:.2}x",
+        best.0 / best.2,
+        best.1 / best.2
+    );
 }
 
 #[test]

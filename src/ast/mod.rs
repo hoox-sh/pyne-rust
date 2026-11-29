@@ -188,6 +188,9 @@ pub enum Expr {
     Once(Box<Once>),
     Qualify(Qualify),
     Specialize(Specialize),
+    /// Compile-time sweep parameter slot (see `Param`); only produced by
+    /// `specialize_inputs_dynamic`, never by the parser.
+    Param(Box<SweepParam>),
 }
 
 impl Expr {
@@ -212,6 +215,7 @@ impl Expr {
             Expr::Once(n) => n.span,
             Expr::Qualify(n) => n.span,
             Expr::Specialize(n) => n.span,
+            Expr::Param(n) => n.span,
         }
     }
 }
@@ -377,6 +381,19 @@ pub struct Specialize {
     pub value: Box<Expr>,
     /// `None` for empty argument lists (`array<>`).
     pub args: Option<Box<Expr>>,
+    pub span: Span,
+}
+
+/// A compile-time sweep parameter reference passed to [`Expr::Param`].
+/// Constructed **only** by `specialize_inputs_dynamic` (never by the
+/// parser): `slot` indexes the parameter block the compiled backend fills
+/// per run (`RunState::params`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SweepParam {
+    /// Axis title, kept for diagnostics.
+    pub name: String,
+    /// Index into the run's parameter block (`RunState::params`).
+    pub slot: u32,
     pub span: Span,
 }
 

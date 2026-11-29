@@ -339,6 +339,132 @@ mod compiled_parallel {
 #[cfg(all(feature = "jit", feature = "parallel"))]
 pub use compiled_parallel::sweep_ir_compiled_parallel;
 
+/// Compile the script **once** for the whole grid and run one instance per
+/// cell, feeding the `input.*` values for that cell through the runtime
+/// parameter block (`CompiledModule::run_with_params`) instead of recompiling
+/// per cell. Axes must be numeric (`Int`/`Float`/`Bool`); a `Str`/`Color`
+/// axis makes every cell an `Err` row with an explanatory message (the VM
+/// sweep path remains the fallback for those). Row order matches `sweep_ir`;
+/// parameter slots follow axis declaration order.
+///
+/// Ineligible scripts produce `Err` rows for **every** cell rather than
+/// falling back mid-grid; use [`sweep_ir`] for those.
+#[cfg(feature = "jit")]
+pub fn sweep_ir_compiled_params(
+    script: &crate::ast::Script,
+    bars: &[crate::eval::Bar],
+    spec: &SweepSpec,
+    timeframe: &str,
+    options: &crate::eval::EvalOptions,
+) -> Vec<SweepRow> {
+    let axes: Vec<String> = spec.grid.iter().map(|(t, _)| t.clone()).collect();
+    let specialized = crate::specialize::specialize_inputs_dynamic(script, &axes);
+    let compiled = build_params_module(&specialized);
+    let cells = spec.cells();
+    match compiled {
+        Err(e) => cells
+            .into_iter()
+            .map(|cell| SweepRow {
+                params: cell,
+                outcome: Err(EvalError {
+                    message: e.message.clone(),
+                    span: e.span,
+                }),
+            })
+            .collect(),
+        Ok(compiled) => cells
+            .into_iter()
+            .map(|cell| {
+                let outcome = cell_params(&cell).and_then(|params| {
+                    let out = compiled.run_with_params(bars, timeframe, options, &params)?;
+                    Ok(SweepSummary::from(&out))
+                });
+                SweepRow {
+                    params: cell,
+                    outcome,
+                }
+            })
+            .collect(),
+    }
+}
+
+#[cfg(feature = "jit")]
+fn build_params_module(
+    specialized: &crate::ast::Script,
+) -> Result<crate::jit::CompiledModule, EvalError> {
+    let module = crate::ir::lower_script_bars(specialized).map_err(EvalError::from)?;
+    crate::ir::verify(&module).map_err(EvalError::from)?;
+    Ok(crate::jit::CompiledModule::compile(&module)?)
+}
+
+#[cfg(feature = "jit")]
+fn cell_params(cell: &[(String, InputScalar)]) -> Result<Vec<f64>, EvalError> {
+    cell.iter()
+        .map(|(title, v)| match v {
+            InputScalar::Int(i) => Ok(*i as f64),
+            InputScalar::Float(f) => Ok(*f),
+            InputScalar::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
+            other => Err(EvalError {
+                message: format!(
+                    "axis `{title}`: compiled parametrized sweeps support numeric axes only (got {other:?})"
+                ),
+                span: None,
+            }),
+        })
+        .collect()
+}
+
+#[cfg(all(feature = "jit", feature = "parallel"))]
+mod compiled_params_parallel {
+    use super::*;
+
+    /// Parallel variant of [`sweep_ir_compiled_params`]: the single compiled
+    /// module is shared read-only across rayon workers; per-cell state lives
+    /// entirely inside `run_with_params` (fresh `RunState` per call), so no
+    /// synchronization is needed. Row order matches `sweep_ir`.
+    pub fn sweep_ir_compiled_params_parallel(
+        script: &crate::ast::Script,
+        bars: &[crate::eval::Bar],
+        spec: &SweepSpec,
+        timeframe: &str,
+        options: &crate::eval::EvalOptions,
+    ) -> Vec<SweepRow> {
+        use rayon::prelude::*;
+
+        let axes: Vec<String> = spec.grid.iter().map(|(t, _)| t.clone()).collect();
+        let specialized = crate::specialize::specialize_inputs_dynamic(script, &axes);
+        let cells = spec.cells();
+        // CompiledModule is not Sync (Cranelift internals), so each rayon
+        // worker builds its own copy, once per sweep (not once per cell).
+        // Cells are then independent: each run owns its `RunState`.
+        cells
+            .into_par_iter()
+            .map_init(
+                || super::build_params_module(&specialized),
+                |module, cell| {
+                    let outcome = super::cell_params(&cell).and_then(|params| {
+                        let out = module
+                            .as_ref()
+                            .map_err(|e| EvalError {
+                                message: e.message.clone(),
+                                span: e.span,
+                            })
+                            .and_then(|m| m.run_with_params(bars, timeframe, options, &params))?;
+                        Ok(SweepSummary::from(&out))
+                    });
+                    SweepRow {
+                        params: cell,
+                        outcome,
+                    }
+                },
+            )
+            .collect()
+    }
+}
+
+#[cfg(all(feature = "jit", feature = "parallel"))]
+pub use compiled_params_parallel::sweep_ir_compiled_params_parallel;
+
 #[cfg(feature = "parallel")]
 pub use parallel::sweep_ir_parallel;
 

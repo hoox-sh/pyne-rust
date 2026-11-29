@@ -1796,6 +1796,12 @@ impl<'m> Vm<'m> {
                         }
                     }
                 }
+                Op::TaSmaDyn | Op::LoadParam(_) => {
+                    return Err(EvalError {
+                        message: "sweep-parameter ops require the compiled backend (backend=compiled/jit); run the constant-specialized script on the VM instead".to_string(),
+                        span: Some(span),
+                    });
+                }
                 Op::Trap => {
                     return Err(EvalError {
                         message: module.strings[ins.a as usize].clone(),

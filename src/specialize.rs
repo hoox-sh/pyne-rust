@@ -87,11 +87,20 @@ fn input_title(call: &Call) -> Option<String> {
     }
 }
 
+/// What an input should be rewritten to.
+#[derive(Clone)]
+enum Repl {
+    /// Literal constant (approach A: fully specialized per cell).
+    Const(ConstantValue),
+    /// Compile-time parameter slot (approach B: runtime length lanes).
+    Param(u32, String),
+}
+
 struct Rewriter<'a> {
-    /// title -> constant (for inline replacement of the input call itself)
-    by_title: HashMap<&'a str, &'a InputScalar>,
-    /// variable name -> constant (for uses of the bound variable)
-    by_name: HashMap<String, ConstantValue>,
+    /// title -> replacement (for inline replacement of the input call itself)
+    by_title: HashMap<&'a str, &'a Repl>,
+    /// variable name -> replacement (for uses of the bound variable)
+    by_name: HashMap<String, Repl>,
 }
 
 impl<'a> Rewriter<'a> {
@@ -103,13 +112,24 @@ impl<'a> Rewriter<'a> {
         })
     }
 
+    fn repl_expr(&self, r: &Repl, span: crate::lexer::Span) -> Expr {
+        match r {
+            Repl::Const(c) => self.const_expr(c, span),
+            Repl::Param(slot, name) => Expr::Param(Box::new(crate::ast::SweepParam {
+                name: name.clone(),
+                slot: *slot,
+                span,
+            })),
+        }
+    }
+
     fn rewrite_expr(&mut self, e: &mut Expr, in_target: bool) {
         match e {
             Expr::Name(n) => {
                 if !in_target {
-                    if let Some(c) = self.by_name.get(&n.id) {
+                    if let Some(r) = self.by_name.get(&n.id).cloned() {
                         let span = n.span;
-                        *e = self.const_expr(&c.clone(), span);
+                        *e = self.repl_expr(&r, span);
                     }
                 }
             }
@@ -124,11 +144,11 @@ impl<'a> Rewriter<'a> {
             Expr::Call(c) => {
                 if let Some(kind) = input_kind(c) {
                     if let Some(title) = input_title(c) {
-                        if let Some(ov) = self.by_title.get(title.as_str()) {
-                            let constant = constant_of(ov);
+                        if let Some(r) = self.by_title.get(title.as_str()) {
+                            let repl = (*r).clone();
                             let span = c.span;
                             let _ = kind;
-                            *e = self.const_expr(&constant, span);
+                            *e = self.repl_expr(&repl, span);
                             return;
                         }
                     }
@@ -219,6 +239,7 @@ impl<'a> Rewriter<'a> {
                 }
             }
             Expr::Qualify(q) => self.rewrite_expr(&mut q.value, false),
+            Expr::Param(_) => {}
             Expr::Specialize(sp) => {
                 self.rewrite_expr(&mut sp.value, false);
                 if let Some(a) = &mut sp.args {
@@ -281,15 +302,8 @@ impl<'a> Rewriter<'a> {
 
 /// Pass 1: find `name = input.<kind>(...)` bindings whose input's title is
 /// overridden.
-fn collect_names(
-    script: &Script,
-    by_title: &HashMap<String, ConstantValue>,
-) -> HashMap<String, ConstantValue> {
-    fn visit(
-        stmts: &[Stmt],
-        by_title: &HashMap<String, ConstantValue>,
-        out: &mut HashMap<String, ConstantValue>,
-    ) {
+fn collect_names(script: &Script, by_title: &HashMap<String, Repl>) -> HashMap<String, Repl> {
+    fn visit(stmts: &[Stmt], by_title: &HashMap<String, Repl>, out: &mut HashMap<String, Repl>) {
         for s in stmts {
             match s {
                 Stmt::Assign(a) => {
@@ -332,11 +346,7 @@ fn collect_names(
             }
         }
     }
-    fn visit_expr(
-        e: &Expr,
-        by_title: &HashMap<String, ConstantValue>,
-        out: &mut HashMap<String, ConstantValue>,
-    ) {
+    fn visit_expr(e: &Expr, by_title: &HashMap<String, Repl>, out: &mut HashMap<String, Repl>) {
         match e {
             Expr::Call(c) => {
                 // Inline `input.int(..., "Fast")` used directly (not bound to a name):
@@ -411,6 +421,7 @@ fn collect_names(
                 visit(&o.body, by_title, out);
             }
             Expr::Qualify(q) => visit_expr(&q.value, by_title, out),
+            Expr::Param(_) => {}
             Expr::Specialize(sp) => {
                 visit_expr(&sp.value, by_title, out);
                 if let Some(a) = &sp.args {
@@ -428,28 +439,45 @@ fn collect_names(
 /// one) whose `title` appears in `overrides` becomes the override constant.
 /// Scripts without matching inputs are returned unchanged (cloned).
 pub fn specialize_inputs(script: &Script, overrides: &[(String, InputScalar)]) -> Script {
-    let by_title: HashMap<String, ConstantValue> = overrides
+    let repls: HashMap<String, Repl> = overrides
         .iter()
-        .map(|(k, v)| (k.clone(), constant_of(v)))
+        .map(|(k, v)| (k.clone(), Repl::Const(constant_of(v))))
         .collect();
-    let by_name = collect_names(script, &by_title);
+    specialize_with(script, repls, true)
+}
+
+/// Rewrite `input.*` calls whose `title` is in `axes` into [`crate::ast::Expr::Param`]
+/// references to the parameter slot with the same index in `axes`. The result
+/// must run on a backend filled with one f64 per axis (`RunState::params`).
+/// Binding declarations are dropped (all uses become direct `Param` nodes),
+/// like the constant specialization.
+pub fn specialize_inputs_dynamic(script: &Script, axes: &[String]) -> Script {
+    let repls: HashMap<String, Repl> = axes
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.clone(), Repl::Param(i as u32, t.clone())))
+        .collect();
+    // Bindings must be dropped so uses are *directly* `Param` nodes —
+    // the fused `ta.*` matcher requires a literal or param at the argument
+    // position, not a name bound to one.
+    specialize_with(script, repls, true)
+}
+
+fn specialize_with(script: &Script, repls: HashMap<String, Repl>, drop_decl: bool) -> Script {
+    let by_name = collect_names(script, &repls);
     let mut out = script.clone();
-    let by_title_ref: HashMap<&str, &InputScalar> =
-        overrides.iter().map(|(k, v)| (k.as_str(), v)).collect();
-    let mut rw = Rewriter {
-        by_title: by_title_ref.clone(),
-        by_name,
-    };
-    // Drop the declaration itself when it is exactly `name = input.<kind>(...)`
-    // and its input is specialized: all uses were rewritten to constants, so
-    // the statement would only emit a dead (and possibly non-float, i.e.
-    // tier-1-ineligible) global store. Exported declarations are kept —
-    // dropping an export would change the script's contract; the cell then
-    // fails to compile and falls back on the caller.
-    out.body = std::mem::take(&mut out.body)
-        .into_iter()
-        .filter(|s| !is_specialized_input_declaration(s, &by_title_ref))
-        .collect();
+    let by_title: HashMap<&str, &Repl> = repls.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    let mut rw = Rewriter { by_title, by_name };
+    // Drop the declaration when every use was rewritten to a constant (a
+    // dead store of a non-float global is tier-1-ineligible). Kept in the
+    // dynamic case (the store is an eligible F64 `LoadParam`) and for
+    // exported declarations.
+    if drop_decl {
+        out.body = std::mem::take(&mut out.body)
+            .into_iter()
+            .filter(|s| !matches_named_input_decl(s, &repls))
+            .collect();
+    }
     for stmt in &mut out.body {
         rw.rewrite_stmt(stmt);
     }
@@ -458,10 +486,7 @@ pub fn specialize_inputs(script: &Script, overrides: &[(String, InputScalar)]) -
 
 /// True for `name = input.<kind>(...)` where the call's title is being
 /// specialized (and the statement is not an export).
-fn is_specialized_input_declaration(
-    s: &Stmt,
-    by_title: &std::collections::HashMap<&str, &InputScalar>,
-) -> bool {
+fn matches_named_input_decl(s: &Stmt, by_title: &std::collections::HashMap<String, Repl>) -> bool {
     let Stmt::Assign(a) = s else { return false };
     if a.export.is_some() {
         return false;
@@ -476,7 +501,7 @@ fn is_specialized_input_declaration(
         return false;
     }
     match input_title(c) {
-        Some(t) => by_title.contains_key(t.as_str()),
+        Some(t) => by_title.contains_key(&t),
         None => false,
     }
 }

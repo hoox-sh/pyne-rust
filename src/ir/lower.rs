@@ -1200,6 +1200,10 @@ impl Lowerer {
                 self.emit(Op::Const(k), k, c.span);
                 Ok(())
             }
+            Expr::Param(p) => {
+                self.emit(Op::LoadParam(p.slot), p.slot, p.span);
+                Ok(())
+            }
             Expr::Name(n) => {
                 if n.id == "na" {
                     let k = self.intern_const(Value::Na)?;
@@ -1620,13 +1624,23 @@ impl Lowerer {
                 if call.args.len() != 2 {
                     return None;
                 }
-                let len = int_len(&call.args[1].value)?;
-                let op = match attr.attr.as_str() {
-                    "sma" => crate::ir::Op::TaSma,
-                    "ema" => crate::ir::Op::TaEma,
-                    _ => crate::ir::Op::TaRsi,
-                };
-                Some((op, len))
+                if let Some(len) = int_len(&call.args[1].value) {
+                    let op = match attr.attr.as_str() {
+                        "sma" => crate::ir::Op::TaSma,
+                        "ema" => crate::ir::Op::TaEma,
+                        _ => crate::ir::Op::TaRsi,
+                    };
+                    return Some((op, len));
+                }
+                // `ta.sma(src, param)` — sweep-parameter length, loaded at
+                // runtime. `a` carries the param slot in the caller and is
+                // ignored by TaSmaDyn.
+                if attr.attr == "sma" {
+                    if let crate::ast::Expr::Param(p) = &call.args[1].value {
+                        return Some((crate::ir::Op::TaSmaDyn, p.slot));
+                    }
+                }
+                None
             }
             "crossover" | "crossunder" => {
                 if call.args.len() != 2 {
@@ -1653,6 +1667,12 @@ impl Lowerer {
     ) -> Result<(), IrError> {
         let (op, len) = fused;
         match op {
+            crate::ir::Op::TaSmaDyn => {
+                // Push source, then the parameter (stack: [src, len]).
+                self.expr(&call.args[0].value)?;
+                self.emit(crate::ir::Op::LoadParam(len), len, call.span);
+                self.emit(crate::ir::Op::TaSmaDyn, 0, call.span);
+            }
             crate::ir::Op::TaSma | crate::ir::Op::TaEma | crate::ir::Op::TaRsi => {
                 // Only arg0 (the source) is evaluated; the length is baked
                 // into the operand. Stack effect: pop 1, push 1.
@@ -1933,6 +1953,7 @@ fn node_kind(e: &Expr) -> &'static str {
         Expr::ForIn(_) => "for-in loop",
         Expr::While(_) => "while loop",
         Expr::Specialize(_) | Expr::Qualify(_) => "qualified type",
+        Expr::Param(_) => "sweep parameter",
     }
 }
 
