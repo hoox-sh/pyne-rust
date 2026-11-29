@@ -38,7 +38,7 @@ arithmetic on floats (`Add`/`Sub`/…), arrays, loops, UDTs, methods,
 | `ta.rsi(close, 14)` vs VM | **8.17×** |
 | `ta.sma(close, 14)` vs VM | **8.22×** (commit-time) / **8.41×** (recovery re-run) |
 | `ta.crossover(ta.sma(10), ta.sma(30))` | **10.05× / 9.79×** |
-| `sma_cross_strategy` end-to-end | **8.84×** (implementer, VM 755.8 → 85.5 ns/bar; recorded in the 6c bench proof) · **8.89×** (re-run on this branch at `ccfa3bb`, proof `65ba8582-ac1e-47b1-ac2f-d2d1122c2f86`) · 8.83–9.04× (three checker re-runs, bit-exact, reported on the 6d card; no artifact of theirs cited here) |
+| `sma_cross_strategy` end-to-end | **8.84×** (implementer, 6c bench proof) · **8.89×** (re-run on the 6d branch, proof `65ba8582-ac1e-47b1-ac2f-d2d1122c2f86`) · **8.99×** (7a re-measure, cranelift `opt_level=speed`, same bit-exact gate) · 8.83–9.04× (three checker re-runs, reported on the 6d card) |
 
 Three-way parity (interpreter ↔ VM ↔ compiled) is **bit-exact**, incl. NaN
 and the full strategy ledger (trade prices/qty/ids, equity curve,
@@ -88,6 +88,15 @@ PYNE_BACKEND=vm      cargo test --features jit    # VM only
 Default (`cargo build`, `cargo test`) is the VM; the `jit` feature is
 **default-off**, pinned Cranelift `=0.135.10`, `rust-version = "1.95.0"`
 (see `rust-toolchain.toml`).
+
+## Compiler flags (recorded)
+
+`enable_nan_canonicalization=true` (required for bit-exactness),
+`opt_level=speed`, `enable_alias_analysis=true` (cranelift 0.135 default),
+`enable_verifier=false` in release builds (kept on in debug/tests).
+No unrolling/prefetch tricks; the remaining time is the JIT↔FFI skeleton.
+Cranelift `=0.135.10`; host ISA detected via `cranelift-native`; see
+`pyne::jit::isa_report()`.
 
 ## What is NOT claimed
 

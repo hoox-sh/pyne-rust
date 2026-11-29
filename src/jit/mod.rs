@@ -38,6 +38,18 @@ pub(crate) fn native_isa() -> Result<OwnedTargetIsa, String> {
     flags
         .set(NAN_CANONICALIZATION_FLAG, "true")
         .map_err(|e| format!("could not set {NAN_CANONICALIZATION_FLAG}: {e}"))?;
+    // Cranelift's default opt_level is `none`; ask for the optimizing
+    // pipeline for the hot bar loop.
+    flags
+        .set("opt_level", "speed")
+        .map_err(|e| format!("could not set opt_level: {e}"))?;
+    // The verifier is a compile-time check; keep it for debug/test builds,
+    // skip it for optimized ones.
+    #[cfg(not(debug_assertions))]
+    flags
+        .set("enable_verifier", "false")
+        .map_err(|e| format!("could not set enable_verifier: {e}"))?;
+    // enable_alias_analysis defaults to true in cranelift 0.135 — left as-is.
     let builder = cranelift_native::builder()?;
     builder
         .finish(settings::Flags::new(flags))
@@ -49,10 +61,11 @@ pub(crate) fn native_isa() -> Result<OwnedTargetIsa, String> {
 pub fn isa_report() -> String {
     match native_isa() {
         Ok(isa) => format!(
-            "triple={} arch={} {}=true crate=cranelift-0.135.10",
+            "triple={} arch={} {}=true opt_level=speed enable_alias_analysis=true enable_verifier={} crate=cranelift-0.135.10",
             isa.triple(),
             std::env::consts::ARCH,
-            NAN_CANONICALIZATION_FLAG
+            NAN_CANONICALIZATION_FLAG,
+            if cfg!(not(debug_assertions)) { "false (release)" } else { "true (debug)" }
         ),
         Err(e) => format!("unavailable: {e}"),
     }
