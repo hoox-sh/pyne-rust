@@ -38,7 +38,7 @@ arithmetic on floats (`Add`/`Sub`/…), arrays, loops, UDTs, methods,
 | `ta.rsi(close, 14)` vs VM | **8.17×** |
 | `ta.sma(close, 14)` vs VM | **8.22×** (commit-time) / **8.41×** (recovery re-run) |
 | `ta.crossover(ta.sma(10), ta.sma(30))` | **10.05× / 9.79×** |
-| `sma_cross_strategy` end-to-end | **8.84×** (implementer, VM 755.8 → 85.5 ns/bar); **9.13×** (checker re-measure) |
+| `sma_cross_strategy` end-to-end | **8.84×** (implementer, VM 755.8 → 85.5 ns/bar; recorded in the 6c bench proof) · **8.89×** (re-run on this branch at `ccfa3bb`, proof `65ba8582-ac1e-47b1-ac2f-d2d1122c2f86`) · 8.83–9.04× (three checker re-runs, bit-exact, reported on the 6d card; no artifact of theirs cited here) |
 
 Three-way parity (interpreter ↔ VM ↔ compiled) is **bit-exact**, incl. NaN
 and the full strategy ledger (trade prices/qty/ids, equity curve,
