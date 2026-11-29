@@ -146,7 +146,7 @@ pub struct SweepSpec {
 
 impl SweepSpec {
     /// All grid cells in deterministic order (last axis fastest).
-    pub(crate) fn cells(&self) -> Vec<Vec<(String, InputScalar)>> {
+    pub fn cells(&self) -> Vec<Vec<(String, InputScalar)>> {
         let mut cells = vec![Vec::new()];
         for (name, values) in &self.grid {
             let mut next = Vec::with_capacity(cells.len() * values.len().max(1));
@@ -294,6 +294,50 @@ pub fn sweep_ir_compiled(
         })
         .collect()
 }
+
+#[cfg(all(feature = "jit", feature = "parallel"))]
+mod compiled_parallel {
+    //! Parallel compiled sweep: cells are independent (each specializes,
+    //! lowers, compiles and runs its own module), so a plain `par_iter`
+    //! with ordered collection matches `sweep_ir_parallel`'s contract:
+    //! deterministic grid order, per-cell errors become `Err` rows.
+    use super::*;
+
+    pub fn sweep_ir_compiled_parallel(
+        script: &crate::ast::Script,
+        bars: &[crate::eval::Bar],
+        spec: &SweepSpec,
+        timeframe: &str,
+        options: &crate::eval::EvalOptions,
+    ) -> Vec<SweepRow> {
+        use rayon::prelude::*;
+
+        let cells = spec.cells();
+        cells
+            .par_iter()
+            .map(|cell| {
+                let outcome = (|| {
+                    let specialized = crate::specialize::specialize_inputs(script, cell);
+                    let module =
+                        crate::ir::lower_script_bars(&specialized).map_err(EvalError::from)?;
+                    crate::ir::verify(&module).map_err(EvalError::from)?;
+                    let compiled = crate::jit::CompiledModule::compile(&module)?;
+                    let mut opts = options_for_cell(options, cell);
+                    opts.input_overrides.clear();
+                    let out = compiled.run(bars, timeframe, &opts)?;
+                    Ok(SweepSummary::from(&out))
+                })();
+                SweepRow {
+                    params: cell.clone(),
+                    outcome,
+                }
+            })
+            .collect()
+    }
+}
+
+#[cfg(all(feature = "jit", feature = "parallel"))]
+pub use compiled_parallel::sweep_ir_compiled_parallel;
 
 #[cfg(feature = "parallel")]
 pub use parallel::sweep_ir_parallel;

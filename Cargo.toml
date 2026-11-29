@@ -50,6 +50,10 @@ required-features = ["jit"]
 name = "jit_strategy"
 harness = false
 required-features = ["jit"]
+[[bench]]
+name = "sweep_bench"
+harness = false
+required-features = ["jit", "parallel"]
 
 # Phase 2b-2a: release profile. No `panic = "abort"` (tests and error paths
 # rely on unwinding). `target-cpu=native` is deliberately NOT set here; for a

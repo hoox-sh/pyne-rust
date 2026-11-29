@@ -89,6 +89,30 @@ Default (`cargo build`, `cargo test`) is the VM; the `jit` feature is
 **default-off**, pinned Cranelift `=0.135.10`, `rust-version = "1.95.0"`
 (see `rust-toolchain.toml`).
 
+## Compiled sweeps
+
+`sweep_ir_compiled` (feature `jit`) and `sweep_ir_compiled_parallel`
+(features `jit` + `parallel`) run the phase-5b parameter sweep with the
+compiled backend: each cell's `input.*` calls whose title matches a grid
+axis are replaced by literal constants (**input specialization**), the
+script is re-lowered per cell, the fused `ta.*` ops re-emerge, and the cell
+compiles to tier 1. Rows stay grid-ordered; a cell that fails to compile
+becomes an `Err` row — it never aborts the sweep, and the caller chooses
+the fallback (exactly like `Auto` vs `Compiled`). Bit-exact parity with
+the VM (with overrides) was verified on all 100 cells of the reference
+10×10 grid (interpreter ≡ VM ≡ compiled, values + strategy ledger).
+
+Measured (2 vCPUs, 10×10 grid, 10k bars, medians): VM serial ≈ 1.28–1.30 s;
+VM parallel ≈ 0.64 s; compiled serial ≈ 0.10–0.12 s; compiled parallel
+≈ 54 ms. **Compiled vs VM: ≈10–13× serial, ≈12× parallel.** Compile+lower
+is ≈0.66 ms of the ≈1 ms per-cell cost; per-cell run ≈0.36–0.81 ms.
+Projection to 8 cores (assuming 75–100% parallel efficiency, memory
+bandwidth not saturated): VM ≈ 180–220 ms, compiled ≈ 15–25 ms. See
+`.oo/perf/phase7b-compiled-sweeps.md` for raw numbers and assumptions.
+
+No 50M claim is made. The win is an aggregate-sweep effect, not a new
+per-bar hot-path record.
+
 ## Compiler flags (recorded)
 
 `enable_nan_canonicalization=true` (required for bit-exactness),

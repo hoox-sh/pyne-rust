@@ -188,6 +188,66 @@ fn ineligible_cell_is_an_error_row_not_an_abort() {
     assert!(vm_rows.iter().all(|r| r.outcome.is_ok()));
 }
 
+fn grid_10x10() -> SweepSpec {
+    SweepSpec {
+        grid: vec![
+            (
+                "Fast".to_string(),
+                (1..=10).map(|i| InputScalar::Int(i * 5)).collect(),
+            ),
+            (
+                "Slow".to_string(),
+                (1..=10).map(|i| InputScalar::Int(10 + i * 10)).collect(),
+            ),
+        ],
+    }
+}
+
+#[test]
+fn compiled_sweep_100_cells_three_way() {
+    let script = parse(SCRIPT).unwrap();
+    let bars = bars_n(2_000);
+    let spec = grid_10x10();
+    assert_eq!(spec.cells().len(), 100);
+    let opts = EvalOptions::default();
+
+    let rows_vm = sweep_ir(&script, &bars, &spec, "D", &opts);
+    let rows_jit = sweep_ir_compiled(&script, &bars, &spec, "D", &opts);
+    assert_eq!(rows_vm.len(), 100);
+    assert_eq!(rows_jit.len(), 100);
+    for (vm_row, jit_row) in rows_vm.iter().zip(&rows_jit) {
+        assert_eq!(vm_row.params, jit_row.params, "grid order");
+        let vm_out = vm_row.outcome.as_ref().expect("vm cell");
+        let jit_out = jit_row.outcome.as_ref().expect("compiled cell");
+        let cell: Vec<(String, InputScalar)> = vm_row.params.clone();
+        let specialized = specialize_inputs(&script, &cell);
+        let interp = eval_bars_full(&specialized, &bars).expect("interp cell");
+        let interp_sum = SweepSummary::from(&interp);
+        assert_sweep_summaries_eq(&interp_sum, vm_out, "interp vs vm");
+        assert_sweep_summaries_eq(vm_out, jit_out, "vm vs compiled");
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn compiled_sweep_parallel_matches_serial() {
+    let script = parse(SCRIPT).unwrap();
+    let bars = bars_n(2_000);
+    let spec = grid_10x10();
+    let opts = EvalOptions::default();
+    let serial = sweep_ir_compiled(&script, &bars, &spec, "D", &opts);
+    let parallel = pyne::sweep::sweep_ir_compiled_parallel(&script, &bars, &spec, "D", &opts);
+    assert_eq!(serial.len(), parallel.len());
+    for (a, b) in serial.iter().zip(&parallel) {
+        assert_eq!(a.params, b.params, "grid order");
+        match (&a.outcome, &b.outcome) {
+            (Ok(x), Ok(y)) => assert_eq!(x, y, "cell {:?}", a.params),
+            (Err(_), Err(_)) => {}
+            _ => panic!("outcome kind mismatch for {:?}", a.params),
+        }
+    }
+}
+
 #[test]
 #[ignore = "timing probe; run with --release --features jit -- --nocapture"]
 fn phase7b_probe_3x3_10k_bars() {
