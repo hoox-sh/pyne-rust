@@ -56,8 +56,9 @@ hard error. See [Security](/pyne-rust/docs/devops/security).
 
 ## Does `request.security` fetch data?
 
-No. It is a validating stub that returns an `na` series. There is no foreign
-feed, no network, and no symbol mapping. See
+`request.security` is implemented against a host `RequestProvider`. With the
+default no-op provider it returns an `na` series; there is no bundled data feed,
+network, or symbol mapping. See
 [Missing features](/pyne-rust/docs/reference/missing-features).
 
 ## Does it render charts?

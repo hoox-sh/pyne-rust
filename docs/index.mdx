@@ -121,7 +121,7 @@ audit; the checked-in goldens and `okf/log.md` remain the per-construct record.
 | Not this | Why |
 | --- | --- |
 | A TradingView-compatible chart | The engine records plots, lines, labels, and tables; a host renders them. |
-| A market-data client | `request.security` is a validating stub that returns an `na` series. |
+| A bundled market-data client | `request.security` is implemented against a host `RequestProvider`; the default no-op provider returns an `na` series. No feed or network is bundled. |
 | A script sandbox | The VM is the sandbox of record; the compiled backend is for trusted, first-party scripts only. |
 | A CLI product | `pyne-bench` is a benchmark harness shipped with the crate, not a user-facing command. |
 | A fork of the grammar | The grammar and goldens come from PYNE; divergence is a bug in Rust. |

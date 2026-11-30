@@ -65,7 +65,7 @@ flowchart LR
   PINE --> PART["partial"]
   PINE --> MISS["missing"]
   HAVE --> OK["works"]
-  PART --> ERR["clear error or stub"]
+  PART --> ERR["clear error"]
   MISS --> ERR
 ```
 
@@ -79,9 +79,8 @@ supported-list message, never return a silently wrong value.
 | LSP / editor | Language server, completions, diagnostics protocol | Out of scope in `docs/port/PLAN.md` |
 | Charts / rendering | Any renderer or backend | Records only: plots, lines, labels, tables |
 | Package registry | Remote library resolution | Local `library_paths` only; no network |
-| `request.*` | Foreign symbol data | `request.security` is a validating stub returning an `na` series |
+| `request.*` | Bundled data feed/network | `request.security` is implemented against a host `RequestProvider`; the default no-op provider returns an `na` series. `footprint` is host-dependent |
 | Maps / matrices | `map.*`, `matrix.*` runtime | Collection annotations parse and are accepted as no-ops |
-| `strategy.order` / `cancel` / `cancel_all` | Those calls | Clear `not implemented` `EvalError` |
 | `strategy.entry` limit/stop | Resting entry orders | Market orders only; `limit`/`stop`/`qty_percent` error |
 | `strategy.exit` trailing | `trail_price`, `trail_points`, `trail_offset` | Clear `not implemented` error |
 | Strategy costs | Commission, slippage, margin, leverage | Accepted in the declaration and not applied; fills are commission-free |
@@ -128,8 +127,9 @@ rg -n 'Out of scope' docs/port/PLAN.md
 
 1. A missing construct errors with a span or a supported-list message; it never
    returns a plausible wrong value.
-2. `request.security` returns an `na` series, not an error, because real scripts
-   call it and expect a series shape.
+2. `request.security` is implemented against a host `RequestProvider`. With the
+   default no-op provider it returns an `na` series, not an error; there is no
+   bundled feed or network.
 3. `strategy` costs are recorded but not applied. Do not use the ledger as a
    cost-accurate backtest.
 4. Drawing records are per run and never garbage-collected; a host that renders
@@ -146,10 +146,10 @@ rg -n 'Out of scope' docs/port/PLAN.md
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `unknown member` with a supported list | The builtin is not implemented | Use a supported name or implement it |
-| `not implemented (slice ...)` | A known but unimplemented strategy path | Use market entries/exits or wait for the slice |
+| `not implemented (slice ...)` | A known but unimplemented path (e.g. trailing exits) | Use a supported path or wait for the slice |
 | `enum declarations are out of scope` | Enum evaluation is missing | Use constants or a UDT |
 | `export type is not supported by the IR` | IR export gap | Run the interpreter path or avoid `export type` |
-| `request.security` returns `na` | It is a stub | Supply data outside the engine |
+| `request.security` returns `na` | The default no-op `RequestProvider` is active | Pass a host `RequestProvider`; no feed or network is bundled |
 
 ## See also
 
