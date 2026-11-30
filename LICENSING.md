@@ -16,3 +16,14 @@ embedding and for use in closed-source products under a separate agreement.
 the combined license expression for this repository is
 `AGPL-3.0-or-later OR LicenseRef-Commercial`.
 Contact the project owner to discuss a commercial license.
+
+## Contributions
+
+Contributions are accepted under the [Contributor License Agreement](CLA.md).
+The CLA lets the Maintainer relicense accepted contributions under both
+`AGPL-3.0-or-later` and `LicenseRef-Commercial`, so the project can keep
+offering the same dual license to everyone. Contributors retain copyright in
+their contributions and grant the Maintainer the rights needed to distribute
+the project under either license. Signatures are recorded in
+[`CLA-SIGNATURES.md`](CLA-SIGNATURES.md); a pull request cannot merge until the
+signature is recorded.
