@@ -16,8 +16,8 @@ All notable changes to pyne-rust are documented here.
 
 - **Honest parity baseline** — `PARITY.md` and the public
   `docs/reference/missing-features.mdx` page record the gap: of PYNE 0.7.6's
-  942 registered builtins, 325 are implemented, 3 are registered-but-stubbed,
-  394 are missing, 25 are host-dependent, and 195 are out of scope. The 0.1.0
+  942 registered builtins, 343 are implemented, 0 are registered-but-stubbed,
+  379 are missing, 25 are host-dependent, and 195 are out of scope. The 0.1.0
   release is gated on the implementation plan, not on this baseline.
 - **Lexer** — hand-written port of PYNE's Pine Script v6 lexer and
   `PinescriptLexerBase` indentation protocol. Default, hidden, and comment
@@ -67,7 +67,7 @@ All notable changes to pyne-rust are documented here.
 - **Benchmark harness** — `pyne-bench` with corpus, JSON/CSV or synthetic bars,
   interpreter/IR backends, an opaque baseline command, a parity gate that
   withholds timings on mismatch, and JSON reports.
-- **Tests and goldens** — 2,040 tests in the default feature set and 2,111 with
+- **Tests and goldens** — 2,110 tests in the default feature set and 2,181 with
   `--all-features` (3 ignored timing gates); lexer, AST, scalar, and builtin
   goldens (244 builtin cases); allocation and
   performance suites; CI for the four feature combinations, allocation count,

@@ -36,22 +36,24 @@ audit plus `src/`, `docs/port/PLAN.md`, and `okf/log.md`.
 
 ## Live parity snapshot
 
-Against PYNE 0.7.6's **942** registered builtins, **325** are implemented,
-**3** are registered-but-stubbed (`strategy.order`, `strategy.cancel`,
-`strategy.cancel_all`), **394** are missing, **25** are host-dependent, and
-**195** are out of scope. The full 394-name list lives in
+Against PYNE 0.7.6's **942** registered builtins, **343** are implemented,
+**0** are registered-but-stubbed, **379** are missing, **25** are
+host-dependent, and **195** are out of scope. The full 379-name list lives in
 [`PARITY.md`](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md); this
 table is the per-namespace headline.
 
 | Namespace | Supported / PYNE | Missing |
 | --- | ---: | ---: |
-| `ta` | 38 / 165 | 127 |
-| `strategy` | 35 / 94 (32 implemented + 3 stubs) | 59 |
+| `<bare>` | 42 / 240 | 198 |
+| `ta` | 43 / 165 | 122 |
+| `strategy` | 35 / 94 (0 stubs) | 59 |
+| `input` | 13 / 13 | 0 |
+| `plot` | 14 / 14 | 0 |
 | `matrix` | 0 / 74 | 74 |
 | `array` | 32 / 68 | 36 |
 | `box` | 0 / 31 | 31 |
 | `map` | 0 / 11 | 11 |
-| `request` | 11 / 11 (10 implemented + `footprint` host-dependent) | 0 |
+| `request` | 10 / 11 (+1 host-dependent: `footprint`) | 0 |
 | `label` | 25 / 28 | 3 |
 | `table` | 24 / 26 | 2 |
 
@@ -89,7 +91,7 @@ supported-list message, never return a silently wrong value.
 | Drawing GC | `max_lines_count`, `max_labels_count`, `max_boxes_count` | Records are kept for the run; no cap |
 | Enum evaluation | `enum` declarations | Parser accepts; evaluator reports `enum declarations are out of scope` |
 | `export type` in IR | IR export machinery for types | IR reports `export type is not supported by the IR` |
-| Every Pine builtin | 394 of PYNE's 942 registered names | The supported sets are in `src/eval/builtins.rs` and `src/eval/ta.rs`; unknown members name the supported list. The full gap list is in `PARITY.md` |
+| Every Pine builtin | 379 of PYNE's 942 registered names | The supported sets are in `src/eval/builtins.rs` and `src/eval/ta.rs`; unknown members name the supported list. The full gap list is in `PARITY.md` |
 | User CLI | A `pyne` command | Only `pyne-bench`, a benchmark harness |
 
 ### Builtin coverage in one line
@@ -98,7 +100,7 @@ The implemented namespaces are `math`, `str`, `input`, `array`, `ta`, `request`,
 `color`, `format`, `currency`, `syminfo`, `strategy`, `timeframe`, `barstate`,
 `plot`, `hline`, `shape`, `location`, `size`, `text`, `display`, `xloc`,
 `extend`, `line`, `label`, `table`, `position`, and `yloc`. Each namespace is a
-subset. `ta` covers **38 of 165** PYNE-registered names: SMA, EMA, RMA, stdev,
+subset. `ta` covers **43 of 165** PYNE-registered names: SMA, EMA, RMA, stdev,
 highest/lowest, change, momentum, crosses, barssince, valuewhen, rising/falling,
 ATR/TR, RSI, WMA, Bollinger, MACD, stochastic, DMI, Supertrend, Keltner,
 linreg, VWMA, ALMA, SWMA, SAR, and pivot high/low. It is not the full Pine
@@ -151,7 +153,7 @@ rg -n 'Out of scope' docs/port/PLAN.md
 
 ## See also
 
-- [PARITY.md](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md) — the full 394-name audit
+- [PARITY.md](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md) — the full 379-name audit
 - [Parity](/pyne-rust/docs/reference/parity)
 - [Runtime contract](/pyne-rust/docs/reference/runtime)
 - [FAQ](/pyne-rust/docs/enduser/reference/faq)
