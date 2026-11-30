@@ -16,12 +16,12 @@ Non-goals: bit-exact reproduction of PYNE internals (e.g. its Python object mode
 | Measure | Value |
 |---|---|
 | PYNE registered builtins (pynescript 0.7.6, `BuiltinEvaluator._build_builtin_map()`) | 942 |
-| Implemented | 343 (as of slices 29c/29i/30a; includes `time`, provided as a bar-seeded series global) |
+| Implemented | 416 (as of slice 31b; includes `time`, provided as a bar-seeded series global) |
 | Stub | 0 |
 | Missing (phased 1–7) | 379 |
 | Host-dependent | 25 (`footprint.*` 9, `volume_row.*` 8, `log.*` 3, `alert`/`alert.freq_*` 4, `request.footprint` 1) |
-| Out of scope | 195 (v3/v4-era bare aliases, e.g. `sma`, `abs` — engine is Pine-v6-namespaced) |
-| Check: 343 + 0 + 379 + 25 + 195 = 942 | machine-checked by `parity_manifest.py --check` |
+| Out of scope | 122 (v3/v4-era bare aliases whose namespaced target is not implemented yet; 67 landed in slice 31a; slice 31b added the 6 bare legacy indicators as implemented) |
+| Check: 416 + 0 + 379 + 25 + 122 = 942 | machine-checked by `parity_manifest.py --check` |
 | Test suite | `cargo test` 2110 passed/0 failed; `--all-features` 2181/0/3 ignored (timing gates) |
 | Smoke corpus | not runnable here (`/tmp/pyne-libs` absent); last recorded 19/20 |
 
@@ -106,7 +106,7 @@ Acceptance: record-model parity with line/label/table discipline (records in `Ev
 
 1. **`request.*` has no honest local implementation.** Decision needed: provider trait + a default "empty provider" (na series) that at least *records* the request, vs. keeping the stub. Until decided, Phase 6 request items stay `host_dependent` and out of 0.1.0's supported set.
 2. **PYNE extension library** (`*_signal`, `*_score`, ≈60 `ta.*` names): superset of Pine v6; not reference behavior. Decide explicitly whether we chase it; default: no.
-3. **Bare-alias layer** (195 out_of_scope + 16 Phase-1 bare): Pine v6 proper does not require them; PYNE accepts them because it runs v3/v4 scripts. Decision recorded as out_of_scope; reversing it is a parser-flag + registry change (small) but a product call.
+3. **Bare-alias layer** (~130 out_of_scope at the time of writing; down from 195 after slice 31a landed the 67 aliases whose namespaced targets exist): Pine v6 proper does not require them; PYNE accepts them because it runs v3/v4 scripts. Decision recorded as out_of_scope **until the target builtin ships** (the alias flips to `implemented`); fully reversing is a product call.
 4. **`math.random` already diverges deterministically** (seeded PRNG) — deliberate; do not "fix".
 5. **`matrix`** needs a numeric kernel; no new dependencies without owner's Cargo.toml decision; plan is a small hand-rolled module (jacobi eigenvalue for `eigen*`, Gaussian elimination for `inv`/`det`/`rank`), each with tests. Risk: numerical edge cases; mitigate with property tests vs known-answer matrices.
 6. **Smoke corpus absent** in this environment; all slice gates are unit/integration/golden based until the corpus is re-materialized (needs owner decision on fetching; see follow-up F11).
@@ -135,6 +135,8 @@ Acceptance: record-model parity with line/label/table discipline (records in `Ev
 | 7 | 29g | ~~bare `iff`, `string`~~ (delivered in 29c), `offset` | golden rows; docs |
 | 7a | **29h (delivered 2026-11-30)** | `request.*` provider contract + full namespace (`security` with HTF barmerge (`gaps`/`lookahead`), `security_lower_tf`, `dividends`/`earnings`/`splits`/`financial`/`quandl`/`economic`/`currency_rate`, `seed`; `footprint` stays host_dependent) | both engines; mock provider; 10/11 implemented |
 | 8 | 30a (delivered 2026-11-30, worktree `50c2822`) | `strategy.order`, `strategy.cancel`, `strategy.cancel_all` implemented (market orders; OCA grouping); Wave 3a plumbing still open | both engines; strategy tests green |
+| 9 | **31a (delivered 2026-11-30, worktree `a11ad50`)** | 67 bare v3/v4 aliases (`sma`→`ta.sma` … `security`→`request.security`) | both engines; `tests/eval_bare_aliases_31a.rs` |
+| 10 | **31b (delivered 2026-11-30, worktree `6956a87`)** | bare legacy indicators `ao`, `apo`, `aroon`, `bb_pct`, `cmo`, `dev` — **interpreter-only** (IR has no `legacy.*` lowering; IR: unknown-function error) | both engines covered by design except IR (documented); `tests/eval_legacy_31b.rs` |
 | 9 | 30b | strategy Wave 3b: `closedtrades.*`/`opentrades.*` accessors (~18 names) | both engines |
 | 10 | 30c | strategy Wave 3c: aggregates (`avg_trade*`, `grossprofit*`, `grossloss*`, `netprofit_percent`, `max_drawdown*`, `max_runup*`, `leverage`) | both engines |
 
@@ -144,5 +146,5 @@ Not met yet. Required: (1) Phases 1, 2, 4 complete, 3 complete or explicitly des
 
 ## Changelog
 
-- 2026-11-30: Phase 1 complete (29c delivered via cherry-pick `7c97e3d` — `input.session/symbol/text_area/price/enum`, `plot.linestyle_*`, bare `iff`/`string`); 29i (`ta.dema/tema/hma/cci/willr`, `f90072b`); 30a (`strategy.order/cancel/cancel_all`, `50c2822`). Manifest: **343 implemented / 0 stubs / 379 missing / 25 host_dependent / 195 out_of_scope**.
+- 2026-11-30: Phase 1 complete (29c delivered via cherry-pick `7c97e3d` — `input.session/symbol/text_area/price/enum`, `plot.linestyle_*`, bare `iff`/`string`); 29i (`ta.dema/tema/hma/cci/willr`, `f90072b`); 30a (`strategy.order/cancel/cancel_all`, `50c2822`); 31a (`a11ad50`) delivered 67 bare v3/v4 aliases; 31b (`6956a87`) delivered bare legacy `ao`/`apo`/`aroon`/`bb_pct`/`cmo`/`dev` (interpreter-only; IR lowering pending). Manifest: **416 implemented / 0 stubs / 379 missing / 25 host_dependent / 122 out_of_scope**.
 - 2026-11-30: initial plan; Phase 0 delivered (manifest + gate, `verify.sh` integration). Slice 29h delivered (request.* provider contract; 10 of 11 names; `request.security` barmerge alignment; 325/942 implemented, 3 stubs, 25 host_dependent). Slice 29b delivered (14 bare time intrinsics). Slice 29a delivered (17 names): math.tan/isfinite/round_to_mintick, str.trim/repeat/pos/join/format_time/match*, color.r/g/b/t/from_gradient, runtime.error, ta.cum, ta.roc. Accounting note: `time` counted as implemented; stubs split out of "implemented". `str.match` is literal-only (regex metacharacters are a spanned error) — no regex crate is vendored. `str.format_time` uses a single-pass tokenizer (PYNE's sequential `str.replace` corrupts text when a replacement contains a later trigger letter, e.g. "April" + token `a`); documented divergence.

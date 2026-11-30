@@ -2,9 +2,17 @@
 # name<TAB>status[TAB>notes]   where status is:
 #   implemented - resolves and computes (or records) correctly
 #   stub         - resolves, but is a deliberate stub (returns na / hard error); see PARITY.md
+# NOTE: bare legacy indicators ao/apo/aroon/bb_pct/cmo/dev resolve in the interpreter only;
+# the IR (src/ir/**) does not lower legacy.* tags yet (unknown-function error).
 # Maintained by hand; scripts/parity_manifest.py --check verifies consistency with
 # parity/pyne-builtins-0.7.6.txt and parity/gaps.json.
+abs	implemented
+acos	implemented
 alertcondition	implemented
+alma	implemented
+ao	implemented	interpreter-only (slice 31b); IR lowering pending
+apo	implemented	interpreter-only (slice 31b); IR lowering pending
+aroon	implemented	interpreter-only (slice 31b); IR lowering pending
 array.avg	implemented
 array.clear	implemented
 array.copy	implemented
@@ -37,9 +45,21 @@ array.size	implemented
 array.stdev	implemented
 array.sum	implemented
 array.unshift	implemented
+asin	implemented
+atan	implemented
+atr	implemented
+avg	implemented
 barcolor	implemented
+barssince	implemented
+bb	implemented
+bb_pct	implemented	interpreter-only (slice 31b); IR lowering pending
+bbw	implemented
 bgcolor	implemented
 bool	implemented
+cci	implemented
+ceil	implemented
+change	implemented
+cmo	implemented	interpreter-only (slice 31b); IR lowering pending
 color	implemented
 color.aqua	implemented
 color.b	implemented
@@ -66,12 +86,27 @@ color.t	implemented
 color.teal	implemented
 color.white	implemented
 color.yellow	implemented
+cos	implemented
+cross	implemented
+crossover	implemented
+crossunder	implemented
+cum	implemented
 dayofmonth	implemented
 dayofweek	implemented
 dayofyear	implemented
+dema	implemented
+dev	implemented	interpreter-only (slice 31b); IR lowering pending
+dmi	implemented
+ema	implemented
+exp	implemented
+falling	implemented
 fill	implemented
 float	implemented
+floor	implemented
+highest	implemented
+highestbars	implemented
 hline	implemented
+hma	implemented
 hour	implemented
 iff	implemented
 indicator	implemented
@@ -90,6 +125,8 @@ input.text_area	implemented
 input.time	implemented
 input.timeframe	implemented
 int	implemented
+kc	implemented
+kcw	implemented
 label	implemented
 label.delete	implemented
 label.get_text	implemented
@@ -138,6 +175,12 @@ line.set_xy1	implemented
 line.set_xy2	implemented
 line.set_y1	implemented
 line.set_y2	implemented
+linreg	implemented
+log	implemented
+log10	implemented
+lowest	implemented
+lowestbars	implemented
+macd	implemented
 math.abs	implemented
 math.acos	implemented
 math.asin	implemented
@@ -163,10 +206,15 @@ math.sum	implemented
 math.tan	implemented
 math.todegrees	implemented
 math.toradians	implemented
+max	implemented
+min	implemented
 minute	implemented
+mom	implemented
 month	implemented
 na	implemented
 nz	implemented
+pivothigh	implemented
+pivotlow	implemented
 plot	implemented
 plot.linestyle_dashed	implemented
 plot.linestyle_dotted	implemented
@@ -186,6 +234,8 @@ plotbar	implemented
 plotcandle	implemented
 plotchar	implemented
 plotshape	implemented
+pow	implemented
+random	implemented
 request.currency_rate	implemented
 request.dividends	implemented
 request.earnings	implemented
@@ -196,8 +246,23 @@ request.security	implemented
 request.security_lower_tf	implemented
 request.seed	implemented
 request.splits	implemented
+rising	implemented
+rma	implemented
+roc	implemented
+round	implemented
+round_to_mintick	implemented
+rsi	implemented
 runtime.error	implemented
+sar	implemented
 second	implemented
+security	implemented
+security_lower_tf	implemented
+sign	implemented
+sin	implemented
+sma	implemented
+sqrt	implemented
+stdev	implemented
+stoch	implemented
 str.contains	implemented
 str.endswith	implemented
 str.format	implemented
@@ -255,6 +320,9 @@ strategy.short	implemented
 strategy.wintrades	implemented
 string	implemented
 study	implemented
+sum	implemented
+supertrend	implemented
+swma	implemented
 syminfo.prefix	implemented
 syminfo.ticker	implemented
 ta.alma	implemented
@@ -325,6 +393,8 @@ table.set_border_width	implemented
 table.set_frame_color	implemented
 table.set_frame_width	implemented
 table.set_position	implemented
+tan	implemented
+tema	implemented
 time	implemented
 time_close	implemented
 time_tradingday	implemented
@@ -345,5 +415,10 @@ timeframe.multiplier	implemented
 timeframe.period	implemented
 timenow	implemented
 timestamp	implemented
+tonumber	implemented
+tostring	implemented
+valuewhen	implemented
+vwma	implemented
 weekofyear	implemented
+wma	implemented
 year	implemented
