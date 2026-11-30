@@ -131,6 +131,61 @@ const RSI_HAS_PREV: i32 = 48;
 const RSI_SEEDED: i32 = 56;
 const RSI_SITE_BYTES: i64 = std::mem::size_of::<RsiSiteState>() as i64;
 
+/// Layout invariants the generated code relies on (P1-4, phase 8c).
+/// Every field the JIT accesses must be 8-byte aligned, and every slot-state
+/// array must have a size that is a multiple of 8, or the generated code's
+/// f64 loads/stores (which `cranelift` marks `MemFlags::trusted()`) are
+/// misaligned — UB. These assertions make any future field reorder a
+/// compile error, not a silent corruption.
+mod layout_checks {
+    use super::*;
+
+    const fn assert_aligned8(offset: usize) {
+        assert!(
+            offset.is_multiple_of(8),
+            "JIT-addressed field is not 8-byte aligned"
+        );
+    }
+    const _: () = assert!(std::mem::align_of::<RunState>() == 8);
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, open));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, high));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, low));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, close));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, volume));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, hl2));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, hlc3));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, ohlc4));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, hlcc4));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, time));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, n));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, fuel));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, error));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, lanes));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, sites));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, rsi_sites));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, sma_sites));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, cross_sites));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, sma_pool));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, values));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, kinds));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, slot_bits));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, slot_kinds));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, env));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, strategy_sites));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, session));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, params));
+
+    const _: () = assert!(std::mem::align_of::<EmaSiteState>() == 8);
+    const _: () = assert!(std::mem::align_of::<RsiSiteState>() == 8);
+    const _: () = assert!(std::mem::align_of::<SmaSiteState>() == 8);
+    const _: () = assert!(std::mem::align_of::<CrossSiteState>() == 8);
+    const _: () = assert!(std::mem::size_of::<EmaSiteState>().is_multiple_of(8));
+    const _: () = assert!(std::mem::size_of::<RsiSiteState>().is_multiple_of(8));
+    const _: () = assert!(std::mem::size_of::<SmaSiteState>().is_multiple_of(8));
+    const _: () = assert!(std::mem::size_of::<CrossSiteState>().is_multiple_of(8));
+    const _: () = assert!(std::mem::size_of::<[*mut f64; MAX_SITES]>().is_multiple_of(8));
+}
+
 /// Flat context passed to the generated `bars_run` entry point.
 #[repr(C)]
 pub struct RunState {

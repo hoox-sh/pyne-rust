@@ -47,6 +47,12 @@ aggregates) on the 10k-bar workload; 2,020 tests pass under
 
 ## Trust model — read before enabling
 
+> Phase 8c security review: `docs/port/phase8c-security-review.md` (threat
+> model, per-component findings, P0/P1/P2, checklist below is the gate).
+> The four 8a P1s are closed (verifier-on option + check script; session
+> pointer identity check in shims; sanitizer script; layout static
+> assertions). No P0. This document's checklist is the release gate.
+
 - **Trusted, first-party scripts only.** The compiled backend executes
   memory-unsafe-adjacent machine code produced by our own compiler. Its
   safety rests on the eligibility pass and the compiler's bounds discipline;
@@ -178,6 +184,18 @@ Cranelift `=0.135.10`; host ISA detected via `cranelift-native`; see
 **No 50M ops/s or 50M bars/s single-run claim is made, now or implicitly.**
 All numbers above are this host, this corpus, medians of interleaved rounds.
 No external baseline, no cross-machine claim.
+
+## Trust-model gate (required before any untrusted use)
+
+- `jit` is **default off**; the VM is the default.
+- Untrusted scripts ⇒ VM only; `Compiled` on ineligible = hard error; `Auto`
+  falls back whole-module, once, with `vm_fallbacks` counted.
+- W^X on JIT pages; no unwinding across the FFI boundary; fuel is the only
+  termination mechanism.
+- Cranelift is the TCB; release disables its verifier by default
+  (`jit-verify` / `scripts/check-jit-verify.sh` re-enables it in CI).
+- Never claim 50M ops/s, never claim safety for arbitrary input; untrusted
+  Pine is out of scope for this backend by construction.
 
 ## Productization — separate decision, not done
 

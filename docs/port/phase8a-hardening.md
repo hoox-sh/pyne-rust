@@ -127,25 +127,25 @@ no W^X violation, no uninitialised read found. All accesses are either
 verifier-bounded, bar-bounded, site-count-bounded, compile-time-bounded, or
 capacity-reserved up front (see table).
 
-### P1 (list only; fix in a later slice)
+### P1 (all four addressed in phase 8c — see `phase8c-security-review.md`)
 
-- **P1-1** Release builds disable the cranelift verifier
+- **P1-1** (fixed in 8c: `jit-verify` feature + `scripts/check-jit-verify.sh`) Release builds disable the cranelift verifier
   (`enable_verifier=false`) to keep compile latency down. Keep it enabled in
   CI's `cargo test` (it is: dev/debug builds) — but any drift between CI
   debug and release codegen is unverified. *Fix:* run the jit suite once
   under a release-but-verify profile if compile time allows.
-- **P1-2** `Env::session_ptr()` hands the compiled path a raw pointer whose
+- **P1-2** (fixed in 8c: debug-only shim-boundary identity check + unit test) `Env::session_ptr()` hands the compiled path a raw pointer whose
   validity relies on the undocumented-but-enforced "session Rc outlives the
   run" invariant; nothing enforces it mechanically (e.g. `debug_assert` on a
   per-run generation counter). Risk: a future refactor of `Env` ownership
   could silently invalidate it. *Fix:* tie the shim borrow to a token with a
   lifetime, or assert on a generation counter in debug builds.
-- **P1-3** The `JIT code is trusted` boundary means a cranelift miscompile
+- **P1-3** (mitigated in 8c: `scripts/check-sanitizers.sh`; no coverage yet — needs nightly+rust-src in CI) The `JIT code is trusted` boundary means a cranelift miscompile
   is memory-unsafety, not just wrong numbers. The fuzz target covers values
   but not coverage of all `Op`s under `-Zsanitizer`. *Fix:* run the jit
   suite under ASan/TSan on x86_64 in CI (needs `-Z sanitizer` or nightly);
   out of scope for the stable toolchain pinned here.
-- **P1-4** `FloorCtx` and `RunState` rely on natural alignment for all
+- **P1-4** (fixed in 8c: compile-time `layout_checks` in `src/jit/compile.rs` and `src/jit/floor.rs`) `FloorCtx` and `RunState` rely on natural alignment for all
   fields; `#[repr(C)]` holds today, but a field reorder that breaks 8-byte
   alignment of the f64 arrays would silently misalign codegen's f64 accesses
   (cranelift assumes aligned). *Fix:* `static_assertions`-style compile-time

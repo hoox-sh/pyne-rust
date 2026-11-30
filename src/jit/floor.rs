@@ -39,6 +39,14 @@ const OFF_BARS: i32 = std::mem::offset_of!(FloorCtx, bars) as i32;
 /// Shared context block: input column pointers, loop bound, fuel, and the
 /// two output words. Field order is part of the JIT ABI — the generated
 /// code reads fields at the `offset_of!` offsets above.
+// P1-4 (phase 8c): layout invariants for the FFI context.
+const _: () = assert!(std::mem::align_of::<FloorCtx>() == 8);
+const _: () = assert!(std::mem::offset_of!(FloorCtx, open).is_multiple_of(8));
+const _: () = assert!(std::mem::offset_of!(FloorCtx, n).is_multiple_of(8));
+const _: () = assert!(std::mem::offset_of!(FloorCtx, fuel).is_multiple_of(8));
+const _: () = assert!(std::mem::offset_of!(FloorCtx, checksum).is_multiple_of(8));
+const _: () = assert!(std::mem::offset_of!(FloorCtx, bars).is_multiple_of(8));
+
 #[repr(C)]
 pub struct FloorCtx {
     pub open: *const f64,

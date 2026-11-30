@@ -88,6 +88,19 @@ pub(crate) fn apply_decl(env: &mut Env, site: &StrategySite, bars: usize) -> Res
     crate::eval::plots_call("strategy", args.clone(), named.clone(), *span, env).map(|_| ())
 }
 
+/// P1-2 (phase 8c): verify that the session pointer baked into the
+/// `RunState` still designates the environment's installed session.
+/// Returns `false` on a stale/mismatched pointer. Checked under
+/// `cfg(debug_assertions)` at every shim boundary; a failure panics inside
+/// the shim's `catch_unwind`, surfacing as an `EvalError` instead of UB.
+#[inline]
+fn session_matches(
+    env: &crate::eval::Env,
+    stored: *const std::cell::RefCell<crate::eval::BarSession>,
+) -> bool {
+    env.session_ptr() == Some(stored)
+}
+
 /// `rt_begin_bar(ctx, bar_index) -> i32`
 ///
 /// # Safety
@@ -99,6 +112,14 @@ pub unsafe extern "C" fn pyne_rt_begin_bar(
 ) -> i32 {
     let bar = bar_index as usize;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(debug_assertions)]
+        {
+            let env = unsafe { &*(*ctx).env };
+            assert!(
+                session_matches(env, (*ctx).session),
+                "compiled shim: stale session pointer in RunState (P1-2)"
+            );
+        }
         let open = unsafe { *(*ctx).open.add(bar) };
         let high = unsafe { *(*ctx).high.add(bar) };
         let low = unsafe { *(*ctx).low.add(bar) };
@@ -131,6 +152,14 @@ pub unsafe extern "C" fn pyne_rt_end_bar(
 ) -> i32 {
     let bar = bar_index as usize;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(debug_assertions)]
+        {
+            let env = unsafe { &*(*ctx).env };
+            assert!(
+                session_matches(env, (*ctx).session),
+                "compiled shim: stale session pointer in RunState (P1-2)"
+            );
+        }
         let close = unsafe { *(*ctx).close.add(bar) };
         let sess = unsafe { &*(*ctx).session };
         sess.borrow_mut().strategy.end_bar(close);
@@ -155,6 +184,14 @@ pub unsafe extern "C" fn pyne_rt_strategy(
     bar_index: i64,
 ) -> i32 {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(debug_assertions)]
+        {
+            let env = unsafe { &*(*ctx).env };
+            assert!(
+                session_matches(env, (*ctx).session),
+                "compiled shim: stale session pointer in RunState (P1-2)"
+            );
+        }
         let env = unsafe { &mut *(*ctx).env };
         let sites = unsafe { &*(*ctx).strategy_sites };
         let Some(site_kind) = sites.get(site as usize) else {
@@ -181,5 +218,29 @@ pub unsafe extern "C" fn pyne_rt_strategy(
             4
         }
         Err(_) => panic_msg(bar_index),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::session_matches;
+    use crate::eval::{BarSession, Env};
+
+    #[test]
+    fn stale_session_pointer_is_detected() {
+        let mut env_a = Env::new();
+        env_a.set_session(std::rc::Rc::new(std::cell::RefCell::new(
+            BarSession::with_seed(7),
+        )));
+        let live = env_a.session_ptr().expect("session installed");
+        assert!(session_matches(&env_a, live));
+
+        // A session from a *different* environment must not match.
+        let mut env_b = Env::new();
+        env_b.set_session(std::rc::Rc::new(std::cell::RefCell::new(
+            BarSession::with_seed(7),
+        )));
+        let stale = env_b.session_ptr().expect("session installed");
+        assert!(!session_matches(&env_a, stale));
     }
 }

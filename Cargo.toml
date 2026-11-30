@@ -11,6 +11,11 @@ parallel = ["dep:rayon"]
 # Phase 6b spike: JIT (Cranelift) backend. Default OFF; mirrors `parallel`.
 # Never enable for untrusted scripts (see .oo/perf/phase6a-compiled-backend.md §7.3).
 jit = ["dep:cranelift-codegen", "dep:cranelift-jit", "dep:cranelift-module", "dep:cranelift-frontend", "dep:cranelift-native", "dep:target-lexicon"]
+# Like `jit`, but keeps the cranelift verifier enabled in *release* builds too
+# (it is compiled out by `enable_verifier=false` in non-debug builds otherwise).
+# Slower compile times; used by scripts/check-jit-verify.sh to validate
+# optimized code paths in CI, not for production builds.
+jit-verify = ["jit"]
 
 [dependencies]
 rayon = { version = "1", optional = true }

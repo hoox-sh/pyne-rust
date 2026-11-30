@@ -43,9 +43,11 @@ pub(crate) fn native_isa() -> Result<OwnedTargetIsa, String> {
     flags
         .set("opt_level", "speed")
         .map_err(|e| format!("could not set opt_level: {e}"))?;
-    // The verifier is a compile-time check; keep it for debug/test builds,
-    // skip it for optimized ones.
-    #[cfg(not(debug_assertions))]
+    // The verifier is a compile-time check; keep it for debug/test builds.
+    // Release builds skip it by default for compile latency, unless the
+    // `jit-verify` feature is enabled (scripts/check-jit-verify.sh).
+    // Kept on for `cfg(debug_assertions)` and for `jit-verify`.
+    #[cfg(all(not(debug_assertions), not(feature = "jit-verify")))]
     flags
         .set("enable_verifier", "false")
         .map_err(|e| format!("could not set enable_verifier: {e}"))?;
