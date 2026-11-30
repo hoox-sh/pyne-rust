@@ -102,6 +102,16 @@ Terms for the experimental Cranelift JIT backend (the `jit` feature, phase 6). U
 - **Input specialization** — the compile-time rewrite of `input.*` calls to literal constants from a sweep axis (`title` → grid value), applied per cell before lowering; the counterpart of the runtime `input_overrides` mechanism for the tier-1 backend. _Avoid:_ input inlining (ambiguous with function inlining).
 - **Runtime-length lane** — a lane whose width is set from `RunState::params` at run start instead of being baked at compile time; `ta.sma`'s window is the only one so far (`Op::TaSmaDyn`). Lets one compiled module serve every cell of a sweep. _Avoid:_ dynamic lane (reserved for a different meaning), parameter lane.
 
+## Compiled-backend security vocabulary
+
+Terms for the hardening phase (8a–8c). Use these exactly.
+
+- **JIT verifier** — the cranelift IR verifier (`enable_verifier`): on by default in debug/test builds, compiled out of release builds for latency, re-enabled per build with the `jit-verify` cargo feature (`scripts/check-jit-verify.sh` runs the suite that way). "Cranelift verifier" is the same thing — this glossary uses **JIT verifier** for it. _Avoid:_ optimizer verifier (implies the optimizer is verified), "safe mode".
+- **Session pointer** — the raw `*const RefCell<BarSession>` cached in `RunState` so the strategy shims reach the session without an Rc clone per bar; ownership stays with the `Env` for the whole run. Identity is re-checked against the `Env` on every shim call under `debug_assertions` (a mismatch fails loudly via the shim's error path); the check is compiled out in release. _Avoid:_ session handle, session ref.
+- **Layout checks** — compile-time assertions that `RunState`/`FloorCtx` are 8-aligned, every JIT-addressed field offset is a multiple of 8, and every site-state struct is aligned and 8-sized; a layout drift fails the build instead of silently corrupting memory under `MemFlags::trusted()`. _Avoid:_ padding asserts, repr checks (too narrow).
+- **Sanitizer coverage** — running the test suite under ASan (or Miri) when the toolchain exists; today this host has no nightly, so `scripts/check-sanitizers.sh` reports SKIP, never PASS. Miri cannot execute the JIT FFI boundary. _Avoid:_ "sanitized" (implies it ran), coverage (unqualified).
+- **Trust model** — the rule that the compiled backend is for **trusted/first-party or out-of-process scripts**: untrusted Pine stays on the VM (`Auto` falls back whole-module; `Compiled` is a hard error); `jit` is default-off; no 50M ops/s claim; W^X, fuel and no-unwind are preconditions, not safety guarantees for arbitrary input. _Avoid:_ sandbox (it is not one), sandboxed JIT, secure mode.
+
 ## Licensing vocabulary
 
 - **dual-license** — the repository is offered under two licenses: `AGPL-3.0-or-later` for open-source use, or a commercial license from the copyright holder for proprietary embedding. Declared once in `Cargo.toml` as `AGPL-3.0-or-later OR LicenseRef-Commercial` and explained in [`LICENSING.md`](LICENSING.md). _Avoid:_ multi-license, relicense.
