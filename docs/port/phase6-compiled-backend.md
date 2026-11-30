@@ -123,8 +123,9 @@ For sweeps, `SweepSpec` axes can be bound **without recompiling per cell**:
 `[1, 4096]`). `CompiledModule::run_with_params(bars, tf, opts, params)`
 fills the block; arity mismatch is a hard error, and plain `run()` on a
 param module errors out (the VM refuses the new ops by construction).
-Measured on the 5b 3×3 probe grid: **1.91× faster than per-cell
-recompilation (7b), 24.5× vs the VM**, with one compile per sweep (per
+Measured on the 5b 3×3 probe grid: **1.5–1.8× faster than per-cell
+recompilation (7b)** (checker's honest band; single-run reads up to 1.91×),
+**24.5× vs the VM**, with one compile per sweep (per
 rayon worker in parallel sweeps); on the full 10×10 100-cell grid:
 **7c fully-parallel sweep ≈ 33–37 ms vs VM parallel ≈ 0.69–0.70 s
 (≈19–21×)** (`benches/sweep_bench.rs`; medians of interleaved rounds,
@@ -132,6 +133,24 @@ rayon worker in parallel sweeps); on the full 10×10 100-cell grid:
 path compiles once per rayon worker. SMA-only for now; no other ta op is
 parameterized yet; param modules never run on the VM (constant-specialized
 twins are the parity oracle). See `.oo/perf/phase7c-runtime-length-lanes.md`.
+
+## Hardening status (phase 8a, 2026-11-30)
+
+Audit: `docs/port/phase8a-hardening.md`. Result: **no P0 found**; all memory
+accesses in generated code are verifier-bounded, bar-bounded, site-bounded,
+compile-time-bounded or pre-reserved (evidence cited per item in the audit).
+Cranelift remains the TCB; the verifier is a compile-time check only
+(disabled in release; kept in debug/test builds). W^X holds for code pages;
+`catch_unwind` at every shim FFI boundary; fuel is the only loop bound
+(a miscompile tripwire, not a user-facing limit). 4 P1s are listed in the
+audit (release-mode verifier, pool pre-sizing, `Env::session_ptr` ownership
+invariant, TCB/fuzz limits) — none accepted as license to ship to
+untrusted scripts. **Trusted first-party scripts only; `jit` is
+default-off; no 50M/s claim; the VM is the reference and the fallback for
+untrusted code.** aarch64 is not built or tested (see audit §5).
+
+`scripts/verify-features.sh` runs fmt + `clippy -D warnings` + tests for the
+four feature combos (default, `jit`, `parallel`, `jit,parallel`).
 
 ## Compiler flags (recorded)
 
