@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Phase 7b/7c: the 5b sweep workload, six engines, 10k bars, 10x10 grid.
 //!   nice -n 19 ionice -c3 cargo bench --features "jit parallel" --bench sweep_bench

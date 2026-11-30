@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! `timeframe.*` namespace — port of PYNE's `builtins/timeframe.py` and the
 //! `timeframe.*` builtins in `builtins/utility.py` (slice 6b).
@@ -260,6 +261,45 @@ pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// Calendar parts of a bar time given as epoch **seconds** (UTC), the
+/// engine's bar-time unit. Used by the bare v6 time intrinsics
+/// (`year` … `second`, `weekofyear`, `dayofyear`, …).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BarTimeParts {
+    pub year: i64,
+    pub month: i64,
+    pub dayofmonth: i64,
+    pub dayofyear: i64,
+    pub dayofweek: i64,
+    pub weekofyear: i64,
+    pub hour: i64,
+    pub minute: i64,
+    pub second: i64,
+    pub tradingday: i64,
+}
+
+/// Decompose epoch seconds (UTC) into calendar parts.
+/// `dayofweek` uses the Pine convention: 1 = Sunday … 7 = Saturday.
+pub(crate) fn bar_time_parts(t_secs: i64) -> BarTimeParts {
+    let days = t_secs.div_euclid(86_400);
+    let rem = t_secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    let jan1 = days_from_civil(y, 1, 1);
+    let (_, weekofyear) = iso_year_week(days);
+    BarTimeParts {
+        year: y,
+        month: m as i64,
+        dayofmonth: d as i64,
+        dayofyear: days - jan1 + 1,
+        dayofweek: (days + 4).rem_euclid(7) + 1, // 1970-01-01 was a Thursday (5)
+        weekofyear,
+        hour: rem / 3600,
+        minute: (rem % 3600) / 60,
+        second: rem % 60,
+        tradingday: days * 86_400,
+    }
+}
+
 /// (year, month, day) → days since 1970-01-01. Howard Hinnant's algorithm.
 pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -277,7 +317,7 @@ fn ordinal(days_since_epoch: i64) -> i64 {
 }
 
 /// ISO-8601 week-numbering year and week for a day count since 1970-01-01.
-fn iso_year_week(days: i64) -> (i64, i64) {
+pub(crate) fn iso_year_week(days: i64) -> (i64, i64) {
     // 1970-01-01 was a Thursday (ISO weekday 4).
     let wd = (days + 3).rem_euclid(7) + 1; // Monday=1 .. Sunday=7
     let thursday = days + (4 - wd);

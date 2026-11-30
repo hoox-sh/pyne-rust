@@ -1,3 +1,5 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Unicode general-category tables for the identifier rules (ANTLR `\p{L}` and `\p{Nd}`).
 //! Generated from Unicode 16.0.0 (unicodedata); do not edit by hand.
 //! Regenerate with the snippet in docs/port/slice-1b-handoff.md.

@@ -1,0 +1,153 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Parsing and the AST"
+description: "Use the hand-written lexer and recursive-descent parser, inspect token channels, and read parse errors with spans."
+---
+
+# Parsing and the AST
+
+## Abstract
+
+The lexer and parser are the front half of every path. The lexer is a
+hand-written port of PYNE's ANTLR lexer plus its `PinescriptLexerBase`
+indentation protocol; the parser is a hand-written recursive-descent parser
+with precedence climbing for expressions. Neither stage panics on malformed
+input.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  SRC["source text"] --> SCAN["scanner"]
+  SCAN --> TOK["tokens<br/>default · hidden · comment"]
+  TOK --> FILTER["default channel"]
+  FILTER --> RD["recursive descent"]
+  RD --> AST["Script"]
+  TOK --> DIAG["LexError diagnostics"]
+  RD --> ERR["ParseError with Span"]
+```
+
+Tokens are emitted on three channels. The parser filters to the default
+channel, but the full stream is what parity compares. Synthetic `INDENT` and
+`DEDENT` tokens are structural; `EOF` is always present.
+
+## Interface surface
+
+| API | Signature | Notes |
+| --- | --- | --- |
+| `Lexer::new` | `fn new(src: &str) -> Lexer` | Normalizes CRLF and lone CR to LF |
+| `Lexer::next_token` | `fn next_token(&mut self) -> Token` | Pull one token at a time |
+| `Lexer::tokenize` | `fn tokenize(self) -> Result<Vec<Token>, Vec<LexError>>` | Drain the stream; errors are collected |
+| `Lexer::diagnostics` | `fn diagnostics(&self) -> &[LexError]` | Available after pulling tokens |
+| `parse` | `fn parse(source: &str) -> Result<Script, ParseError>` | Lexer diagnostics are fatal |
+
+### Token channels
+
+| Channel | Value | Carries |
+| --- | --- | --- |
+| `Channel::Default` | 0 | Parser-visible tokens |
+| `Channel::Hidden` | 1 | Whitespace, joined newlines, hidden string originals |
+| `Channel::Comment` | 2 | `//`, block comments, `#` comments, backtick runs |
+
+### What the parser accepts
+
+The parser covers the grammar surface: expression statements, `=`/`:=` and
+augmented assignments, tuple assignment, calls with positional and named
+arguments, call-site templates, the expression grammar (ternary, boolean,
+bitwise, comparison, shift, unary, precedence), `if`/`else if`/`else` in
+statement and expression form, `for … to|in … (by …)`, `while`, `switch`,
+`once`, `break`, `continue`, function and method declarations, type and enum
+declarations, type specifications, typed declarations, annotations, imports,
+and `export`.
+
+Parsing a construct is not the same as evaluating it. The parser can accept a
+`map<...>` annotation while the evaluator treats the collection annotation as a
+no-op; see [Missing features](/pyne-rust/docs/reference/missing-features).
+
+## Worked example
+
+```rust
+use pyne::ast::dump;
+use pyne::lexer::{Channel, Lexer, TokenKind};
+use pyne::parser::parse;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let src = "x = 1 + 2\n// note\nplot(x)\n";
+
+    let tokens = Lexer::new(src).tokenize().expect("lex");
+    for token in &tokens {
+        println!(
+            "{:?} ch={} {}:{} {:?}",
+            token.kind,
+            token.channel.as_u8(),
+            token.span.line,
+            token.span.column,
+            token.text
+        );
+    }
+    assert!(tokens.iter().any(|t| t.kind == TokenKind::EOF));
+    assert!(tokens.iter().any(|t| t.channel == Channel::Comment));
+
+    let script = parse(src)?;
+    println!("{}", dump(&script));
+    Ok(())
+}
+```
+
+`dump` is the single-line AST representation used by the golden tests. It is
+not a pretty-printer; use [Unparsing](/pyne-rust/docs/enduser/guides/unparsing)
+for source text.
+
+## Invariants & edge cases
+
+1. `Span` is a half-open byte range into the LF-normalized source, plus a
+   1-based line and a 0-based column counted in Unicode scalar values.
+2. Columns count chars, not bytes, matching ANTLR's Python columns. Multibyte
+   identifiers therefore line up with PYNE.
+3. `INDENT` and `DEDENT` are synthetic. They carry zero-width spans and
+   `<INDENT>` / `<DEDENT>` text.
+4. A newline is hidden after operators and after `to`, `by`, `in`, `.`, `(`,
+   and `[`, so expressions can wrap.
+5. Triple-quoted strings keep newlines verbatim; single- and double-quoted
+   strings that wrap are rewritten, with the original text emitted on the
+   hidden channel.
+6. `#` followed by hex is a color token; otherwise it starts a comment. `#`
+   alone is an error token.
+7. The parser returns the first error, not a recovery tree. The lexer collects
+   all diagnostics.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `lexer: unexpected character` | Input outside the Pine v6 token set | Remove or escape the character |
+| `expected end of statement` | Two statements on one line | Split the line or use a continuation |
+| `expected INDENT` | Block body is not indented | Indent the block by 4 spaces |
+| `unexpected token DEDENT` | Dedent does not match an open block | Align the dedent with an outer block |
+| AST dump differs from the golden | Parser or fixture drift | Run `python3 scripts/ast_dump.py --check` and inspect the first divergence |
+
+## See also
+
+- [Unparsing](/pyne-rust/docs/enduser/guides/unparsing)
+- [Core concepts](/pyne-rust/docs/enduser/getting-started/concepts)
+- [Parity](/pyne-rust/docs/reference/parity)

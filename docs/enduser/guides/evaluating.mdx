@@ -1,0 +1,190 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Evaluating scripts"
+description: "Run a script once or per bar, pass EvalOptions, and consume values, plots, strategy results, and drawing records."
+---
+
+# Evaluating scripts
+
+## Abstract
+
+`pyne::eval` is the reference interpreter. It evaluates a `Script` once with
+`eval_script`, or once per `Bar` with `eval_bars*`. The per-bar path is the one
+that supports series history, `var` persistence, `ta.*` state, strategy
+accounting, and drawing records.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  AST["Script"] --> ONCE["eval_script"]
+  AST --> LOOP["eval_bars_full"]
+  BARS["&[Bar]"] --> LOOP
+  OPT["EvalOptions"] --> LOOP
+  LOOP --> ENV["fresh Env per bar"]
+  ENV --> VAL["last value"]
+  ENV --> REC["plots · alerts · lines · labels · tables"]
+  ENV --> STR["strategy ledger"]
+  VAL --> OUT["EvalOutput"]
+  REC --> OUT
+  STR --> OUT
+```
+
+Each bar is a fresh environment. Cross-bar state is explicit: `var`/`varip`,
+series buffers, and `ta.*` call-site state. A local assigned on bar 3 does not
+exist on bar 4 unless it was declared with `var`.
+
+## Interface surface
+
+| Function | Returns | Timeframe | Options |
+| --- | --- | --- | --- |
+| `eval_script` | `Value` | none | default |
+| `eval_script_with_options` | `Value` | none | explicit |
+| `eval_bars` | `Vec<Value>` | `"D"` | default |
+| `eval_bars_with_options` | `Vec<Value>` | `"D"` | explicit |
+| `eval_bars_with_timeframe` | `Vec<Value>` | explicit | default |
+| `eval_bars_with_timeframe_and_options` | `Vec<Value>` | explicit | explicit |
+| `eval_bars_full` | `EvalOutput` | `"D"` | default |
+| `eval_bars_full_with_options` | `EvalOutput` | `"D"` | explicit |
+| `eval_bars_full_with_timeframe` | `EvalOutput` | explicit | default |
+| `eval_bars_full_with_timeframe_and_options` | `EvalOutput` | explicit | explicit |
+
+### `Bar`
+
+```rust
+pub struct Bar {
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+    pub time: i64,
+}
+```
+
+`time` is epoch seconds. Values at or above `1e11` are read as milliseconds by
+the timeframe helpers, matching PYNE's `_normalize_time_ms`.
+
+### `EvalOptions`
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `library_paths` | empty | Directories searched for `import`; `<path>/<ns>/<name>/<version>.pine` |
+| `random_seed` | `DEFAULT_RANDOM_SEED` | Per-run SplitMix64 seed behind `math.random` |
+| `input_overrides` | empty | Per-run `input.*` defval replacements keyed by input title |
+| `backend` | `Backend::Vm` | `Vm`, `Auto`, or `Compiled`; `PYNE_BACKEND` supplies the default |
+
+### `EvalOutput`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `values` | `Vec<Value>` | Last statement value per bar, series unboxed to the current bar |
+| `plots` | `Vec<PlotRecord>` | One record per plot-family call, in execution order |
+| `library` | `Option<LibraryInfo>` | The script declaration (`indicator`/`study`/`strategy`/`library`) |
+| `exports` | `Vec<ExportRecord>` | `export`ed functions, types, and variables |
+| `alerts` | `Vec<AlertConditionRecord>` | Recorded `alertcondition(...)` calls |
+| `lines` | `Vec<LineRecord>` | Recorded `line.new` objects, mutated in place |
+| `labels` | `Vec<LabelRecord>` | Recorded `label.new` objects, mutated in place |
+| `tables` | `Vec<TableRecord>` | Recorded `table.new` objects with their cells |
+| `strategy` | `Option<StrategyResult>` | Present iff the script declared `strategy(...)` |
+
+The field named `library` is historical: it carries **any** script declaration,
+not just `library(...)`. `LibraryInfo` has `script_type`, `name`, `overlay`, and
+the declaration kwargs.
+
+## Worked example
+
+```rust
+use pyne::eval::{eval_bars_full_with_timeframe_and_options, Bar, EvalOptions};
+use pyne::parser::parse;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let src = r#"//@version=6
+strategy("SMA cross", overlay=true, initial_capital=10000)
+fast = ta.sma(close, 2)
+slow = ta.sma(close, 3)
+if ta.crossover(fast, slow)
+    strategy.entry("long", strategy.long)
+if ta.crossunder(fast, slow)
+    strategy.close("long")
+plot(fast)
+"#;
+
+    let script = parse(src)?;
+    let bars: Vec<Bar> = (0..20)
+        .map(|i| {
+            let close = 100.0 + (i as f64 * 0.4).sin() * 5.0;
+            Bar::new(
+                close,
+                close + 1.0,
+                close - 1.0,
+                close,
+                1_000.0,
+                1_700_000_000 + i as i64 * 86_400,
+            )
+        })
+        .collect();
+
+    let options = EvalOptions::new().with_random_seed(7);
+    let out = eval_bars_full_with_timeframe_and_options(&script, &bars, "D", &options)?;
+
+    println!("values={}", out.values.len());
+    println!("plots={}", out.plots.len());
+    println!("declaration={:?}", out.library.as_ref().map(|d| d.script_type.clone()));
+    println!("strategy={}", out.strategy.is_some());
+    Ok(())
+}
+```
+
+## Invariants & edge cases
+
+1. `eval_script` has no bar context: no OHLCV, no `time` history, no `var`
+   persistence across calls.
+2. `values` is one entry per bar. A bar with no value yields `na`.
+3. Series values are unboxed to the current bar in `values`; the series object
+   itself stays in the engine's session.
+4. An error aborts the whole run and carries the bar index, for example
+   `bar 7: …`.
+5. `eval_bars_full` records plots and drawings even when the script never
+   renders; rendering is a host concern.
+6. `strategy` is `None` for indicators and libraries; it is `Some` only when the
+   declaration is `strategy(...)`.
+7. `input_overrides` replace the defval **before** coercion, so a wrong-typed
+   override fails like a wrong-typed defval.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `no library search paths configured` | `import` without `library_paths` | Pass `EvalOptions::with_library_paths` |
+| `bar 0: undefined name` | Read before assignment on the first bar | Initialize the name or guard the read |
+| Strategy ledger is empty | No `strategy(...)` declaration, or no order filled | Check the declaration and the next-bar fill rule |
+| Plot records missing | The call site never executed | Check the branch condition |
+| Values are all `na` | The last statement is a void call | Read a value-producing expression or inspect plots |
+
+## See also
+
+- [Runtime contract](/pyne-rust/docs/reference/runtime)
+- [Compiling](/pyne-rust/docs/enduser/guides/compiling)
+- [Libraries](/pyne-rust/docs/enduser/guides/libraries)
+- [Benchmarking](/pyne-rust/docs/enduser/guides/benchmarking)

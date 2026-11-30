@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Phase 5b: `input.*` sweep overrides (Stage 1) and the sweep API (Stage 3).
 //! Every override case runs on **both** engines and asserts parity.

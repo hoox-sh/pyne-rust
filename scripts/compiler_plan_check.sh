@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 jango-blockchained (hoox-sh)
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 # Slice 5a gate: the compiler plan must exist and carry all 12 required sections.
 set -uo pipefail
 

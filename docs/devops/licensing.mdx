@@ -1,0 +1,129 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Licensing"
+description: "The dual license, per-file headers, NOTICE attribution, AGPL obligations, and the commercial option."
+---
+
+# Licensing
+
+## Abstract
+
+pyne-rust is **dual-licensed**: `AGPL-3.0-or-later` for open-source use, or a
+commercial license from the copyright holder for proprietary embedding. The
+combined SPDX expression is `AGPL-3.0-or-later OR LicenseRef-Commercial`.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  CODE["source"] --> AGPL["AGPL-3.0-or-later"]
+  CODE --> COMM["LicenseRef-Commercial"]
+  AGPL --> OSS["open-source use"]
+  COMM --> CLOSED["closed-source embedding"]
+  CODE --> NOTICE["NOTICE<br/>attribution + third-party"]
+```
+
+The license choice belongs to the consumer. The repository grants both options;
+it does not relicense per file.
+
+## Interface surface
+
+| File | Role |
+| --- | --- |
+| `LICENSE` | Verbatim GNU AGPL v3 text |
+| `LICENSING.md` | The dual-license statement and commercial contact |
+| `NOTICE` | Copyright, license summary, third-party crates, trademarks, test fixtures |
+| `Cargo.toml` | `license = "AGPL-3.0-or-later OR LicenseRef-Commercial"` |
+| `scripts/check-license-headers.sh` | Per-file copyright + SPDX gate |
+
+### Per-file headers
+
+First-party source files carry the copyright line and the SPDX line in the
+first five lines. The gate covers `*.rs`, `*.sh`, `*.py`, and `.githooks/*`;
+generated data, fixtures, `Cargo.lock`, and the verbatim `LICENSE` are excluded
+on purpose. Docs pages carry the same header block at the top of each `.mdx`
+file.
+
+```text
+# Copyright (C) 2026 jango-blockchained (hoox-sh)
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+```
+
+### NOTICE and third-party software
+
+`NOTICE` lists the optional Cranelift crates, `target-lexicon`, `rayon`, and
+`criterion`, each under its own license. It also carries the Pine Script and
+TradingView trademark disclaimer and the note that `tests/fixtures/` is test
+data, not shipped library code. Redistributions must preserve `NOTICE` and the
+copyright line.
+
+### AGPL obligations
+
+If you distribute a modified version, or run a modified version as a network
+service, the AGPL requires you to offer the corresponding source under the same
+license. If that does not fit your product, use the commercial option.
+
+## Worked example
+
+```sh
+# Verify the per-file gate.
+bash scripts/check-license-headers.sh
+
+# Confirm the package license expression.
+cargo metadata --no-deps --format-version 1 | grep -o 'AGPL[^"]*'
+
+# Read the full license.
+less LICENSE
+```
+
+## Invariants & edge cases
+
+1. **Two options, one expression.** `AGPL-3.0-or-later OR LicenseRef-Commercial`
+   is the repository-wide expression.
+2. **`LicenseRef-Commercial` is document-local.** It is not a registered SPDX
+   license id; it resolves only with `LICENSING.md`.
+3. **The published crate may narrow the expression.** If crates.io rejects the
+   `LicenseRef-Commercial` expression, the published `license` field may become
+   `AGPL-3.0-or-later` while the commercial option remains in `LICENSING.md`
+   and `NOTICE`. The release runbook records that decision.
+4. **Third-party crates keep their licenses.** The dual license does not cover
+   Cranelift, `rayon`, or `criterion`.
+5. **Fixtures are test data.** They are not part of the shipped library.
+6. **No warranty.** The AGPL text carries the disclaimer; the commercial
+   agreement carries its own terms.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Header gate fails | Missing copyright or SPDX line | Add both in the first five lines |
+| `cargo publish` rejects the license | crates.io does not accept `LicenseRef-Commercial` | Publish as `AGPL-3.0-or-later`; keep the commercial option in `LICENSING.md` and `NOTICE` |
+| A redistributor drops `NOTICE` | Attribution not preserved | Restore `NOTICE` and the copyright line |
+| AGPL obligations are unclear | Network-service use | Read `LICENSING.md`; use the commercial option if needed |
+
+## See also
+
+- [LICENSING.md](https://github.com/hoox-sh/pyne-rust/blob/main/LICENSING.md)
+- [NOTICE](https://github.com/hoox-sh/pyne-rust/blob/main/NOTICE)
+- [LICENSE](https://github.com/hoox-sh/pyne-rust/blob/main/LICENSE)
+- [Distribution](/pyne-rust/docs/devops/distribution)

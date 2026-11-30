@@ -1,0 +1,151 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "pyne-rust"
+description: "Rust library for the PYNE Pine Script v6 toolchain: lex, parse, unparse, evaluate, and compile to an IR or the optional Cranelift backend."
+---
+
+# pyne-rust
+
+## Abstract
+
+**pyne-rust** is the Rust port of the PYNE Pine Script v6 toolchain. The crate is
+`pyne` (**0.1.0**) and exposes one library surface: lexer, parser and AST,
+unparser, bar-loop interpreter, stack-machine IR, optional Cranelift backend,
+local library imports, strategy and drawing records, and parameter sweeps.
+
+It is **not** a TradingView platform substitute, **not** a chart renderer, and
+**not** a sandbox for untrusted scripts. The Python `pynescript` package and
+its ANTLR grammar are the **source of truth**; when semantics disagree, Python
+wins and the Rust side is the bug.
+
+## Choose your track
+
+<CardGroup cols={3}>
+  <Card title="End User" icon="user" href="/pyne-rust/docs/enduser">
+    Install the crate, run the first script, and learn the pipeline, values,
+    series, and error model.
+  </Card>
+  <Card title="Quick start" icon="rocket" href="/pyne-rust/docs/enduser/getting-started/quick-start">
+    Lex, parse, unparse, evaluate, and run the same script through the IR in
+    one five-minute example.
+  </Card>
+  <Card title="Reference" icon="book-open" href="/pyne-rust/docs/reference/runtime">
+    The precise runtime contract: options, output, na, spans, feature flags,
+    public API, parity, and missing features.
+  </Card>
+  <Card title="Parity" icon="scale-balanced" href="/pyne-rust/docs/reference/parity">
+    What parity means here, which goldens gate it, and where the known
+    divergences live.
+  </Card>
+  <Card title="DevOps" icon="server" href="/pyne-rust/docs/devops">
+    Local development, module map, test suites, CI jobs, release, distribution,
+    security, and licensing.
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/pyne-rust/docs/devops/architecture">
+    The module graph from source text to values, plots, strategy ledgers, and
+    drawing records.
+  </Card>
+</CardGroup>
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  SRC["Pine source"] --> LEX["lexer"]
+  LEX --> AST["parser / AST"]
+  AST --> UN["unparse"]
+  AST --> EV["interpreter"]
+  AST --> IR["IR lower + verify"]
+  IR --> VM["stack VM"]
+  IR --> JIT["compiled backend<br/>(jit feature)"]
+  EV --> OUT["EvalOutput<br/>values · plots · strategy · drawings"]
+  VM --> OUT
+  JIT --> OUT
+```
+
+Every path starts with the same hand-written lexer and recursive-descent
+parser. `unparse` is the AST-to-text direction; `eval` is the reference
+interpreter; `ir` lowers the AST to a verified stack module and runs it on the
+VM; the optional `jit` feature compiles a tier-1 subset to native code and
+falls back whole-module to the VM. All engines return the same `EvalOutput`
+shape.
+
+## Numbers
+
+Snapshot from the working tree on 2026-11-30. `PARITY.md` is the authoritative
+audit; the checked-in goldens and `okf/log.md` remain the per-construct record.
+
+| Metric | Value |
+| --- | --- |
+| Crate | `pyne` **0.1.0** |
+| MSRV / pinned toolchain | Rust **1.95.0** |
+| Builtin parity | **315 / 942** implemented · **4** stubs · **394** missing · **34** host-dependent · **195** out of scope |
+| Tests | **2,009** default · **2,080** `--all-features` (3 ignored timing gates) |
+| Lexer goldens | **14** fixtures, token stream compared with all channels and EOF |
+| AST goldens | **30** fixtures, PYNE `dump()` compared byte-for-byte |
+| Evaluator goldens | **169** scalar cases + **244** builtin cases |
+| Smoke corpus | not runnable here (local library mirror absent); last recorded **19/20** on 2026-11-30 |
+| Engines | interpreter · IR stack VM · optional Cranelift backend |
+| License | `AGPL-3.0-or-later OR LicenseRef-Commercial` |
+
+<Note>
+  The smoke corpus is a curated 20-row subset of the 500-row PYNE corpus. The
+  local library mirror is absent in this environment, so the corpus could not
+  be re-run; the last recorded run was 19/20 on 2026-11-30. The full builtin
+  gap is enumerated in
+  [PARITY.md](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md).
+</Note>
+
+## What this crate is not
+
+| Not this | Why |
+| --- | --- |
+| A TradingView-compatible chart | The engine records plots, lines, labels, and tables; a host renders them. |
+| A market-data client | `request.security` is a validating stub that returns an `na` series. |
+| A script sandbox | The VM is the sandbox of record; the compiled backend is for trusted, first-party scripts only. |
+| A CLI product | `pyne-bench` is a benchmark harness shipped with the crate, not a user-facing command. |
+| A fork of the grammar | The grammar and goldens come from PYNE; divergence is a bug in Rust. |
+
+## Invariants
+
+1. **PYNE wins.** The Python package and its ANTLR grammar define semantics.
+   `PARITY.md` is the authoritative implementation audit when prose disagrees.
+2. **`na` is not a float NaN.** `Value::Na` is its own variant; any comparison
+   with `na` is falsy, including `!=`.
+3. **History is per series.** `x[0]` is the current bar, `x[1]` the previous
+   bar; out-of-range and negative reads are `na`.
+4. **State is per call site.** `ta.*` state and `var` history are keyed by the
+   call site or declaration span, not by function name.
+5. **The JIT is default-off.** `Backend::Vm` is the default; `Compiled` is a
+   hard error on an ineligible module; `Auto` falls back whole-module.
+6. **Errors carry spans.** `ParseError`, `LexError`, `EvalError`, `IrError`,
+   and `UnparseError` all name the failing source location where one exists.
+
+_Pine Script™ and TradingView® are trademarks of TradingView, Inc. pyne-rust is
+an independent, unofficial implementation and is not affiliated with,
+authorized by, sponsored by, or endorsed by TradingView, Inc._
+
+## See also
+
+- [End User track](/pyne-rust/docs/enduser) · [Reference track](/pyne-rust/docs/reference/runtime) · [DevOps track](/pyne-rust/docs/devops)
+- [Repository](https://github.com/hoox-sh/pyne-rust) · [PYNE docs](https://hoox.sh/pyne/docs) · [HOOX](https://hoox.sh)

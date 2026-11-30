@@ -1,0 +1,163 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Benchmarking"
+description: "Use the pyne-bench parity-gated harness and the criterion benchmarks without mistaking timings for correctness."
+---
+
+# Benchmarking
+
+## Abstract
+
+`pyne-bench` is a benchmark harness, not a user-facing CLI. It runs a flat
+directory of `.pine` files over a bar series, optionally checks a baseline
+first, and only then reports timings. Timing without parity is not evidence.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  CORPUS["corpus of .pine"] --> PARSE["parse"]
+  PARSE --> EVAL["evaluate"]
+  EVAL --> PARITY{"baseline given?"}
+  PARITY -->|yes| BASE["run baseline"]
+  BASE --> CMP{"per-bar values match?"}
+  CMP -->|no| FAIL["print first divergent bar<br/>exit 1 · no timings"]
+  CMP -->|yes| TIME["timed runs"]
+  PARITY -->|no| TIME
+  TIME --> REPORT["table + JSON"]
+```
+
+The parity gate runs before the timer. On the first divergent bar the harness
+prints the script, bar index, and both values, exits non-zero, and withholds
+all timing numbers.
+
+## Interface surface
+
+```text
+pyne-bench [--corpus <dir>] [options]
+pyne-bench emit --script <file.pine> [--bars FILE | --bars-synth N] [--backend B]
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--corpus <dir>` | required | Flat, non-recursive directory of `.pine` files, sorted |
+| `--bars <file>` | — | JSON array or CSV with `open,high,low,close,volume,time` |
+| `--bars-synth <N>` | 500 | Deterministic synthetic bars |
+| `--backend <name>` | `interpreter` | `interpreter` or `ir` |
+| `--repeat <N>` | 5 | Timed iterations per script; median reported |
+| `--warmup <N>` | 1 | Untimed warmup runs |
+| `--tol <f>` | 0.0 | Per-bar parity tolerance; `0` is exact f64 equality |
+| `--baseline-cmd "<cmd>"` | — | Opaque command invoked as `<cmd> --script S --bars B` |
+| `--baseline-timeout <s>` | 60 | Kill the baseline after this many seconds |
+| `--library-path <dir>` | — | Repeatable import search path |
+| `--json <path|->` | — | Machine-readable report; `-` writes to stdout |
+| `--allow-debug` | off | Permit timing in a debug build |
+| `-h`, `--help` | — | Help |
+| `--version` | — | Version |
+
+Exit codes: `0` all scripts ok and parity passed; `1` at least one script
+failed (timings withheld entirely if the parity gate failed); `2` harness error
+(bad args, unreadable inputs, debug build without `--allow-debug`).
+
+### Baseline contract
+
+The baseline is a black box. It receives `--script <file> --bars <file>` and
+must print one JSON object:
+
+```json
+{"values":[1.0, null, 3.5]}
+```
+
+One value per bar; `null` means `na`. A non-zero exit, a timeout, or invalid
+JSON is a baseline error and also gates timing off. `pyne-bench emit` prints
+this exact shape for one script, so a stub baseline can echo the engine for
+harness tests.
+
+## Worked example
+
+```sh
+# Real timings need a release build.
+cargo run --release --bin pyne-bench -- \
+  --corpus /path/to/pine/scripts \
+  --bars-synth 500 \
+  --repeat 5 \
+  --warmup 1 \
+  --backend ir \
+  --json target/pyne-bench.json
+```
+
+With a baseline:
+
+```sh
+cargo run --release --bin pyne-bench -- \
+  --corpus /path/to/pine/scripts \
+  --bars-synth 500 \
+  --baseline-cmd "python3 /path/to/baseline.py" \
+  --tol 0.0
+```
+
+Criterion benchmarks:
+
+```sh
+cargo bench --bench engine
+cargo bench --features jit --bench jit_ema
+cargo bench --features jit,parallel --bench sweep_bench
+```
+
+The interpreter-versus-IR table is a test, not a benchmark gate:
+
+```sh
+cargo test --release --test perf_compare -- --nocapture
+```
+
+## Invariants & edge cases
+
+1. **Parity before timing.** A mismatch withholds every timing number, in the
+   table and in JSON.
+2. **Release only.** Debug builds refuse to emit timings unless
+   `--allow-debug` is passed; the numbers are still meaningless.
+3. **Same generator as the perf harness.** `--bars-synth` uses a sine-ish close,
+   derived OHLC, and `time = 1_700_000_000 + 86_400 * i`.
+4. **No network.** The baseline command is the only external process.
+5. **Flat corpus.** The harness does not recurse; point it at a directory of
+   `.pine` files.
+6. **Recorded numbers are not guarantees.** The JIT floor is about 2.9 ns/bar
+   and `sma_cross_strategy` is about 8.8–9.0× the VM on the development host;
+   sweeps are roughly 10–13× serial and higher with runtime-length lanes.
+   Read ratios, not absolutes.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `--corpus <dir> is required` | Bench mode without a corpus | Pass `--corpus` |
+| `debug build: timing refused` | Debug build | Use `--release` or `--allow-debug` |
+| `parity failure ...` | Baseline differs on a bar | Fix the engine or the baseline; timings are withheld |
+| `baseline error ...` | Baseline exited non-zero or printed bad JSON | Check the baseline contract |
+| `cannot read ...` | Bad path or non-UTF-8 source | Check the file |
+
+## See also
+
+- [Compiling](/pyne-rust/docs/enduser/guides/compiling)
+- [Testing](/pyne-rust/docs/devops/testing)
+- [CI and workflows](/pyne-rust/docs/devops/ci-cd)

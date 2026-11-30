@@ -1,0 +1,135 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Local development"
+description: "Clone the repository, pin Rust 1.95.0, install hooks, run the full gate, and check every feature combination."
+---
+
+# Local development
+
+## Abstract
+
+The repository is a single Rust crate with a checked-in toolchain, shell
+scripts for the gates, and Python scripts that regenerate the goldens. A clean
+clone to a green `./scripts/verify.sh all` is the target.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  CLONE["git clone"] --> TOOL["rust-toolchain.toml<br/>1.95.0"]
+  TOOL --> HOOKS["./scripts/install-hooks.sh"]
+  HOOKS --> GATE["./scripts/verify.sh all"]
+  GATE --> FMT["cargo fmt --check"]
+  GATE --> CLIP["clippy -D warnings"]
+  GATE --> OKF["okn validate"]
+  GATE --> GOLD["golden --check scripts"]
+  GATE --> TEST["cargo test"]
+```
+
+`verify.sh` is the front door. It reads the `oo:commands` block in the script,
+so the commands are visible in one place; the hook modes reuse the same runner.
+
+## Interface surface
+
+| Command | What it runs |
+| --- | --- |
+| `./scripts/verify.sh pre-commit` | format, lint, typecheck, OKF, artifact goldens |
+| `./scripts/verify.sh pre-push` | the above plus tests |
+| `./scripts/verify.sh all` | the above plus tests |
+| `./scripts/verify-features.sh` | fmt, clippy, tests for default / `jit` / `parallel` / `jit,parallel`, then aarch64 |
+| `./scripts/check-license-headers.sh` | per-file copyright + SPDX gate |
+| `./scripts/check-jit-verify.sh` | release build with the Cranelift verifier on |
+| `./scripts/check-sanitizers.sh` | ASan over the JIT suites when nightly + rust-src exist |
+| `./scripts/check-aarch64.sh` | cross-check; `--run-tests` runs under qemu |
+| `./scripts/check-audit.sh` | `cargo audit` when installed, loud SKIP otherwise |
+| `node scripts/check-docs.mjs --base /pyne-rust/docs docs` | Public docs tree: headers, frontmatter, links, fences, nav |
+
+### Setup
+
+```sh
+git clone https://github.com/hoox-sh/pyne-rust.git
+cd pyne-rust
+rustup show                  # reads rust-toolchain.toml (1.95.0)
+./scripts/install-hooks.sh   # core.hooksPath=.githooks
+cargo build
+./scripts/verify.sh all
+```
+
+Python 3 is needed only for the golden generator/check scripts. `okn` is needed
+for the OKF step; if it is missing, the step is skipped unless `OO_STRICT=1`.
+
+### Skip and strict modes
+
+```sh
+# Skip a step for one run.
+OO_SKIP="lint,typecheck" git commit ...
+
+# Fail instead of skipping a missing tool.
+OO_STRICT=1 ./scripts/verify.sh all
+```
+
+## Worked example
+
+```sh
+# Fast loop while editing.
+cargo fmt
+cargo clippy --all-targets -- -D warnings
+cargo test
+
+# Before opening a PR.
+./scripts/verify-features.sh
+./scripts/check-license-headers.sh
+```
+
+## Invariants & edge cases
+
+1. `rust-toolchain.toml` pins `1.95.0`; CI uses the same version. A newer
+   toolchain is fine locally, but the pinned one is the contract.
+2. `Cargo.toml` has no `build.rs` and no generated code; Cranelift versions are
+   pinned with `=`.
+3. The pre-commit hook is the cheap gate; the pre-push hook adds tests. Do not
+   bypass with `--no-verify` unless you have a recorded approval.
+4. `OO_SKIP` is for one run; it is not a way to make a red gate green.
+5. Golden scripts are the only writers of `tests/golden/`; hand edits are
+   rejected by review.
+6. `target/` is build output and is gitignored; do not commit it.
+7. `scripts/verify.sh` runs `okn --no-telemetry validate --spec 0.2 okf`; the
+   bundle lives in `okf/`.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `cargo: command not found` | Rust not installed | Install rustup and let `rust-toolchain.toml` select 1.95.0 |
+| `okn: command not found` | OKF CLI missing | Install it, or accept the skip unless `OO_STRICT=1` |
+| Hook does not run | `core.hooksPath` not set | `./scripts/install-hooks.sh` |
+| Golden check fails after a source change | Output changed | Inspect the divergence; regenerate only after review |
+| `clippy` passes but CI fails | A feature combo was not checked | Run `./scripts/verify-features.sh` |
+| `check-sanitizers.sh` says SKIP | No nightly + rust-src | Install nightly and `rust-src` if you need ASan |
+
+## See also
+
+- [Testing](/pyne-rust/docs/devops/testing)
+- [CI and workflows](/pyne-rust/docs/devops/ci-cd)
+- [Feature matrix](/pyne-rust/docs/reference/feature-matrix)
+- [Contributing](https://github.com/hoox-sh/pyne-rust/blob/main/CONTRIBUTING.md)

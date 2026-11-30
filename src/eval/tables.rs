@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 11c: `table.*` drawing objects — `table.new`, `table.cell`,
 //! `table.cell_set_*`/`table.cell_get_text`, `table.clear`, `table.delete`,

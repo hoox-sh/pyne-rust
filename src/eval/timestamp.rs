@@ -1,3 +1,5 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! `timestamp(...)` — calendar-to-epoch builtin (PYNE `utility.py` port).
 //!
 //! Accepted forms (matching PYNE's `_builtin_timestamp`):

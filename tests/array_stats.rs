@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 23a: array statistics — `array.covariance`, `array.stdev`,
 //! `array.median`, `array.mode` — with the SoT (pynescript `arrays.py`)

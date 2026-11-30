@@ -1,0 +1,120 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Unparsing and round-trips"
+description: "Turn an AST back into Pine source and verify the dump-level round-trip contract."
+---
+
+# Unparsing and round-trips
+
+## Abstract
+
+`pyne::unparse` prints an AST as Pine source. It is not a formatter that
+preserves the original text: it emits one statement per line, four-space
+indents, and parentheses only when a child binds too loosely for its slot. The
+contract is dump-level equality, not byte equality.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  SRC["source"] --> P1["parse"]
+  P1 --> AST1["AST"]
+  AST1 --> U["unparse"]
+  U --> TEXT["source text"]
+  TEXT --> P2["parse"]
+  P2 --> AST2["AST"]
+  AST1 --> D1["dump"]
+  AST2 --> D2["dump"]
+  D1 --> EQ{"equal?"}
+  D2 --> EQ
+```
+
+The round-trip oracle is
+`dump(parse(unparse(parse(src)))) == dump(parse(src))`. The text may differ
+from the input; the tree may not.
+
+## Interface surface
+
+| API | Signature | Notes |
+| --- | --- | --- |
+| `unparse` | `fn unparse(script: &Script) -> Result<String, UnparseError>` | Full structural coverage |
+| `UnparseError` | `pub struct UnparseError { pub message: String }` | No span; the AST node is the context |
+
+The printer covers `if`/`else if`/`else`, `for … to|in …`, `while`, `switch`,
+`once`, nested blocks, expression statements, assignments, function/method/type/
+enum/import/export declarations, literals, expressions, and annotations.
+
+## Worked example
+
+```rust
+use pyne::ast::dump;
+use pyne::parser::parse;
+use pyne::unparse::unparse;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let src = r#"//@version=6
+indicator("round trip")
+x = (1 + 2) * 3
+if x > 5
+    plot(x)
+else
+    plot(0)
+"#;
+
+    let script = parse(src)?;
+    let text = unparse(&script)?;
+    println!("{text}");
+
+    let reparsed = parse(&text)?;
+    assert_eq!(dump(&script), dump(&reparsed));
+    Ok(())
+}
+```
+
+## Invariants & edge cases
+
+1. **Dump equality, not text equality.** Whitespace, comments, and redundant
+   parentheses may change; the AST dump may not.
+2. **Precedence-correct, not byte-minimal.** Parentheses are emitted only when
+   needed for the child's slot.
+3. **Annotations are preserved.** Script, assignment, and function annotations
+   are emitted at every position the AST stores them.
+4. **Unsupported nodes fail loudly.** A node that cannot be rendered returns
+   `UnparseError`; silent wrong output is a bug.
+5. **Comments are not in the AST.** The lexer emits them on the comment channel;
+   the parser drops them. A round-trip does not preserve comments.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `cannot unparse: unsupported ...` | The AST contains a node the printer does not cover | File a bug with the node and source |
+| Round-trip dump differs | Printer precedence or annotation bug | Compare `dump` outputs and reduce to a minimal script |
+| Comments disappeared | Comments are not AST nodes | Preserve source text separately if comments matter |
+| Text is not byte-identical | The printer normalizes formatting | Use dump equality as the contract |
+
+## See also
+
+- [Parsing](/pyne-rust/docs/enduser/guides/parsing)
+- [Parity](/pyne-rust/docs/reference/parity)
+- [Public API](/pyne-rust/docs/reference/public-api)

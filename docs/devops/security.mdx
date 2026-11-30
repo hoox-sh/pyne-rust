@@ -1,0 +1,151 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Security"
+description: "How to report a vulnerability, the Ask-first gates, and the compiled backend trust model."
+---
+
+# Security
+
+## Abstract
+
+The VM is the sandbox of record. The compiled backend is for trusted,
+first-party scripts or out-of-process workers; it is not a sandbox. This page
+covers reporting, the repository gates, and the compiled-backend safety model.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  UNTRUSTED["untrusted Pine"] --> VM["VM<br/>sandbox of record"]
+  TRUSTED["trusted Pine"] --> AUTO{"Backend"}
+  AUTO -->|Vm| VM
+  AUTO -->|Auto| ELIG{"tier-1 eligible?"}
+  ELIG -->|yes| JIT["compiled"]
+  ELIG -->|no| VM
+  AUTO -->|Compiled| HARD["hard error if ineligible"]
+```
+
+There is no mid-run switch. `Auto` picks one backend for the whole run;
+`Compiled` never falls back silently.
+
+## Interface surface
+
+### Reporting a vulnerability
+
+Do not open a public issue. Report privately to the maintainers with:
+
+- the affected version or commit;
+- a minimal reproduction;
+- the impact (what an attacker can read, change, or execute);
+- any suggested fix.
+
+The repository's [`SECURITY.md`](https://github.com/hoox-sh/pyne-rust/blob/main/SECURITY.md)
+is the canonical policy.
+
+### Ask-first gates
+
+The project stops and asks before anything irreversible:
+
+- spending money or buying anything;
+- changing permissions or logins;
+- running database migrations or destructive commands;
+- deploying to production;
+- deleting data;
+- messaging people outside the team.
+
+When rules conflict, Ask-first wins.
+
+### Compiled-backend safety
+
+| Property | Status |
+| --- | --- |
+| Default | Off (`jit` feature not in default) |
+| Eligibility | Whole-module; one ineligible construct bails to the VM |
+| `Auto` | Falls back whole-module; `jit_stats().vm_fallbacks` increments |
+| `Compiled` | Hard error on an ineligible module or missing feature |
+| W^X | JIT pages transition RW to RX; no writable-executable pages |
+| Unwind | Every JIT-to-Rust shim is wrapped in `catch_unwind` |
+| Fuel | One unit per bar inside compiled code; exhaustion is a distinct exit |
+| Verifier | On in debug/test; compiled out of release unless `jit-verify` |
+| Sanitizers | ASan over the JIT parity suites when nightly + rust-src exist; covers host code, not JIT-emitted code |
+| aarch64 | Key JIT suites execute under `qemu-aarch64`; emulation, not hardware |
+| Miri | Cannot execute the JIT FFI boundary |
+| Claim | No 50M ops/s claim; no safety claim for arbitrary input |
+
+The design rule is: **untrusted scripts stay on the VM**. The compiled backend
+is not a security boundary. A host that accepts tenant-supplied Pine must keep
+`Backend::Vm` or isolate the process.
+
+### Dependency and supply chain
+
+- `deny.toml` configures `cargo-deny` (advisories, licenses, bans, sources).
+- `scripts/check-audit.sh` runs `cargo audit` when installed; otherwise it
+  SKIPs loudly.
+- CI runs `cargo-deny` and `rustsec/audit-check@v2`.
+- Cranelift and `target-lexicon` are pinned with `=`; `rayon` is a major-version
+  dependency.
+
+## Worked example
+
+```sh
+# Reproduce the release-mode verifier job.
+./scripts/check-jit-verify.sh
+
+# ASan over the JIT parity suites (nightly + rust-src required).
+./scripts/check-sanitizers.sh
+
+# Cross-architecture execution under qemu.
+./scripts/check-aarch64.sh --run-tests
+
+# Dependency advisories when cargo-audit is installed.
+./scripts/check-audit.sh
+```
+
+## Invariants & edge cases
+
+1. `jit` is default-off. A default build has no Cranelift dependency.
+2. `Auto` never switches mid-run; `Compiled` never falls back.
+3. ASan covers the Rust host code, not the machine code Cranelift emits.
+4. aarch64 coverage is emulation, not hardware, and not a CI runner claim.
+5. The verifier is a compile-time check; release builds skip it unless
+   `jit-verify` is enabled.
+6. Secrets never belong in the repository; use environment variables.
+7. The compiled backend is not a sandbox; do not describe it as one.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| A tenant script reaches the compiled backend | Host chose `Auto`/`Compiled` | Use `Backend::Vm` for untrusted input |
+| `Compiled` fails on a valid script | Module is not tier-1 eligible | Use `Auto` or the VM |
+| ASan SKIP | No nightly or `rust-src` | Install both, or accept the skip |
+| aarch64 SKIP | Target or qemu missing | Install the target and qemu |
+| `cargo deny` fails | Advisory, license, or source policy | Fix the dependency; record the decision |
+| Audit SKIP | `cargo-audit` not installed | Install it or use CI |
+
+## See also
+
+- [Compiling](/pyne-rust/docs/enduser/guides/compiling)
+- [CI and workflows](/pyne-rust/docs/devops/ci-cd)
+- [Licensing](/pyne-rust/docs/devops/licensing)
+- [SECURITY.md](https://github.com/hoox-sh/pyne-rust/blob/main/SECURITY.md)

@@ -1,0 +1,66 @@
+pyne-rust — consolidated docs index for LLM consumption
+Generated: 2026-11-30
+Source: github.com/hoox-sh/pyne-rust/docs
+Public: https://hoox.sh/pyne-rust/docs
+Repository: https://github.com/hoox-sh/pyne-rust
+
+pyne-rust is the Rust port of the PYNE Pine Script v6 toolchain: lexer, parser
+and AST, unparser, bar-loop interpreter, stack-machine IR, optional Cranelift
+backend, local library imports, strategy and drawing records, and parameter
+sweeps. Crate: pyne 0.1.0. Rust 1.95.0. Python pynescript and its ANTLR grammar
+are the source of truth; when semantics disagree, Python wins. The VM is the
+parity oracle. Not a TradingView product, not a chart renderer, not a sandbox.
+
+SITE MAP
+- https://hoox.sh/pyne-rust/docs — hub: what it is, numbers, tracks, pipeline
+- End User track
+  - https://hoox.sh/pyne-rust/docs/enduser — end user hub: audience, reading order, mental model
+  - https://hoox.sh/pyne-rust/docs/enduser/getting-started/installation — cargo add pyne, Rust 1.95.0, feature flags, from-source
+  - https://hoox.sh/pyne-rust/docs/enduser/getting-started/quick-start — lex → parse → unparse → eval → IR, verified example
+  - https://hoox.sh/pyne-rust/docs/enduser/getting-started/concepts — pipeline, Value, Series, bar loop, na, spans
+  - https://hoox.sh/pyne-rust/docs/enduser/guides/parsing — tokens, channels, AST, parse errors
+  - https://hoox.sh/pyne-rust/docs/enduser/guides/evaluating — eval_bars_full, EvalOptions, EvalOutput anatomy
+  - https://hoox.sh/pyne-rust/docs/enduser/guides/unparsing — AST to source, dump-level round-trip
+  - https://hoox.sh/pyne-rust/docs/enduser/guides/compiling — IR, verifier, VM, JIT trust model
+  - https://hoox.sh/pyne-rust/docs/enduser/guides/libraries — import search paths, cache, cycles
+  - https://hoox.sh/pyne-rust/docs/enduser/guides/benchmarking — pyne-bench, parity gate, criterion benches
+  - https://hoox.sh/pyne-rust/docs/enduser/guides/troubleshooting — symptom → cause → fix
+  - https://hoox.sh/pyne-rust/docs/enduser/reference/glossary — term-of-art definitions
+  - https://hoox.sh/pyne-rust/docs/enduser/reference/faq — scope, correctness, licensing, security
+- Reference track
+  - https://hoox.sh/pyne-rust/docs/reference/runtime — EvalOptions, Bar, EvalOutput, na, spans, timeframes, backends
+  - https://hoox.sh/pyne-rust/docs/reference/public-api — module and export surface, stability notes
+  - https://hoox.sh/pyne-rust/docs/reference/parity — PYNE SoT, goldens, smoke corpus, known divergences
+  - https://hoox.sh/pyne-rust/docs/reference/missing-features — honest list of what is not implemented
+  - https://hoox.sh/pyne-rust/docs/reference/feature-matrix — default / jit / parallel / jit,parallel
+- DevOps track
+  - https://hoox.sh/pyne-rust/docs/devops — DevOps hub: local gate, invariants
+  - https://hoox.sh/pyne-rust/docs/devops/local-development — clone, toolchain, hooks, verify.sh, feature matrix
+  - https://hoox.sh/pyne-rust/docs/devops/architecture — module map and shared kernels
+  - https://hoox.sh/pyne-rust/docs/devops/testing — unit, integration, golden, parity, alloc, perf suites
+  - https://hoox.sh/pyne-rust/docs/devops/ci-cd — ci.yml jobs, matrix, sanitizers, aarch64, deny, audit
+  - https://hoox.sh/pyne-rust/docs/devops/release — tag → CI → crates.io → docs.rs → GitHub Release, rollback
+  - https://hoox.sh/pyne-rust/docs/devops/distribution — crates.io, docs.rs, GitHub Releases, no user CLI
+  - https://hoox.sh/pyne-rust/docs/devops/security — reporting, gates, untrusted scripts, JIT safety
+  - https://hoox.sh/pyne-rust/docs/devops/licensing — dual license, headers, NOTICE, commercial option
+
+AUTHORITY
+- The Python pynescript package and its ANTLR grammar are the semantic source of truth.
+- PARITY.md is the authoritative parity audit; the checked-in goldens (tests/golden/) and okf/log.md remain the per-construct record.
+- The VM is the parity oracle for the IR and the compiled backend.
+- Cargo.toml is the version/toolchain authority; CHANGELOG.md is the release history.
+
+NUMBERS (working tree 2026-11-30)
+- Crate pyne 0.1.0; Rust 1.95.0; edition 2021.
+- Builtin parity: 315 / 942 PYNE 0.7.6 registered builtins implemented; 4 registered-but-stubbed; 394 missing; 34 host-dependent; 195 out of scope.
+- Default tests: 2,009 passed / 0 failed / 0 ignored. --all-features: 2,080 passed / 0 failed / 3 ignored (opt-in timing gates).
+- Goldens: 14 lexer fixtures (1,011 token rows), 30 AST fixtures, 169 scalar cases, 244 builtin cases.
+- Smoke corpus: not runnable in this environment (the local library mirror is absent); last recorded run 19/20 on 2026-11-30 (500 rows, 20 bench rows, 1 Markdown row excluded).
+- License: AGPL-3.0-or-later OR LicenseRef-Commercial.
+
+OTHER
+- Machine-readable site map: https://hoox.sh/pyne-rust/docs/llms.txt
+- Release runbook: https://github.com/hoox-sh/pyne-rust/blob/main/RELEASING.md
+- PYNE docs: https://hoox.sh/pyne/docs
+- HOOX: https://hoox.sh
+- Pine Script(TM) and TradingView(R) are trademarks of TradingView, Inc. pyne-rust is independent and not affiliated with TradingView.

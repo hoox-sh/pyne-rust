@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! `ta.*` — technical analysis builtins with per-call-site state.
 //!
@@ -163,6 +164,10 @@ pub(crate) enum TaState {
         left: i64,
         right: i64,
     },
+    /// `ta.cum` running sum; `na` samples contribute 0 (PYNE parity).
+    Cum {
+        sum: f64,
+    },
 }
 
 /// PYNE `_rma_state_step` kernel: SMA-seeded RMA where an `na` sample before
@@ -287,6 +292,8 @@ pub(crate) const TA_MEMBERS: &[&str] = &[
     "sar",
     "pivotlow",
     "pivothigh",
+    "cum",
+    "roc",
 ];
 
 /// Entry point. `tag` is the member name without the `ta.` prefix.
@@ -451,6 +458,40 @@ fn dispatch(
                 } else {
                     Value::Float(src - back)
                 });
+            }
+            unreachable!()
+        }
+        // PYNE `_roc_inc_update`: 100 * (src - src[len]) / src[len];
+        // na when history is short, the back value is 0/na, or src is na.
+        "roc" => {
+            let (src, len) = source_and_length(args, "ta.roc", span)?;
+            let mut st = env.ta_state(key, || TaState::Ago {
+                buf: VecDeque::new(),
+            });
+            if let TaState::Ago { buf } = &mut *st {
+                push_window(buf, src, len + 1);
+                if buf.len() <= len {
+                    return Ok(Value::Na);
+                }
+                let back = buf[0];
+                return Ok(if src.is_nan() || back.is_nan() || back == 0.0 {
+                    Value::Na
+                } else {
+                    Value::Float(100.0 * (src - back) / back)
+                });
+            }
+            unreachable!()
+        }
+        // PYNE `_cum_inc_update`: running sum; `na` contributes 0;
+        // never na (all-na still yields 0.0).
+        "cum" => {
+            let (src,) = one_source(args, "ta.cum", span)?;
+            let mut st = env.ta_state(key, || TaState::Cum { sum: 0.0 });
+            if let TaState::Cum { sum } = &mut *st {
+                if !src.is_nan() {
+                    *sum += src;
+                }
+                return Ok(Value::Float(*sum));
             }
             unreachable!()
         }

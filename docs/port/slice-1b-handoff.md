@@ -59,11 +59,10 @@ run the snippet recorded in git history for this file or re-derive with
 `unicodedata.category(c) == 'L*' | 'Nd'` over `range(0x110000)`.
 
 Generated files are covered by the repository-level license (`LICENSE` /
-`LICENSING.md`). `src/lexer/unicode.rs` is exempt from the per-file
-`SPDX-License-Identifier` header because regeneration would drop it. If the
-generator is ever checked into the repo, it must emit
-`// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial`
-as the first line of the generated file.
+`LICENSING.md`). The checked-in `src/lexer/unicode.rs` now carries the
+`SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial` header.
+If the generator is ever checked into the repo, it must emit that header as
+the first line of the generated file.
 
 ## Known deviations from the 1a contract
 

@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 8a: strategy core — market entry/close/close_all, position/equity
 //! state reads, trade records. PYNE-parity semantics (see src/eval/strategy.rs).

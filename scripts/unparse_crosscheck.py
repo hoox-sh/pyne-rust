@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 jango-blockchained (hoox-sh)
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 """Cross-check: PYNE's own unparse() output re-parses to the same dump.
 
 Not a byte-comparison with the Rust unparser — this only asserts that PYNE's

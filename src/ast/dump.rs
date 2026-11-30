@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! `dump` — byte-for-byte port of `pynescript.ast.helper.dump` with
 //! `annotate_fields=True, include_attributes=False, indent=None`.

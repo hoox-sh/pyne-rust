@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Phase 2b-2a: layout contract for `Value`. The stack is `Vec<Value>`; every
 //! byte shaved off `Value` is a byte off every stack slot and every clone.

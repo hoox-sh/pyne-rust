@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 8b: `strategy.exit` — stop/limit/profit/loss brackets, qty_percent,
 //! OCO cancellation between the two legs, and PYNE fill semantics (fill at the

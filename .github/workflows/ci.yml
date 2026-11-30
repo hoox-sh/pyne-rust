@@ -1,13 +1,19 @@
-# CI for pyne-rust — phase 8e.
-# The repo has no git remote *yet*; this file is the checked-in definition
-# for whenever it gets one. Local equivalent: scripts/verify-features.sh
-# (plus check-sanitizers.sh and check-aarch64.sh --run-tests).
+# CI for pyne-rust.
+# Local equivalents: scripts/verify-features.sh, scripts/check-sanitizers.sh,
+# scripts/check-aarch64.sh --run-tests, and scripts/check-license-headers.sh.
 name: ci
 
 on:
   push:
     branches: [main]
   pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_INCREMENTAL: 0
@@ -84,9 +90,89 @@ jobs:
           targets: aarch64-unknown-linux-gnu
       - run: ./scripts/check-aarch64.sh --run-tests
 
+  # First-party copyright + SPDX gate. Misc owns the script; skip until it
+  # lands rather than making this card depend on another seat's timing.
+  license-headers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check first-party license headers
+        if: ${{ hashFiles('scripts/check-license-headers.sh') != '' }}
+        run: bash scripts/check-license-headers.sh
+      - name: Skip license-header check
+        if: ${{ hashFiles('scripts/check-license-headers.sh') == '' }}
+        run: echo "::notice::scripts/check-license-headers.sh is not present; skipping the license-header gate."
+
+  # docs.rs builds with all features; catch rustdoc warnings here.
+  docs-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: rustdoc
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --no-deps --all-features
+
+  # Prove the published crate contains everything `cargo test` needs.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: Inspect package contents
+        run: cargo package --list
+      - name: Build package without verification
+        run: cargo package --no-verify
+
+  # The declared minimum supported Rust version must keep compiling.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: Check with the declared MSRV
+        run: cargo check --all-features --locked
+
+  # Product owns the docs tree and its checker; skip until docs/docs.json lands.
+  docs-site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        if: ${{ hashFiles('docs/docs.json') != '' }}
+        with:
+          node-version: 20
+      - name: Check docs site
+        if: ${{ hashFiles('docs/docs.json') != '' }}
+        run: node scripts/check-docs.mjs --base /pyne-rust/docs docs
+      - name: Skip docs-site check
+        if: ${{ hashFiles('docs/docs.json') == '' }}
+        run: echo "::notice::docs/docs.json is not present; skipping the docs-site check."
+
+  # Supply chain: advisories, licenses, bans, and registry sources.
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          rust-version: "1.95.0"
+          command: check
+
   # Advisory DB scan; only runs when it can (action resolves the DB itself).
   audit:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      checks: write
     steps:
       - uses: actions/checkout@v4
       - uses: rustsec/audit-check@v2

@@ -12,3 +12,26 @@
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Environment files (never commit secrets)
+.env
+.env.*
+!.env.example
+
+# Coverage and profiling output
+*.profraw
+*.profdata
+criterion/
+
+# Logs and local databases
+*.log
+*.db
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

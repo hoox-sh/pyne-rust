@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 8a+8b: strategy core — market entries plus resting bracket/stop/limit
 //! exit orders, and position/equity state reads for backtests.

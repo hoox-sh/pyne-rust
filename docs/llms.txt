@@ -1,0 +1,71 @@
+# pyne-rust — llms.txt
+# https://llmstxt.org/ — machine-readable project map for LLMs
+# Generated 2026-11-30
+
+# pyne-rust
+> Rust library for the PYNE Pine Script v6 toolchain — lex, parse, unparse, evaluate, and compile
+
+pyne-rust is the Rust port of the PYNE Pine Script v6 toolchain. It exposes one library surface: lexer, parser and AST, unparser, bar-loop interpreter, stack-machine IR, optional Cranelift backend, local library imports, strategy and drawing records, and parameter sweeps. The Python pynescript package and its ANTLR grammar are the source of truth; the VM is the parity oracle. Crate: pyne 0.1.0.
+
+## Primary
+
+- [Docs](https://hoox.sh/pyne-rust/docs): Full documentation hub
+- [Repository](https://github.com/hoox-sh/pyne-rust): Source
+- [Docs tree](https://github.com/hoox-sh/pyne-rust/tree/main/docs): MDX source of truth
+- [crates.io](https://crates.io/crates/pyne): Published crate
+- [docs.rs](https://docs.rs/pyne): API documentation
+- [llm.txt](https://hoox.sh/pyne-rust/docs/llm.txt): Plain-text index of every page
+- [llms.txt](https://hoox.sh/pyne-rust/docs/llms.txt): This file
+- [PYNE docs](https://hoox.sh/pyne/docs): Language runtime (separate product)
+- [HOOX docs](https://hoox.sh/docs): Edge trade mesh
+
+## End User
+
+- [End User hub](https://hoox.sh/pyne-rust/docs/enduser): Track overview and reading order
+- [Installation](https://hoox.sh/pyne-rust/docs/enduser/getting-started/installation): cargo add pyne, Rust 1.95.0, feature flags, from-source
+- [Quick start](https://hoox.sh/pyne-rust/docs/enduser/getting-started/quick-start): Lex, parse, unparse, evaluate, and run the IR
+- [Core concepts](https://hoox.sh/pyne-rust/docs/enduser/getting-started/concepts): Pipeline, Value, Series, bar loop, na, spans
+- [Parsing](https://hoox.sh/pyne-rust/docs/enduser/guides/parsing): Tokens, channels, AST, parse errors
+- [Evaluating](https://hoox.sh/pyne-rust/docs/enduser/guides/evaluating): eval_bars_full, EvalOptions, EvalOutput
+- [Unparsing](https://hoox.sh/pyne-rust/docs/enduser/guides/unparsing): AST to source, dump-level round-trip
+- [Compiling](https://hoox.sh/pyne-rust/docs/enduser/guides/compiling): IR, verifier, VM, JIT trust model
+- [Libraries](https://hoox.sh/pyne-rust/docs/enduser/guides/libraries): Import search paths, cache, cycles
+- [Benchmarking](https://hoox.sh/pyne-rust/docs/enduser/guides/benchmarking): pyne-bench, parity gate, criterion
+- [Troubleshooting](https://hoox.sh/pyne-rust/docs/enduser/guides/troubleshooting): Symptom to cause to fix
+- [Glossary](https://hoox.sh/pyne-rust/docs/enduser/reference/glossary): Term-of-art definitions
+- [FAQ](https://hoox.sh/pyne-rust/docs/enduser/reference/faq): Scope, correctness, licensing, security
+
+## Reference
+
+- [Runtime contract](https://hoox.sh/pyne-rust/docs/reference/runtime): EvalOptions, Bar, EvalOutput, na, spans, timeframes, backends
+- [Public API](https://hoox.sh/pyne-rust/docs/reference/public-api): Module and export surface, stability
+- [Parity](https://hoox.sh/pyne-rust/docs/reference/parity): PYNE SoT, goldens, smoke corpus, divergences
+- [Missing features](https://hoox.sh/pyne-rust/docs/reference/missing-features): What is not implemented
+- [Feature matrix](https://hoox.sh/pyne-rust/docs/reference/feature-matrix): default, jit, parallel, jit plus parallel
+
+## DevOps
+
+- [DevOps hub](https://hoox.sh/pyne-rust/docs/devops): Local gate and invariants
+- [Local development](https://hoox.sh/pyne-rust/docs/devops/local-development): Clone, toolchain, hooks, verify.sh
+- [Architecture](https://hoox.sh/pyne-rust/docs/devops/architecture): Module map and shared kernels
+- [Testing](https://hoox.sh/pyne-rust/docs/devops/testing): Unit, integration, golden, parity, alloc, perf
+- [CI and workflows](https://hoox.sh/pyne-rust/docs/devops/ci-cd): ci.yml jobs, matrix, sanitizers, aarch64, deny, audit
+- [Release](https://hoox.sh/pyne-rust/docs/devops/release): Tag, CI, crates.io, docs.rs, GitHub Release, rollback
+- [Distribution](https://hoox.sh/pyne-rust/docs/devops/distribution): crates.io, docs.rs, GitHub Releases, no user CLI
+- [Security](https://hoox.sh/pyne-rust/docs/devops/security): Reporting, gates, untrusted scripts, JIT safety
+- [Licensing](https://hoox.sh/pyne-rust/docs/devops/licensing): Dual license, headers, NOTICE, commercial option
+
+## Reference files
+
+- [RELEASING.md](https://github.com/hoox-sh/pyne-rust/blob/main/RELEASING.md): Release runbook
+- [CHANGELOG.md](https://github.com/hoox-sh/pyne-rust/blob/main/CHANGELOG.md): Release history
+- [GLOSSARY.md](https://github.com/hoox-sh/pyne-rust/blob/main/GLOSSARY.md): Full project glossary
+- [CONTRIBUTING.md](https://github.com/hoox-sh/pyne-rust/blob/main/CONTRIBUTING.md): How to contribute
+- [SECURITY.md](https://github.com/hoox-sh/pyne-rust/blob/main/SECURITY.md): Security policy
+- [LICENSING.md](https://github.com/hoox-sh/pyne-rust/blob/main/LICENSING.md): Dual-license terms
+- [NOTICE](https://github.com/hoox-sh/pyne-rust/blob/main/NOTICE): Attribution and third-party notices
+
+## Optional
+
+- [HOOX llms.txt](https://hoox.sh/llms.txt)
+- [HOOX ai.txt](https://hoox.sh/ai.txt)

@@ -1,0 +1,147 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Installation"
+description: "Add the pyne crate, pin Rust 1.95.0, choose feature flags, and build from source."
+---
+
+# Installation
+
+## Abstract
+
+The package is `pyne` (version **0.1.0**, edition 2021). It is a library crate
+with one optional binary, `pyne-bench`, used as a benchmark harness. There is no
+user-facing CLI and no system dependency in the default build.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  APP["your Rust crate"] --> P["pyne"]
+  P --> LEX["lexer"]
+  P --> PAR["parser / AST"]
+  P --> UN["unparse"]
+  P --> EV["eval"]
+  P --> IR["ir"]
+  P --> LIB["library"]
+  P --> SW["sweep"]
+  P -. "jit feature" .-> JIT["jit"]
+  P -. "parallel feature" .-> RAY["rayon"]
+```
+
+The default build is std-only. `jit` and `parallel` are additive features; they
+are not enabled by default and they do not change the public API shape.
+
+## Interface surface
+
+| Item | Value |
+| --- | --- |
+| Crate name | `pyne` |
+| Version | `0.1.0` |
+| Edition | 2021 |
+| MSRV | Rust **1.95.0** (`rust-version` in `Cargo.toml`) |
+| Pinned toolchain | `rust-toolchain.toml` pins `1.95.0` |
+| Default features | none beyond std |
+| Optional features | `jit`, `parallel`, `jit-verify` |
+| Binary | `pyne-bench` (benchmark harness, not a product CLI) |
+
+### Published path
+
+Once the 0.1.0 release is on crates.io:
+
+```sh
+cargo add pyne
+cargo add pyne --features jit
+cargo add pyne --features parallel
+cargo add pyne --features jit,parallel
+```
+
+### From source
+
+```sh
+git clone https://github.com/hoox-sh/pyne-rust.git
+cd pyne-rust
+rustup show          # reads rust-toolchain.toml (1.95.0)
+cargo build
+cargo test
+./scripts/verify.sh all
+```
+
+A path dependency works before publication:
+
+```toml
+[dependencies]
+pyne = { path = "../pyne-rust" }
+```
+
+## Feature flags
+
+| Feature | Default | Pulls in | What it enables |
+| --- | --- | --- | --- |
+| `jit` | off | Cranelift 0.135.10 crates, `target-lexicon` | The compiled backend (`pyne::jit`, `Backend::Compiled` / `Auto`) |
+| `parallel` | off | `rayon` 1 | `sweep_ir_parallel` and parallel compiled sweeps |
+| `jit-verify` | off | `jit` | Keeps the Cranelift verifier on in release builds; slower compile, used by `scripts/check-jit-verify.sh` |
+
+<Note>
+  `jit` is for trusted, first-party scripts or out-of-process workers. It is not
+  a sandbox. See [Compiling](/pyne-rust/docs/enduser/guides/compiling) and
+  [Security](/pyne-rust/docs/devops/security) before enabling it for anything
+  you did not write.
+</Note>
+
+## Worked example
+
+```sh
+# Default build: interpreter + IR VM, no optional dependencies.
+cargo build
+
+# Compiled backend and parallel sweeps.
+cargo build --features jit,parallel
+
+# The full local gate.
+./scripts/verify.sh all
+```
+
+## Invariants & edge cases
+
+1. `rust-version = "1.95.0"` is the minimum; `rust-toolchain.toml` pins the
+   exact toolchain used by CI.
+2. Cranelift and `target-lexicon` are pinned with `=` in `Cargo.toml`
+   (`0.135.10` and `0.13.6`); `rayon` is `1`.
+3. The crate is dual-licensed; see [Licensing](/pyne-rust/docs/devops/licensing).
+4. `pyne-bench` is built from `src/bin/pyne-bench.rs`; it is not installed as a
+   general-purpose command.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `rustc 1.xx is not supported` | Toolchain older than 1.95.0 | `rustup update` or let `rust-toolchain.toml` select 1.95.0 |
+| `no matching package named pyne` | 0.1.0 is not on crates.io yet | Use a path or git dependency |
+| `feature jit is required` | `Backend::Compiled` without the feature | Build with `--features jit`, or use `Backend::Vm` |
+| Linker errors from Cranelift | Unsupported host target | The compiled backend is native-target only; use the VM |
+
+## See also
+
+- [Quick start](/pyne-rust/docs/enduser/getting-started/quick-start)
+- [Feature matrix](/pyne-rust/docs/reference/feature-matrix)
+- [Local development](/pyne-rust/docs/devops/local-development)

@@ -1,0 +1,135 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Testing"
+description: "The unit, integration, golden, parity, allocation, and performance suites, and the commands that run them."
+---
+
+# Testing
+
+## Abstract
+
+The test tree is the contract. Unit tests pin local behavior; integration
+tests pin public API behavior; golden tests pin PYNE parity; the allocation and
+performance tests pin the engine's cost shape without turning speed into a
+correctness gate.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  UNIT["unit tests<br/>inside src"] --> GATE["cargo test"]
+  INT["integration tests<br/>tests/*.rs"] --> GATE
+  GOLD["goldens<br/>tests/golden"] --> GATE
+  PAR["parity suites<br/>interpreter vs IR vs JIT"] --> GATE
+  ALLOC["alloc_count"] --> REL["release gate"]
+  PERF["perf_compare"] --> REL
+```
+
+`cargo test` runs unit and integration tests. Golden files are read by
+integration tests; they are not generated at test time. The allocation and
+performance tests are release-mode checks and print tables rather than assert
+speed.
+
+## Interface surface
+
+| Suite | Files | What it pins |
+| --- | --- | --- |
+| Lexer | `lexer_units`, `lexer_parity`, `lexer_adversarial` | Tokens, channels, spans, malformed input |
+| Parser / AST | `ast_units`, `ast_parity`, `declarations`, `multi_declaration` | Grammar, annotations, declarations, dump parity |
+| Unparser | `unparse_units`, `unparse_roundtrip` | Precedence, annotations, dump-level round-trip |
+| Evaluator | `eval_*` (scalar, flow, functions, builtins, casts, arrays, UDT, methods, series, `ta.*`, plots, lines, labels, tables, strategy, timeframe, strings) | Values, errors, spans, records |
+| IR | `ir_scalar`, `ir_flow`, `ir_functions`, `ir_arrays`, `ir_udt`, `ir_series`, `ir_fused_ta`, `ir_parity_full`, `ir_fuzz` | Interpreter parity, verifier, fuzz |
+| JIT (`jit`) | `jit_ema_parity`, `jit_rsi_parity`, `jit_sma_cross_parity`, `jit_cfg_parity`, `jit_strategy_parity`, `jit_fuzz` | Bit-exact vs VM, strategy ledger, CFG, fuzz |
+| Libraries | `import_resolution` | Search paths, caching, cycles, errors |
+| Sweeps | `sweep`, `sweep_compiled` | Grid order, overrides, parallel/compiled rows |
+| Harness | `bench_harness` | Parity gate, baseline contract, `--library-path` |
+| Layout | `value_layout` | `Value` size and field layout assumptions |
+| Allocation | `alloc_count` | Marginal allocations per bar |
+| Performance | `perf_compare` | Interpreter vs IR table, parity first |
+
+The tree currently has **73** integration test files. The default build runs
+**2,009** tests; `--all-features` runs **2,080** with **3 ignored** opt-in
+timing gates.
+
+### Golden artifacts
+
+| Artifact | Count | Generator | Checker |
+| --- | --- | --- | --- |
+| Lexer token TSV | 14 fixtures, 1,011 rows | `scripts/lexer_golden.py --write` | `--check` |
+| AST dump | 30 fixtures | `scripts/ast_dump.py --write` | `--check` |
+| Scalar evaluator TSV | 169 cases | `scripts/eval_golden.py --write` | `--check` |
+| Builtin evaluator TSV | 244 cases | `scripts/builtin_golden.py --write` | `--check` |
+
+## Worked example
+
+```sh
+# Default suite.
+cargo test
+
+# Compiled-backend parity.
+cargo test --features jit
+
+# Allocation gate (release, prints the marginal allocs/bar).
+cargo test --release --test alloc_count -- --nocapture
+
+# Interpreter vs IR table; parity is asserted before timing.
+cargo test --release --test perf_compare -- --nocapture
+
+# One JIT suite.
+cargo test --features jit --test jit_strategy_parity
+
+# All four feature combinations plus aarch64.
+./scripts/verify-features.sh
+```
+
+## Invariants & edge cases
+
+1. **Parity before performance.** `perf_compare` asserts value/plot equality
+   before timing; it has no speed assertion.
+2. **Allocation gate.** `alloc_count` compares a 512-bar run and a 10,000-bar
+   run of a pre-lowered, pre-verified module; the difference divided by the
+   extra bars is the marginal per-bar cost. The recorded gate is `0.0000`.
+3. **Goldens are data.** Do not edit `tests/golden/` by hand.
+4. **Feature-gated suites.** JIT tests require `--features jit`; parallel sweep
+   tests require `--features parallel`.
+5. **Sanitizers are optional.** `check-sanitizers.sh` runs ASan only when
+   nightly and `rust-src` are installed; otherwise it SKIPs loudly.
+6. **aarch64 is emulation.** `check-aarch64.sh --run-tests` runs key JIT suites
+   under `qemu-aarch64`; there is no hardware CI runner.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `test result: FAILED` with a golden diff | Output changed or PYNE moved | Inspect the first divergence; regenerate only after review |
+| JIT tests are not found | Feature off | `--features jit` |
+| `alloc_count` grows | A per-bar allocation was introduced | Find the allocation; the gate is marginal allocs/bar |
+| `perf_compare` fails | A parity assertion, not a speed check | Fix the value/plot mismatch |
+| ASan SKIP | No nightly or `rust-src` | Install both, or accept the skip |
+| aarch64 SKIP | Target or qemu missing | `rustup target add aarch64-unknown-linux-gnu`; install qemu |
+
+## See also
+
+- [Parity](/pyne-rust/docs/reference/parity)
+- [CI and workflows](/pyne-rust/docs/devops/ci-cd)
+- [Benchmarking](/pyne-rust/docs/enduser/guides/benchmarking)

@@ -1,3 +1,5 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! User-defined `method` dispatch on built-in receiver types (slice 25a).
 //!
 //! One matcher shared by the tree-walking interpreter (`eval`) and the IR

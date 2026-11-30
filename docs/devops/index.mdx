@@ -1,0 +1,82 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "DevOps track"
+description: "Local development, module map, test suites, CI, release, distribution, security, and licensing for pyne-rust."
+---
+
+# DevOps track
+
+## Abstract
+
+This track is for maintainers, contributors, and packagers. It covers the
+repository as a build system: how to get from a clone to a green local gate,
+how the modules fit, how the suites are organized, and what the release and
+distribution story is.
+
+## Reading order
+
+| Page | What it answers |
+| --- | --- |
+| [Local development](/pyne-rust/docs/devops/local-development) | Clone, toolchain, hooks, `./scripts/verify.sh all`, feature matrix |
+| [Architecture](/pyne-rust/docs/devops/architecture) | Module map and dependency rules |
+| [Testing](/pyne-rust/docs/devops/testing) | Unit, integration, golden, parity, alloc, and perf suites |
+| [CI and workflows](/pyne-rust/docs/devops/ci-cd) | `ci.yml` jobs, matrix, sanitizers, aarch64, audit |
+| [Release](/pyne-rust/docs/devops/release) | Tag, CI, crates.io, docs.rs, GitHub release, rollback |
+| [Distribution](/pyne-rust/docs/devops/distribution) | crates.io, docs.rs, GitHub Releases, no user CLI |
+| [Security](/pyne-rust/docs/devops/security) | Reporting, gates, untrusted scripts, JIT safety |
+| [Licensing](/pyne-rust/docs/devops/licensing) | Dual license, headers, NOTICE, commercial option |
+
+## The one command
+
+```sh
+./scripts/verify.sh all
+```
+
+It runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, the
+OKF bundle validation, the golden artifact checks, and `cargo test`. The
+pre-commit hook runs the cheap subset; the pre-push hook adds tests. The full
+feature matrix is a separate command:
+
+```sh
+./scripts/verify-features.sh
+```
+
+## Invariants
+
+1. **The VM is the oracle.** The interpreter defines semantics; the IR and the
+   compiled backend must match it.
+2. **Goldens are data.** Regenerate them only with the generator scripts, never
+   by hand.
+3. **`jit` and `parallel` are default-off.** The default build is std-only.
+4. **No network in the engine.** `pyne-bench` invokes only the baseline command
+   you give it; libraries are local files.
+5. **No secrets in the tree.** Use environment variables and the Ask-first
+   gates.
+6. **Docs are source.** `docs/` is the public source of truth; the landing site
+   renders it later.
+
+## See also
+
+- [Reference track](/pyne-rust/docs/reference/runtime)
+- [End User track](/pyne-rust/docs/enduser)
+- [Repository](https://github.com/hoox-sh/pyne-rust)

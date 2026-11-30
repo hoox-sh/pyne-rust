@@ -1,3 +1,6 @@
+# Copyright (C) 2026 jango-blockchained (hoox-sh)
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
 [package]
 name = "pyne"
 version = "0.1.0"
@@ -5,6 +8,34 @@ edition = "2021"
 description = "Rust port of the PYNE Pine Script v6 toolchain (lexer, parser/AST, type specs and declarations)"
 license = "AGPL-3.0-or-later OR LicenseRef-Commercial"
 rust-version = "1.95.0"
+authors = ["jango-blockchained (hoox-sh)"]
+repository = "https://github.com/hoox-sh/pyne-rust"
+homepage = "https://hoox.sh/pyne-rust"
+documentation = "https://docs.rs/pyne"
+readme = "README.md"
+keywords = ["pine-script", "trading", "interpreter", "compiler", "tradingview"]
+categories = ["compilers", "finance"]
+# Keep the crate self-contained for `cargo test`: `tests/fixtures/` and
+# `tests/golden/` are included because tests read them at compile and run time.
+exclude = [
+    ".github/",
+    ".githooks/",
+    ".grok/",
+    ".oo/",
+    ".ooignore",
+    ".opencode/",
+    "AGENTS.md",
+    "docs/port/",
+    "okf/",
+    "opencode.jsonc",
+    "prompt",
+    "scripts/",
+    "target/",
+]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 parallel = ["dep:rayon"]

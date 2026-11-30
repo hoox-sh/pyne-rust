@@ -1,0 +1,47 @@
+# Supply-chain policy for pyne-rust.
+#
+# CI runs this with EmbarkStudios/cargo-deny-action@v2 (command: check).
+# The allow-list is derived from `cargo metadata --all-features` and
+# `Cargo.lock`; cargo-deny is not installed on the development host, so the
+# CI job is the authoritative check.
+
+[graph]
+all-features = true
+
+[advisories]
+# A yanked dependency is reported but does not fail the build; replace it.
+yanked = "warn"
+ignore = []
+
+[licenses]
+confidence-threshold = 0.8
+# Pre-approve common permissive licenses so a future dependency bump does not
+# need a policy edit; unused entries are not an error.
+unused-allowed-license = "allow"
+unused-license-exception = "allow"
+allow = [
+    "AGPL-3.0-or-later",
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "Unlicense",
+]
+# The workspace crate is dual-licensed; LicenseRef-Commercial is defined in
+# LICENSING.md and NOTICE and is not an SPDX-listed license.
+exceptions = [
+    { crate = "pyne", allow = ["AGPL-3.0-or-later", "LicenseRef-Commercial"] },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

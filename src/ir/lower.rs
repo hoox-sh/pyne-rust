@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! AST → IR lowering (scalar + control flow, slice 5c).
 //!
@@ -57,6 +58,23 @@ pub(crate) const GLOBAL_SEEDS: &[(&str, Value)] = &[
     ("table", Value::Namespace("table")),
     ("position", Value::Namespace("position")),
     ("yloc", Value::Namespace("yloc")),
+    ("runtime", Value::Namespace("runtime")),
+    // Bare v6 time intrinsics (slice 29b): re-seeded per bar by the IR driver
+    // from `time_intrinsics::values`; headless mode keeps Int(0) placeholders.
+    ("timenow", Value::Int(0)),
+    ("time_close", Value::Int(0)),
+    ("time_tradingday", Value::Int(0)),
+    ("year", Value::Int(0)),
+    ("month", Value::Int(0)),
+    ("weekofyear", Value::Int(0)),
+    ("dayofyear", Value::Int(0)),
+    ("dayofmonth", Value::Int(0)),
+    ("dayofweek", Value::Int(0)),
+    ("hour", Value::Int(0)),
+    ("minute", Value::Int(0)),
+    ("second", Value::Int(0)),
+    ("last_bar_index", Value::Int(0)),
+    ("last_bar_time", Value::Int(0)),
 ];
 
 /// Extra seed names for bar mode (slots right after `GLOBAL_SEEDS`).

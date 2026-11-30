@@ -1,0 +1,137 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Architecture"
+description: "The module map, the dependency direction, and the shared kernels that keep the interpreter, IR, and JIT in agreement."
+---
+
+# Architecture
+
+## Abstract
+
+`pyne-rust` is one crate (`pyne`) with ten modules and one binary. The modules
+are layered: syntax at the bottom, execution in the middle, optional backends
+and sweeps on top. The design goal is that the interpreter, the IR, and the
+compiled backend share the same kernels rather than reimplementing semantics.
+
+## Conceptual model
+
+```mermaid
+flowchart TB
+  LEX["lexer"] --> PAR["parser"]
+  PAR --> AST["ast"]
+  AST --> UN["unparse"]
+  AST --> EV["eval"]
+  AST --> IR["ir"]
+  EV --> LIB["library"]
+  EV --> SW["sweep"]
+  IR --> SW
+  SW --> JIT["jit (feature)"]
+  IR --> JIT
+  BIN["bin/pyne-bench"] --> EV
+  BIN --> IR
+  BIN --> SW
+```
+
+Arrows mean “uses”. `ast` and `lexer` are the shared vocabulary; nothing above
+them may change their meaning. `eval` owns the reference kernels; `ir` and
+`jit` call into them instead of copying them.
+
+## Interface surface
+
+| Module | Files | Responsibility |
+| --- | --- | --- |
+| `lexer` | `mod.rs`, `scan.rs`, `token.rs`, `unicode.rs` | Hand-written scanner, channels, INDENT/DEDENT, spans |
+| `ast` | `mod.rs`, `dump.rs` | Node types, `Script`, `dump()` |
+| `parser` | `mod.rs`, `expr.rs`, `types.rs` | Recursive descent + precedence climbing |
+| `unparse` | `mod.rs` | AST to Pine source, precedence-correct |
+| `eval` | `mod.rs`, `builtins.rs`, `ta.rs`, `strategy.rs`, `plots.rs`, `lines.rs`, `labels.rs`, `tables.rs`, `alerts.rs`, `args.rs`, `methods.rs`, `rng.rs`, `timeframe.rs`, `timestamp.rs` | Reference interpreter, `Value`, `Env`, `Bar`, `EvalOptions`, `EvalOutput` |
+| `ir` | `mod.rs`, `lower.rs`, `vm.rs` | AST to stack module, verifier, VM |
+| `jit` | `mod.rs`, `compile.rs`, `strategy.rs`, `floor.rs` | Optional Cranelift backend |
+| `library` | `library.rs` | Local `import` resolution, cache, export binding |
+| `sweep` | `sweep.rs` | Cartesian input sweeps, sequential and parallel |
+| `specialize` | `specialize.rs` | AST-level `input.*` specialization for compiled sweeps |
+| binary | `bin/pyne-bench.rs` | Benchmark harness with a parity gate |
+
+### Shared kernels
+
+| Kernel | Owner | Used by |
+| --- | --- | --- |
+| Arithmetic and comparison | `eval::binop`, `eval::compare`, `eval::truthy` | Interpreter and VM |
+| Builtin dispatch | `eval::builtins::call_builtin` | Interpreter `CallDyn`, VM `CallDyn` |
+| `ta.*` state | `eval::ta` with `BarSession` | Interpreter and VM |
+| Strategy runtime | `eval::strategy` | Interpreter, VM, and JIT shims |
+| Plot/drawing records | `eval::plots`, `lines`, `labels`, `tables` | Interpreter and VM |
+| Series wrapping | `eval::maybe_wrap_series` | Interpreter and VM |
+
+The IR and JIT do not own a second copy of Pine semantics. That is why the
+parity suites can compare values and error messages directly.
+
+## Worked example: follow one script
+
+```text
+source
+  -> Lexer::tokenize            tokens on 3 channels
+  -> parser::parse              ast::Script
+  -> ir::lower_script_bars      ir::Module (Instr + tables)
+  -> ir::verify                 checked CFG and stack depth
+  -> ir::eval_bars_module       EvalOutput
+       or jit::CompiledModule   native bar loop, same EvalOutput
+```
+
+The interpreter path skips lowering:
+
+```text
+ast::Script -> eval::eval_bars_full_with_timeframe_and_options -> EvalOutput
+```
+
+Both paths use the same `BarSession`, the same `Value`, and the same record
+types.
+
+## Invariants & edge cases
+
+1. **One crate.** The port plan keeps `pyne` as a facade; splitting into
+   `pyne-syntax` / `pyne-eval` is deferred until the AST shape stabilizes.
+2. **Dependency direction.** `ast` and `lexer` do not depend on execution;
+   `parser` does not depend on `eval`; `unparse` does not depend on `eval`.
+3. **No generated code.** The lexer and parser are hand-written; the goldens
+   are data, not codegen inputs.
+4. **The VM is the oracle.** `ir` and `jit` must match `eval`.
+5. **Feature isolation.** `jit` and `parallel` are additive modules; the
+   default build does not reference them.
+6. **Records, not rendering.** Drawing modules produce records; they do not
+   know about a renderer.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Interpreter and IR disagree | A kernel was duplicated or a lowering bug | Fix the IR to call the shared kernel |
+| Feature build fails to compile | A module was not gated | Add the `#[cfg(feature = ...)]` guard |
+| Parser accepts, evaluator rejects | The parser is broader than the evaluator | Expected; see missing features |
+| JIT rejects a module | Tier-1 eligibility is whole-module | Use the VM, or extend tier-1 deliberately |
+
+## See also
+
+- [Testing](/pyne-rust/docs/devops/testing)
+- [Public API](/pyne-rust/docs/reference/public-api)
+- [Compiling](/pyne-rust/docs/enduser/guides/compiling)

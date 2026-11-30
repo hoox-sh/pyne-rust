@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 5f: IR UDTs — construction, field access, methods, member access.
 //! Mirrors tests/eval_udt.rs; interpreter is the oracle.

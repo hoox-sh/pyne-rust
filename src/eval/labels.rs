@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 11b: `label.*` drawing objects — `label.new`, `label.delete`, and
 //! the `set_*`/`get_*` family — recorded per run, with no rendering.

@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 16a: multi-declarator simple-statement lines, e.g.
 //! `int[] a = na, float[] b = na` (the line the 009 ArrayStatistics corpus

@@ -1,0 +1,177 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Release"
+description: "The tag-driven release pipeline: CI, crates.io trusted publishing, docs.rs, GitHub Releases, and rollback."
+---
+
+# Release
+
+## Abstract
+
+The release runbook is [`RELEASING.md`](https://github.com/hoox-sh/pyne-rust/blob/main/RELEASING.md)
+at the repository root. This page is the public summary: what the tag does,
+which gates must be green, how trusted publishing works, and how to roll back.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  TAG["git tag vX.Y.Z"] --> WF["release.yml"]
+  WF --> TEST["cargo test --all-features --locked"]
+  TEST --> DRY["cargo publish --dry-run"]
+  DRY --> OIDC["GitHub OIDC → crates.io token"]
+  OIDC --> PUB["cargo publish --locked"]
+  PUB --> PKG["cargo package --locked"]
+  PKG --> SUM["SHA256SUMS"]
+  SUM --> GH["gh release create"]
+  PUB --> DOCS["docs.rs build"]
+```
+
+The release is tag-driven. A `v*` tag triggers `.github/workflows/release.yml`;
+a manual dispatch defaults to `dry_run: true` and only publishes when the
+selected ref is a `v*` tag. The `crates-io` GitHub environment is the human
+approval gate.
+
+## Interface surface
+
+| File | Role |
+| --- | --- |
+| `.github/workflows/release.yml` | Tag-driven publish and GitHub Release |
+| `.github/workflows/ci.yml` | Pre-release gates (format, matrix, alloc, verifier, ASan, aarch64, headers, docs, package, MSRV, docs site, deny, audit) |
+| `RELEASING.md` | Full runbook: one-time setup, checklist, rollback |
+| `Cargo.toml` | Version, `rust-version`, docs.rs metadata |
+| `CHANGELOG.md` | Release notes source |
+
+### What ships
+
+| Channel | Artifact |
+| --- | --- |
+| crates.io | `pyne` source crate, including `pyne-bench` source; no prebuilt binaries |
+| docs.rs | API docs built from the published crate with `all-features = true` |
+| GitHub Releases | Generated notes, the `.crate` archive, and `SHA256SUMS` |
+
+## Worked example
+
+```sh
+# Pre-release, from a clean main.
+git switch main
+git pull --ff-only
+git status --short                 # must print nothing
+./scripts/verify.sh all
+cargo test --all-features --locked
+bash scripts/check-license-headers.sh
+cargo publish --dry-run --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
+
+# Tag and push. The tag push triggers release.yml.
+git tag -s v0.1.1 -m "pyne 0.1.1"
+git push origin v0.1.1
+
+# Watch and approve the crates-io environment.
+gh run list --workflow release.yml
+gh run watch
+```
+
+The workflow runs, in order:
+
+1. `cargo test --all-features --locked`
+2. `cargo publish --dry-run --locked`
+3. OIDC exchange via `rust-lang/crates-io-auth-action@v1`, falling back to
+   `CARGO_REGISTRY_TOKEN`
+4. `cargo publish --locked`
+5. `cargo package --locked`
+6. `SHA256SUMS` for the `.crate`
+7. `gh release create "$GITHUB_REF_NAME" --generate-notes` with the archive and
+   checksum file
+
+## Trusted publishing
+
+crates.io trusted publishing requires the crate to exist and the publisher to be
+a crate owner. The one-time setup is:
+
+1. First publish with a scoped `CARGO_REGISTRY_TOKEN` stored as a `crates-io`
+   environment secret.
+2. Configure the trusted publisher on crates.io: repository owner `hoox-sh`,
+   repository `pyne-rust`, workflow `release.yml`, environment `crates-io`.
+3. Revoke the bootstrap token once OIDC publishing works.
+
+The workflow sets `environment: crates-io`, `contents: write`, and
+`id-token: write`. The environment should require reviewers and limit
+deployments to `v*` tags.
+
+## Rollback
+
+crates.io versions are permanent. A yank stops new dependents from selecting the
+version; it does not delete code.
+
+```sh
+cargo yank --version 0.1.1
+cargo yank --version 0.1.1 --undo   # if the release was not actually bad
+```
+
+Fix forward with a new patch version. Never reuse a published version.
+
+Deleting a GitHub Release and its tag is external and destructive; the release
+owner runs it:
+
+```sh
+gh release delete v0.1.1 --yes
+git push origin :refs/tags/v0.1.1
+git tag -d v0.1.1
+```
+
+Yanked crates keep their docs.rs pages. Publish the patch to rebuild the docs.
+
+## Invariants & edge cases
+
+1. **Tag only.** A branch dispatch with `dry_run: false` does not publish; the
+   workflow checks `startsWith(github.ref, 'refs/tags/v')`.
+2. **Human gate.** The `crates-io` environment must approve before publish.
+3. **Dry-run first.** `cargo publish --dry-run --locked` runs before the real
+   publish in the same job.
+4. **No secrets in the tree.** `CARGO_REGISTRY_TOKEN` is an environment secret;
+   `GITHUB_TOKEN` is automatic.
+5. **Version and changelog move together.** Bump `Cargo.toml`, update
+   `CHANGELOG.md`, refresh the lockfile entry, and merge through a PR.
+6. **docs.rs is automatic.** `[package.metadata.docs.rs]` sets
+   `all-features = true` and `rustdoc-args = ["--cfg", "docsrs"]`.
+7. **Release is Ask-first.** Tagging and publishing are gated actions; do not
+   run them without the owner's approval.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `cargo publish` rejects the license | crates.io does not accept `LicenseRef-Commercial` | Publish as `AGPL-3.0-or-later` and keep the commercial option in `LICENSING.md` and `NOTICE`; record the decision |
+| OIDC exchange fails | Trusted publisher not configured | Use the `CARGO_REGISTRY_TOKEN` fallback, then configure OIDC |
+| Environment approval missing | No reviewer on `crates-io` | Add required reviewers |
+| `gh release create` fails | Tag is not `v*`, or permissions missing | Check the tag and `contents: write` |
+| docs.rs build fails | A feature-gated doc error | Run `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features` |
+| Version already exists | Re-tagging a published version | Bump the patch; never reuse a version |
+
+## See also
+
+- [Release runbook](https://github.com/hoox-sh/pyne-rust/blob/main/RELEASING.md)
+- [CI and workflows](/pyne-rust/docs/devops/ci-cd)
+- [Distribution](/pyne-rust/docs/devops/distribution)
+- [Licensing](/pyne-rust/docs/devops/licensing)

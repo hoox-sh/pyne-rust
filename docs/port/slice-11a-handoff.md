@@ -106,7 +106,7 @@ engine keeps every record — documented divergence).
 
 ### 028 status
 
-Baseline (re-measured on unmodified HEAD): **13/20** in `/tmp/pyne-smoke`.
+Baseline (re-measured on unmodified HEAD): **13/20** in the local smoke corpus.
 After this slice: **13/20** — `028_str_grid_bot_simulator.pine` advanced from
 `bar 0: undefined name 'line' (at 107:24)` to `bar 0: subscripting int is out
 of scope (slice 4g) (at 107:61)`, i.e. the `line` gap is closed and the

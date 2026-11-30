@@ -1,0 +1,133 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Libraries and imports"
+description: "Resolve Pine import statements against local search paths, with caching, alias rules, and cycle detection."
+---
+
+# Libraries and imports
+
+## Abstract
+
+`import namespace/name/version [as alias]` resolves against local files only.
+There is no registry, no network, and no package manager. The caller supplies a
+list of search paths; the first path that contains the exact version wins.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  IMP["import demo/math/1 as m"] --> LOOP["for each library_path"]
+  LOOP --> CAND["<path>/demo/math/1.pine"]
+  CAND -->|exists| LOAD["load + evaluate definitions"]
+  CAND -->|missing| NEXT["next path"]
+  NEXT --> LOOP
+  LOAD --> CACHE["one Rc per (namespace, name, version)"]
+  CACHE --> BIND["alias.member"]
+```
+
+A library is evaluated once per run, definitions only. Exported functions,
+types, and variables bind through the alias. Trailing “usage” code in a library
+file is skipped, mirroring PYNE.
+
+## Interface surface
+
+| Item | Rule |
+| --- | --- |
+| Search path | `EvalOptions::library_paths`, in priority order |
+| Candidate | `<path>/<namespace>/<name>/<version>.pine` |
+| First match | Wins; later paths are not consulted |
+| No path | `import` errors with “no library search paths configured” |
+| Missing version | If another version exists, the error lists the versions present |
+| Traversal guard | Namespace and name may not contain `/`, `\`, `.`, or `..` segments |
+| Cache | One `Rc<LibraryModule>` per `(namespace, name, version)` per run |
+| Alias | Defaults to the library `name`; `as` overrides it |
+| Duplicate alias | Binding the same alias to a different library in one scope is an error; re-binding the same library is idempotent |
+| Cycles | Detected across nested libraries: `import cycle detected: a -> b -> a` |
+
+Library functions run through the interpreter even on the IR path. Their
+frame-0 globals are written back after the call, so library `var` state
+persists; `ta.*` state and `bar_index` see the caller's bar session.
+
+## Worked example
+
+```rust
+use std::fs;
+use pyne::eval::{eval_bars_full_with_options, Bar, EvalOptions};
+use pyne::parser::parse;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join("pyne-libs");
+    let dir = root.join("demo").join("math");
+    fs::create_dir_all(&dir)?;
+    fs::write(
+        dir.join("1.pine"),
+        "//@version=6\nlibrary(\"demo\")\nexport add(a, b) => a + b\n",
+    )?;
+
+    let src = r#"//@version=6
+import demo/math/1 as m
+indicator("lib")
+x = m.add(1, 2)
+plot(x)
+x
+"#;
+    let script = parse(src)?;
+    let bars = vec![Bar::new(10.0, 11.0, 9.0, 10.0, 1.0, 1_700_000_000)];
+    let options = EvalOptions::with_library_paths(vec![root]);
+
+    let out = eval_bars_full_with_options(&script, &bars, &options)?;
+    assert_eq!(out.values.last(), Some(&pyne::eval::Value::Int(3)));
+    Ok(())
+}
+```
+
+## Invariants & edge cases
+
+1. No registry, no network, no install step. The search path is the whole
+   resolution mechanism.
+2. The exact version is required. A different version on disk produces a
+   version-mismatch error that lists what is available.
+3. A library is evaluated for definitions only; top-level usage code is
+   skipped.
+4. One module per identity per run; imports share the cache.
+5. Library function calls share the caller's `BarSession`, so `ta.*` state and
+   `bar_index` behave as if the call happened in the caller.
+6. `pyne-bench` exposes the same paths as the repeatable `--library-path <dir>`
+   flag.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `no library search paths configured` | `library_paths` is empty | Pass `EvalOptions::with_library_paths` |
+| `library 'ns/name/1' not found (searched: ...)` | No candidate on any path | Check the path, namespace, name, and version |
+| `version mismatch` | A different version exists | Use the version present, or add the requested file |
+| `duplicate alias` | Two different libraries bound to one alias | Use distinct aliases |
+| `import cycle detected` | Libraries import each other | Break the cycle or move shared code |
+| `path traversal` | Namespace or name contains a path segment | Use a plain namespace and name |
+
+## See also
+
+- [Evaluating](/pyne-rust/docs/enduser/guides/evaluating)
+- [Runtime contract](/pyne-rust/docs/reference/runtime)
+- [Benchmarking](/pyne-rust/docs/enduser/guides/benchmarking)

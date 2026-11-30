@@ -1,0 +1,91 @@
+# Tag-driven release for pyne-rust.
+#
+# Push a version tag (for example `v0.1.0`) to run the release. Manual
+# dispatches default to `dry_run: true`; a non-dry-run dispatch only publishes
+# when the selected ref is a `v*` tag.
+#
+# Configure the `crates-io` environment in GitHub with required reviewers
+# (Settings -> Environments) before relying on this workflow. See
+# RELEASING.md for crates.io trusted publishing, the CARGO_REGISTRY_TOKEN
+# fallback, and the exact release commands.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify only; skip crates.io publish and GitHub release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  release:
+    name: publish ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    environment: crates-io
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+
+      - name: Verify tag matches Cargo.toml version
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "pyne") | .version')"
+          if [ "v${version}" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version v${version}"
+            exit 1
+          fi
+
+      - name: cargo test --all-features
+        run: cargo test --all-features --locked
+
+      - name: cargo publish --dry-run
+        run: cargo publish --dry-run --locked
+
+      # Trusted publishing: exchange the GitHub OIDC token for a short-lived
+      # crates.io token. If the crates.io trusted publisher is not configured
+      # yet, the step is allowed to fail and the CARGO_REGISTRY_TOKEN secret is
+      # used instead (see RELEASING.md).
+      - name: Authenticate to crates.io (trusted publishing)
+        id: crates-io-auth
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.dry_run == false) && startsWith(github.ref, 'refs/tags/v') }}
+        uses: rust-lang/crates-io-auth-action@v1
+        continue-on-error: true
+
+      - name: cargo publish
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.dry_run == false) && startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked
+
+      - name: cargo package
+        run: cargo package --locked
+
+      - name: sha256sum
+        run: |
+          cd target/package
+          sha256sum pyne-*.crate > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: gh release create
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.dry_run == false) && startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" --generate-notes target/package/pyne-*.crate target/package/SHA256SUMS

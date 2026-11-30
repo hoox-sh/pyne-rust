@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Phase 2b: fused `TaSma`/`TaEma`/`TaRsi`/`TaCrossover`/`TaCrossunder`
 //! opcodes — interpreter/IR parity. The IR lowers the exact fused pattern;

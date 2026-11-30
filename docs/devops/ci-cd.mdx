@@ -1,0 +1,163 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "CI and workflows"
+description: "The ci.yml jobs, the four-way feature matrix, sanitizers, aarch64 emulation, and the advisory audit."
+---
+
+# CI and workflows
+
+## Abstract
+
+The checked-in workflow is `.github/workflows/ci.yml`. It runs on pushes to
+`main` and on pull requests. It has thirteen jobs: format, the four-way test
+matrix, allocation count, JIT verifier, sanitizers, aarch64, license headers,
+docs build, package, MSRV, docs site, cargo-deny, and the advisory audit. The
+tag-driven release is a separate workflow (`.github/workflows/release.yml`); see
+[Release](/pyne-rust/docs/devops/release).
+
+## Conceptual model
+
+```mermaid
+flowchart TB
+  PUSH["push main / PR"] --> FMT["fmt"]
+  PUSH --> MAT["test-matrix<br/>default · jit · parallel · jit,parallel"]
+  PUSH --> ALLOC["alloc-count"]
+  PUSH --> JV["jit-verify"]
+  PUSH --> SAN["sanitizers<br/>nightly + ASan"]
+  PUSH --> ARM["aarch64<br/>qemu + cross gcc"]
+  PUSH --> LIC["license-headers"]
+  PUSH --> DOC["docs-build"]
+  PUSH --> PKG["package"]
+  PUSH --> MSRV["msrv"]
+  PUSH --> SITE["docs-site"]
+  PUSH --> DENY["cargo-deny"]
+  PUSH --> AUD["audit<br/>rustsec"]
+  FMT --> GREEN["green"]
+  MAT --> GREEN
+  ALLOC --> GREEN
+  JV --> GREEN
+  SAN --> GREEN
+  ARM --> GREEN
+  LIC --> GREEN
+  DOC --> GREEN
+  PKG --> GREEN
+  MSRV --> GREEN
+  SITE --> GREEN
+  DENY --> GREEN
+  AUD --> GREEN
+```
+
+`test-matrix` is the correctness gate. The other jobs cover a specific risk:
+allocation regressions, release-mode codegen, memory safety, cross-architecture
+execution, and dependency advisories.
+
+## Interface surface
+
+| Job | Runner | Steps | What it proves |
+| --- | --- | --- | --- |
+| `fmt` | ubuntu-latest | `cargo fmt --check` on 1.95.0 | Formatting |
+| `test-matrix` | ubuntu-latest | clippy `-D warnings` + `cargo test -j 2` for `""`, `jit`, `parallel`, `jit,parallel` | Four feature combinations |
+| `alloc-count` | ubuntu-latest | `cargo test --release --test alloc_count -- --nocapture` | Marginal allocations per bar |
+| `jit-verify` | ubuntu-latest | `./scripts/check-jit-verify.sh` | Release build with the Cranelift verifier on |
+| `sanitizers` | ubuntu-latest | nightly + rust-src, `./scripts/check-sanitizers.sh` | ASan over the JIT parity suites |
+| `aarch64` | ubuntu-latest | apt `qemu-user` + `gcc-aarch64-linux-gnu`, `./scripts/check-aarch64.sh --run-tests` | Cross-compile and run key JIT suites under emulation |
+| `license-headers` | ubuntu-latest | `bash scripts/check-license-headers.sh` when present | Per-file copyright and SPDX |
+| `docs-build` | ubuntu-latest | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features` | docs.rs parity |
+| `package` | ubuntu-latest | `cargo package --list`, `cargo package --no-verify` | Publishable crate contents |
+| `msrv` | ubuntu-latest | `cargo check --all-features --locked` on 1.95.0 | Declared MSRV |
+| `docs-site` | ubuntu-latest | `node scripts/check-docs.mjs --base /pyne-rust/docs docs` when `docs/docs.json` exists | Public docs tree |
+| `deny` | ubuntu-latest | `EmbarkStudios/cargo-deny-action@v2` | Advisories, licenses, bans, sources |
+| `audit` | ubuntu-latest | `rustsec/audit-check@v2` with `GITHUB_TOKEN` | Advisory DB scan |
+
+Global env: `CARGO_INCREMENTAL=0`. The toolchain is pinned to `1.95.0` via
+`dtolnay/rust-toolchain@stable` with an explicit `toolchain` input; the
+sanitizer job uses nightly with `rust-src`.
+
+### Local equivalents
+
+| CI job | Local command |
+| --- | --- |
+| `fmt` | `cargo fmt --check` |
+| `test-matrix` | `./scripts/verify-features.sh` |
+| `alloc-count` | `cargo test --release --test alloc_count -- --nocapture` |
+| `jit-verify` | `./scripts/check-jit-verify.sh` |
+| `sanitizers` | `./scripts/check-sanitizers.sh` |
+| `aarch64` | `./scripts/check-aarch64.sh --run-tests` |
+| `license-headers` | `bash scripts/check-license-headers.sh` |
+| `docs-build` | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features` |
+| `package` | `cargo package --list && cargo package --no-verify` |
+| `msrv` | `cargo check --all-features --locked` |
+| `docs-site` | `node scripts/check-docs.mjs --base /pyne-rust/docs docs` |
+| `deny` | `cargo deny check` |
+| `audit` | `./scripts/check-audit.sh` |
+
+## Worked example
+
+```sh
+# Reproduce the matrix locally before pushing.
+./scripts/verify-features.sh
+
+# Reproduce the release-mode verifier job.
+./scripts/check-jit-verify.sh
+
+# Reproduce the sanitizer job if nightly + rust-src are installed.
+./scripts/check-sanitizers.sh
+```
+
+## Invariants & edge cases
+
+1. `test-matrix` uses `fail-fast: false`; one failing combination does not hide
+   the others.
+2. Clippy runs with `-D warnings` in every combination.
+3. The sanitizer job SKIPs cleanly when nightly or `rust-src` is missing; CI
+   installs both, so it runs there.
+4. The aarch64 job installs `qemu-user` and `gcc-aarch64-linux-gnu`, then runs
+   the key JIT suites under `qemu-aarch64`. This is emulation, not hardware.
+5. The audit job uses `GITHUB_TOKEN`; it does not need a separate secret.
+6. There is no caching layer in `ci.yml`; `CARGO_INCREMENTAL=0` keeps runs
+   reproducible.
+7. `license-headers` skips when the script is absent; `docs-site` skips when
+   `docs/docs.json` is absent. Both are loud notices, not silent passes.
+8. `docs-site` runs the repo-local `scripts/check-docs.mjs`, the same checker
+   the docs authors run.
+9. Release automation is in `release.yml`, not `ci.yml`. See
+   [Release](/pyne-rust/docs/devops/release).
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `fmt` fails | Formatting drift | `cargo fmt` |
+| One matrix leg fails | Feature-specific compile or test error | Reproduce with that `--features` value |
+| `alloc-count` fails | Per-bar allocation regression | Inspect the allocation; the gate is marginal allocs/bar |
+| `jit-verify` fails | Release-only codegen bug | Fix the backend; do not disable the verifier |
+| `sanitizers` fails | ASan found a host-code issue | Fix the issue; ASan does not cover JIT-emitted code |
+| `aarch64` fails | Cross-compile or emulation issue | Reproduce with `check-aarch64.sh --run-tests` |
+| `audit` fails | Advisory in the dependency tree | Update or pin the dependency; record the decision |
+
+## See also
+
+- [Testing](/pyne-rust/docs/devops/testing)
+- [Release](/pyne-rust/docs/devops/release)
+- [Security](/pyne-rust/docs/devops/security)
+- [Local development](/pyne-rust/docs/devops/local-development)

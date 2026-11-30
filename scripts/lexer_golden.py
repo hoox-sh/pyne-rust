@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 jango-blockchained (hoox-sh)
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 """Generate/verify PYNE lexer goldens for the pyne-rust lexer port.
 
 Uses PYNE's ANTLR lexer (the source of truth) to tokenize every fixture in

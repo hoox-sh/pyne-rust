@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 11a: `line.*` drawing objects — `line.new`, `line.delete`, and the
 //! `set_*`/`get_*` family — recorded per run, with no rendering.

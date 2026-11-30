@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 24a: global scalar casts `int()` / `float()` / `bool()` (PYNE
 //! `numeric.py` `_builtin_int` / `_builtin_float` / `_builtin_bool`), both

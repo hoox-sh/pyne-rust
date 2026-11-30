@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Unit tests for the lexer: token classes, indentation protocol, strings,
 //! colors, continuation rules, and malformed input. Parity against PYNE lives

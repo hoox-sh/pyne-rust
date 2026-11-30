@@ -1,0 +1,146 @@
+# IMPLEMENTATION-PLAN.md — closing the PYNE parity gap
+
+Status: **proposed / in progress** · 2026-11-30 · Base: `PARITY.md` (audit) + `parity/gaps.json` (machine-checked classification) · HEAD `1d89a60` + working-tree audit fixes.
+Owner: `oo-rust`. This document names the work; cards live on the board.
+
+## Objective and definition of done
+
+**Every PYNE 0.7.6 registered builtin is classified** as `implemented` / `stub` / `missing` / `host_dependent` / `out_of_scope` in `parity/gaps.json`, and the classification is *enforced* by `python3 scripts/parity_manifest.py --check` in `./scripts/verify.sh`. Zero unclassified names; zero un-owned `missing` rows without a phase.
+
+**Full behavioral parity is a multi-phase effort, not a single slice.** The release bar (see bottom) decides when the public 0.1.0 may be tagged. A name moving to `implemented` means: resolves in both engines (interpreter and IR/VM), error/`na` semantics match PYNE or are documented, tests exist in both engines, and `PARITY.md` + `parity/` counts are regenerated in the same change.
+
+Non-goals: bit-exact reproduction of PYNE internals (e.g. its Python object model), the LSP, charts/backends, the package registry (see `docs/port/PLAN.md`), and PYNE's proprietary extension-indicator library (the `*_signal`/`*_score` family — classified `missing`, deprioritized, see Phase 2).
+
+## Baseline (as of this audit, 2026-11-30)
+
+| Measure | Value |
+|---|---|
+| PYNE registered builtins (pynescript 0.7.6, `BuiltinEvaluator._build_builtin_map()`) | 942 |
+| Implemented | 315 (as of slice 29b; includes `time`, provided as a bar-seeded series global) |
+| Stub | 4 (`request.security`, `strategy.order`, `strategy.cancel`, `strategy.cancel_all`) |
+| Missing (phased 1–7) | 394 |
+| Host-dependent | 34 (`request.*` 10, `footprint.*` 9, `volume_row.*` 8, `log.*` 3, `alert`/`alert.freq_*` 4) |
+| Out of scope | 195 (v3/v4-era bare aliases, e.g. `sma`, `abs` — engine is Pine-v6-namespaced) |
+| Check: 315 + 4 + 394 + 34 + 195 = 942 | machine-checked by `parity_manifest.py --check` |
+| Test suite | `cargo test` 2009 passed/0 failed; `--all-features` 2080/0/3 ignored (timing gates) |
+| Smoke corpus | not runnable here (`/tmp/pyne-libs` absent); last recorded 19/20 |
+
+Verification gates that must stay green on every slice:
+`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo test --all-features`, `./scripts/verify.sh all`, `python3 scripts/parity_manifest.py --check`, plus goldens (`lexer_golden.py --check`, `ast_dump.py --check`, `eval_golden.py --check`, `builtin_golden.py --check`).
+
+### Accounting note
+
+`PARITY.md` originally counted 287 "supported" including 4 stubs. The manifest splits stubs out (`implemented` vs `stub`) and also counts `time` (engine provides it as a bar-seeded series global, not a registered builtin — +1). After slice 29a the counts are the ones in the table above; `parity/gaps.json` is the single source of truth and `parity_manifest.py --check` keeps the three artifacts (registry snapshot, `engine_supported.txt`, `gaps.json`) consistent.
+
+## Priority method
+
+1. **Corpus frequency** — token scan of `pynescript/tests/data/**/*.pine` (25,533 files, 2026-11-30; `parity/corpus-counts.tsv`). Counts are *file hits*, a robustness signal, not usage truth. Dotted names (`ta.rsi`, `map.new`) are reliable; bare-name counts are inflated by type annotations (`string` as a type keyword) and identifiers (`offset=` kwarg) and are treated as upper bounds only.
+2. **Pine v6 reference frequency** — used as a tiebreaker among same-tier names (e.g. `ta.vwap` before `ta.klinger`).
+3. **Dependency order** — object models before their members (`chart.point` before `line.set_first_point`), engine state before accessors (`strategy` closed-trade state before `closedtrades.*`), enums before `input.enum`.
+
+Priority buckets (from corpus file-hits): **P0** ≥ 1000, **P1** 100–999, **P2** 1–99, **P3** 0. Bare-name P0s (`string` 2957, `offset` 1763) are annotated P0-with-caveat in `gaps.json` and sequenced in Phase 1/2 explicitly.
+
+Highest-frequency *missing* names (corpus file-hits, dotted first):
+`map.new` 1024 · `map.put` 810 · `runtime.error` 783 · `box.new` 555 · `matrix.new` 362 · `map.get` 342 · `array.new_line` 269 · `box.delete` 258 · `ta.vwap` 258 · `alert.freq_once_per_bar_close` 257 · `color.from_gradient` 238 · `ta.cum` 238 · `ta.hma` 191 · `array.new_label` 185 · `array.sort` 182 · `ta.cci` 168 · `input.session` 207 · `str.format_time` 156 · `str.join`/`math.round_to_mintick` …, `ta.percentrank` 70 · `ta.roc` 104 · `ta.correlation` 85 · `ta.obv` 76.
+
+## Phases
+
+Each phase lists scope / names / dependencies / acceptance / slice estimate. All counts from `parity/gaps.json`.
+
+### Phase 0 — manifest + gate (DONE, this slice)
+`scripts/parity_manifest.py`, `parity/{pyne-builtins-0.7.6.txt, engine_supported.txt, overrides.tsv, corpus-counts.tsv, gaps.json}`, wired into `verify.sh`. Counts above. Gate: `--check` exit 0.
+
+### Phase 1 — core builtin tail (10 missing after slices 29a/29b)
+Scope: `math` (3: `isfinite`, `round_to_mintick`, `tan`), `str` (6: `format_time`, `join`, `match`, `pos`, `repeat`, `trim`), `color` (5: `r`, `g`, `b`, `t`, `from_gradient`), `input` (5: `enum`, `price`, `session`, `symbol`, `text_area`), `plot` (3: `linestyle_dashed/dotted/solid`), `runtime` (1: `runtime.error`), `str` already counted, bare v6 names (16: `time_close`, `time_tradingday`, `timenow`, `year`, `month`, `weekofyear`, `dayofyear`, `dayofmonth`, `dayofweek`, `hour`, `minute`, `second`, `last_bar_index`, `last_bar_time`, `iff`, `string`).
+Dependencies: none. `input.enum` blocked on enum support — defer to Phase 7 unless enums land earlier.
+Acceptance: both-engine tests, golden TSV rows, `verify.sh` green, manifest counts move.
+Slices: 29a (delivered), 29b (delivered: the 14 bare time intrinsics), 29c (`input.session/symbol/text_area/price`, `plot.linestyle_*`), 29g (`iff`, `string`). 2 slices remain in this phase.
+
+**Delivered in 29b** (14 names): `timenow`, `time_close`, `time_tradingday`, `year`, `month`, `weekofyear`, `dayofyear`, `dayofmonth`, `dayofweek`, `hour`, `minute`, `second`, `last_bar_index`, `last_bar_time` — all full-history `Int` series seeded per bar in both engines (IR via appended `GLOBAL_SEEDS`), epoch seconds, UTC calendar (`dayofweek` Pine 1=Sun…7=Sat), `time_close` = next bar open (last bar + 86400 s), `timenow` = host wall clock (run-constant). Headless `Int(0)` placeholders. Divergences documented (seconds not ms; no `year(time[, tz])` call form yet).
+
+**Delivered in 29a** (17 names): `math.tan`, `math.isfinite`, `math.round_to_mintick`, `str.trim`, `str.repeat`, `str.pos`, `str.join`, `str.format_time`, `str.match` (literal-pattern support; regex metacharacters → spanned error, documented divergence), `color.r/g/b/t`, `color.from_gradient`, `runtime.error`, plus first `ta.*` (`ta.cum`, `ta.roc`).
+
+### Phase 2 — `ta.*` (128 missing after `ta.cum`/`ta.roc` landed in 29a)
+Wave 2a (standard v6, corpus-backed): `vwap`, `hma`, `cci`, `mfi`, `obv`, `ad`/`accdist`, `dema`, `tema`, `kama` (`ta.cum` and `ta.roc` landed in 29a).
+Wave 2b (statistics): `percentrank`, `variance`, `kurtosis`, `skewness`, `correlation`, `r_squared`, `percentile_linear_interpolation`, `percentile_nearest_rank`, `cum` variants, `cog`.
+Wave 2c (oscillators/trend): `adx`, `aroon`, `cmo`, `donchian`, `dpo`, `keltner`(done: `kc`), `klinger`, `uo`, `tsi`, `willr`, `wpr`, `stoch_smooth`, `stochrsi`, `atr_stop`, `atr_normalized`, `stoch` ✔(present), `macd` ✔, `sar` ✔.
+Wave 2d (patterns/pivots/misc standard): `pivot_point_levels`, `pivotlow/high` ✔, `inside_bar_pattern`, `double_top_bottom`, `engulfing`, `gap_detector`, `zigzag`, `supertrend` ✔, `vwma` ✔, `alma` ✔.
+Wave 2e — **PYNE extension library, deprioritized** (`*_signal`, `*_score`, `smart_money_flow`, `fear_greed_index`, `gamma_levels`, `market_*`, `volatility_*`, `trend_*`, …, ≈60 names): not part of the Pine v6 reference; implement only if the product explicitly wants PYNE superset parity. Until then they stay `missing` with notes.
+Per-slice acceptance: names resolve error-free in both engines; na/edge semantics pinned by tests derived from `builtins.tsv` conventions; IR via shared `CallDyn`; `ta.*` windowed functions must carry `TaState` and pass the 195-case IR parity battery; fuzz arm coverage where cheap. Estimated 8–10 slices.
+
+### Phase 3 — `strategy.*` (59 missing)
+Wave 3a (state prerequisites — not builtin-countable but blocking): expose closed-trade records (`id`, entry/exit id/price/time/bar_index/comment, commission, profit, size) and opentrades snapshots from `StrategyState`; add `max_drawdown`/`max_runup` tracking; commission application per declaration (`cash_per_order`/`cash_per_contract`/percent) — currently recorded-not-applied.
+Wave 3b: trade-detail accessors (~35 of the 59): `closedtrades.entry_*/exit_*`, `opentrades.*`, `first_index`, `eventrades`.
+Wave 3c: aggregates: `avg_trade`, `avg_trade_percent`, `avg_winning/losing_trade[_percent]`, `grossprofit(_percent)`, `grossloss(_percent)`, `netprofit_percent`, `openprofit_percent`, `max_drawdown(_percent)`, `max_runup(_percent)`, `leverage`, `margin_liquidation_price`, `max_contracts_held_*`.
+Wave 3d: order engine: `order`, `cancel`, `cancel_all` (real OCA semantics), `qty_percent` in `entry`, `limit`/`stop` entries, `trail_*` in `exit`.
+Wave 3e: risk: `strategy.risk.*` (6), `default_entry_qty`, `convert_to_account/symbol`, `position_entry_name`.
+Depends on: 3a before everything. Acceptance: strategy golden scenarios (multi-bar synthetic bars) asserting ledger equality interpreter↔IR; `cargo test --features jit` unaffected (tier-1 stays entry/close-only). ≈6–8 slices.
+
+### Phase 4 — collections (121 missing)
+Wave 4a: `array` remainder (36): `sort`, `sort_indices`, `slice`, `range`, `indexof`, `lastindexof`, `binary_search*`, `every`, `some`, `concat`, `reverse`, `abs`, `fill`, `first`, `last`, `percentile_*`, `percentrank`, `standardize`, `variance`, object arrays (`new_line/label/box/...`, needs Phase 5 objects) — unblocks corpus-heavy `array.new_line` (269).
+Wave 4b: `map` (11): new `Value::Map` (`Rc<RefCell<…>>`, insertion-ordered); `map.new`, `map.get/put/put_all/remove/size/keys/values/contains/clear/copy`.
+Wave 4c: `matrix` (74): new `Value::Matrix`; storage (rows×cols f64 grid), `new/get/set/rows/columns/copy/add_row/col/remove_*/submatrix/reshape/transpose/sort*`, arithmetic (`add/sub/mult/pow`), statistics (`avg/sum/min/max/mode per row/col/all`), predicates (`is_*`), `eigen*`(num-traits-free Jacobi — needs care), `det`, `inv`, `pinv`, `rank`, `kron`, `fill*`, `swap_*`, `concat`, `reverse`. This is the largest single wave; split into 3–4 slices.
+Dependencies: none for array/map; matrix needs a numeric kernel decision (hand-rolled vs minimal dep — Cargo.toml is owned, so hand-rolled).
+
+### Phase 5 — drawing objects (66 missing) and `chart.point` (5)
+Wave 5a: `chart.point` model (+ `chart.point.new/now/from_index/from_time/copy`), then `line.set_first_point/second_point`, `label.set_point`, `array.new_chart.point`.
+Wave 5b: `box` (31): `box.new/delete/get_*/set_*`, `array.new_box`, `box.copy`.
+Wave 5c: `polyline` (14) + `linefill` (6) + `line.fill`.
+Wave 5d: small gaps: `line.all/copy`, `label.all/copy`, `table.all/merge_cells`, `chart.point` consumption, `linefill.get_line1/2`.
+Acceptance: record-model parity with line/label/table discipline (records in `EvalOutput`, no rendering), unknown-handle hard errors. ≈5–7 slices.
+
+### Phase 6 — host-dependent & host-adjacent (34 + 9 `ticker`)
+- `ticker.*` (9): **pure string builders** (`ticker.new/modify/heikinashi/renko/kagi/linebreak/pointfigure/standard/inherit`) — implementable now; not actually host-dependent. Pulled first.
+- `runtime.error` — done in 29a.
+- `log.*` (3) and `alert` (+ `alert.freq_*`, 4): decide with owner — either (a) record into `EvalOutput` like `alertcondition` (implementable now, ~1 slice), or (b) leave `host_dependent`. **Recommendation: (a)** — record-only is consistent with the plotting model; `alert()` frequency gating stays a host concern and is documented.
+- `request.*` (10): needs a **data-provider contract** (trait on `EvalOptions`: `fn security(symbol, timeframe, expr_series) -> Series` + symbol/timezone metadata). Without an agreed contract, these stay stubbed. Draft the contract in `docs` (other seat) or a design note; do not fake data.
+- `footprint.*`, `volume_row.*` (17): require a footprint/bid-ask feed; without it, nothing honest to compute. Stay `host_dependent`.
+
+### Phase 7 — IR/JIT, language residue, release
+- IR/VM parity for all newly-lowered constructs (already required per-slice).
+- `enum` declarations; `export type` in IR; `for...in` destructuring; `array<T>` element checking; monomorphized `f<T>(…)`.
+- JIT tier-1 extension (opt-in per-op promotion only after IR parity proves out; still `jit`-default-off).
+- Docs/GLOSSARY sync; release notes (owned by docs seat).
+
+## Risks and decisions
+
+1. **`request.*` has no honest local implementation.** Decision needed: provider trait + a default "empty provider" (na series) that at least *records* the request, vs. keeping the stub. Until decided, Phase 6 request items stay `host_dependent` and out of 0.1.0's supported set.
+2. **PYNE extension library** (`*_signal`, `*_score`, ≈60 `ta.*` names): superset of Pine v6; not reference behavior. Decide explicitly whether we chase it; default: no.
+3. **Bare-alias layer** (195 out_of_scope + 16 Phase-1 bare): Pine v6 proper does not require them; PYNE accepts them because it runs v3/v4 scripts. Decision recorded as out_of_scope; reversing it is a parser-flag + registry change (small) but a product call.
+4. **`math.random` already diverges deterministically** (seeded PRNG) — deliberate; do not "fix".
+5. **`matrix`** needs a numeric kernel; no new dependencies without owner's Cargo.toml decision; plan is a small hand-rolled module (jacobi eigenvalue for `eigen*`, Gaussian elimination for `inv`/`det`/`rank`), each with tests. Risk: numerical edge cases; mitigate with property tests vs known-answer matrices.
+6. **Smoke corpus absent** in this environment; all slice gates are unit/integration/golden based until the corpus is re-materialized (needs owner decision on fetching; see follow-up F11).
+7. **Counting honesty**: `parity/gaps.json` counts PYNE-registered names only; engine extras (e.g. `ta.stdev.p`) are documented in PARITY.md, never counted toward 942.
+
+## Slice template (every slice)
+
+1. Implement in both engines (interpreter + `CallDyn` shared path; IR-native only where a fused op pays off).
+2. Unit + integration tests; both engines; error/na edge cases; span checks.
+3. Golden TSV rows where the harness covers the builtin (`scripts/builtin_golden.py --write`, then `--check`).
+4. `python3 scripts/parity_manifest.py --write` — statuses flip; PARITY.md counts updated in the same change.
+5. `./scripts/verify.sh all` green + `cargo test --all-features` green.
+6. No new dependencies; no edits to owned files (`Cargo.toml`, `docs/`, `README.md`, `CHANGELOG.md`, `.github/`, `scripts/check-license-headers.sh`).
+7. Card to Ready for Review with proof; `okf/log.md` entry.
+
+## First 10 slices (priority-ordered)
+
+| # | Slice | Contents | Gate |
+|---|---|---|---|
+| 1 | **29a (delivered 2026-11-30)** | math.tan/isfinite/round_to_mintick; str.trim/repeat/pos/join/format_time/match*; color.r/g/b/t/from_gradient; runtime.error; ta.cum, ta.roc (*literal-only match) | both engines green; goldens 204→244 rows; 301/942 implemented |
+| 2 | **29b (delivered 2026-11-30)** | bare time intrinsics: `timenow`, `time_close`, `time_tradingday`, `year`, `month`, `weekofyear`, `dayofyear`, `dayofmonth`, `dayofweek`, `hour`, `minute`, `second`, `last_bar_index`, `last_bar_time` | both engines; bar-time semantics tests; 315/942 implemented |
+| 3 | 29c | `input.session`, `input.symbol`, `input.text_area`, `input.price` (float input w/ price semantics); `plot.linestyle_dashed/dotted/solid` | goldens; IR parity |
+| 4 | 29d | `ta.vwap` (anchored), `ta.cum` follow-ups, `ta.obv`, `ta.accdist`/`ad` | both engines; IR battery |
+| 5 | 29e | `ta.hma`, `ta.dema`, `ta.tema`, `ta.kama` | both engines; f64-vs-PYNE tolerance documented |
+| 6 | 29f | `ta.cci`, `ta.mfi`, `ta.roc` follow-ups: `ta.percentrank`, `ta.variance`, `ta.correlation` | both engines; corpus ranking |
+| 7 | 29g | bare `iff`, `string` (v6 bare), `offset` | golden rows; docs |
+| 8 | 30a | strategy Wave 3a: trade-record plumbing (entry/exit ids/times/prices/commission tracking, max_drawdown/runup state) | strategy scenario tests; IR unaffected |
+| 9 | 30b | strategy Wave 3b: `closedtrades.*`/`opentrades.*` accessors (~18 names) | both engines |
+| 10 | 30c | strategy Wave 3c: aggregates (`avg_trade*`, `grossprofit*`, `grossloss*`, `netprofit_percent`, `max_drawdown*`, `max_runup*`, `leverage`) | both engines |
+
+## Release bar (0.1.0)
+
+Not met yet. Required: (1) Phases 1, 2, 4 complete, 3 complete or explicitly descoped with owner sign-off; (2) zero unclassified names in `parity/gaps.json` (enforced by gate); (3) smoke corpus re-run green on ≥ 2 machines or in CI; (4) PARITY.md regenerated counts ≥ agreed bar with no `stub` outside an explicit, documented stub list; (5) `verify.sh all` + `--all-features` green on a clean clone; (6) docs (other seat) published with the same support matrix; (7) no public claim of "Pine v6 compatible" — "partial, see PARITY.md".
+
+## Changelog
+
+- 2026-11-30: initial plan; Phase 0 delivered (manifest + gate, `verify.sh` integration). Slice 29b delivered (14 bare time intrinsics). Slice 29a delivered (17 names): math.tan/isfinite/round_to_mintick, str.trim/repeat/pos/join/format_time/match*, color.r/g/b/t/from_gradient, runtime.error, ta.cum, ta.roc. Accounting note: `time` counted as implemented; stubs split out of "implemented". `str.match` is literal-only (regex metacharacters are a spanned error) — no regex crate is vendored. `str.format_time` uses a single-pass tokenizer (PYNE's sequential `str.replace` corrupts text when a replacement contains a later trigger letter, e.g. "April" + token `a`); documented divergence.

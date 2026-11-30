@@ -1,0 +1,168 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Compiling: IR, VM, and JIT"
+description: "Lower the AST to a verified stack module, run the VM, and opt into the trusted-only Cranelift backend."
+---
+
+# Compiling: IR, VM, and JIT
+
+## Abstract
+
+`pyne::ir` lowers the AST to a stack-machine module, verifies it, and runs it
+on a VM that shares the interpreter's kernels. The optional `jit` feature
+compiles a tier-1 subset of that module to native code. The IR is the default
+fast path; the JIT is an opt-in experiment for trusted scripts.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  AST["AST"] --> L["lower_script_bars"]
+  L --> MOD["Module<br/>Instr · consts · spans"]
+  MOD --> V["verify"]
+  V -->|ok| VM["stack VM"]
+  V -->|ok, jit feature| ELIG["tier-1 eligibility"]
+  ELIG -->|eligible| CLIF["Cranelift CLIF"]
+  ELIG -->|ineligible| FALL["VM fallback<br/>(Auto) or error (Compiled)"]
+  CLIF --> NATIVE["native bar loop"]
+  VM --> OUT["EvalOutput"]
+  FALL --> OUT
+  NATIVE --> OUT
+```
+
+The verifier is the safety boundary for the VM's unchecked indexing. A module
+that has not been verified has unspecified behavior; do not call
+`eval_bars_module` on a hand-built module.
+
+## Interface surface
+
+| API | Signature | Notes |
+| --- | --- | --- |
+| `lower_script` | `fn lower_script(script: &Script) -> Result<Module, IrError>` | Scalar/headless path |
+| `lower_script_bars` | `fn lower_script_bars(script: &Script) -> Result<Module, IrError>` | Bar-loop path |
+| `verify` | `fn verify(module: &Module) -> Result<(), IrError>` | Span, operand, jump, and stack-depth checks |
+| `eval_script_ir` | `fn eval_script_ir(script: &Script) -> Result<Value, EvalError>` | Mirrors `eval_script` |
+| `eval_expr_ir` | `fn eval_expr_ir(expr: &Expr, env: &mut Env) -> Result<Value, EvalError>` | Single expression |
+| `eval_bars_ir` | `fn eval_bars_ir(script: &Script, bars: &[Bar]) -> Result<EvalOutput, EvalError>` | Default `"D"` timeframe |
+| `eval_bars_ir_with_options` | `fn eval_bars_ir_with_options(script: &Script, bars: &[Bar], options: &EvalOptions) -> Result<EvalOutput, EvalError>` | Library paths |
+| `eval_bars_ir_with_timeframe` | `fn eval_bars_ir_with_timeframe(script: &Script, bars: &[Bar], timeframe: &str) -> Result<EvalOutput, EvalError>` | Explicit timeframe |
+| `eval_bars_ir_with_timeframe_and_options` | `fn eval_bars_ir_with_timeframe_and_options(script: &Script, bars: &[Bar], timeframe: &str, options: &EvalOptions) -> Result<EvalOutput, EvalError>` | Both |
+| `eval_bars_module` | `fn eval_bars_module(module: &Module, bars: &[Bar], timeframe: &str, options: &EvalOptions) -> Result<EvalOutput, EvalError>` | Hidden; pre-lowered, pre-verified module |
+
+### `Backend`
+
+| Variant | Behavior |
+| --- | --- |
+| `Vm` | Interpreted VM. Default, byte-for-byte historical path |
+| `Auto` | Use the compiled backend when the module is eligible; otherwise fall back to the VM for the whole run and increment `jit_stats().vm_fallbacks` |
+| `Compiled` | The compiled backend is mandatory. Ineligible module, missing `jit`, or JIT failure is a hard `EvalError`; never a silent fallback |
+
+`PYNE_BACKEND=vm|auto|compiled` supplies the default when `EvalOptions::backend`
+is not set explicitly. An unknown value is a hard error.
+
+## Worked example
+
+```rust
+use pyne::eval::{Bar, EvalOptions};
+use pyne::parser::parse;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let src = "x = close * 2\nx + 1\n";
+    let script = parse(src)?;
+
+    let bars: Vec<Bar> = (0..10)
+        .map(|i| {
+            let c = 100.0 + i as f64;
+            Bar::new(c, c + 1.0, c - 1.0, c, 10.0, 1_700_000_000 + i * 86_400)
+        })
+        .collect();
+
+    let options = EvalOptions {
+        backend: pyne::eval::Backend::Auto,
+        ..EvalOptions::default()
+    };
+
+    let out = pyne::ir::eval_bars_ir_with_timeframe_and_options(
+        &script,
+        &bars,
+        "D",
+        &options,
+    )?;
+    println!("values={} plots={}", out.values.len(), out.plots.len());
+    Ok(())
+}
+```
+
+Without the `jit` feature, `Backend::Auto` logs one fallback and runs the VM.
+With `--features jit`, an eligible module runs compiled and the output must be
+bit-identical.
+
+<Note>
+  The compiled backend is for trusted, first-party scripts or out-of-process
+  workers. It is not a sandbox. Untrusted Pine stays on the VM: `Auto` falls
+  back whole-module, and `Compiled` is a hard error. The feature is default-off;
+  there is no 50M ops/s claim.
+</Note>
+
+## JIT safety model
+
+| Property | Rule |
+| --- | --- |
+| Eligibility | Whole-module only. One ineligible construct bails the module to the VM |
+| Tier-1 | Constants, loads/stores, `ta.ema/rsi/sma/crossover/crossunder`, compares, block CFG, and a narrow `strategy` subset |
+| Lanes | F64 / I64 / I8 typed lanes; `na` is the canonical quiet NaN |
+| Fuel | One unit per bar inside compiled code; exhaustion is a distinct exit code |
+| W^X | JIT pages transition RW to RX; no writable-executable pages |
+| Unwind | Every JIT-to-Rust shim is wrapped in `catch_unwind`; no unwind crosses generated code |
+| Verifier | On in debug/test; compiled out of release unless `jit-verify` is enabled |
+| Stats | `jit_stats()` reports `compiled_runs` and `vm_fallbacks` |
+
+Measured on the development host: the scaffolding floor is about **2.9 ns/bar**,
+and `sma_cross_strategy` over 10k bars is about **8.8–9.0×** the VM. These are
+recorded measurements, not a guarantee; read the ratios, not the absolutes.
+
+## Invariants & edge cases
+
+1. `Compiled` without the `jit` feature is a hard error with a clear message.
+2. `Auto` never switches mid-run; it picks one backend for the whole run.
+3. The VM is the parity oracle. Compiled output must match it bit-for-bit.
+4. The verifier failure is a compiler bug, not a user error.
+5. `eval_bars_module` is hidden because it trusts the caller to pass a verified
+   module.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `compiled backend requested ... no jit feature` | `Backend::Compiled` on a default build | Rebuild with `--features jit` or use `Vm` |
+| `backend=auto: falling back to the VM` | Module is not tier-1 eligible | Expected; check `jit_stats().vm_fallbacks` |
+| JIT output differs from VM | A parity bug | File a repro; the VM is the oracle |
+| `ir::verify` fails | Lowering bug | File a repro with the AST and module |
+| `PYNE_BACKEND` panic at startup | Unknown env value | Use `vm`, `auto`, or `compiled` |
+
+## See also
+
+- [Runtime contract](/pyne-rust/docs/reference/runtime)
+- [Feature matrix](/pyne-rust/docs/reference/feature-matrix)
+- [Security](/pyne-rust/docs/devops/security)
+- [Benchmarking](/pyne-rust/docs/enduser/guides/benchmarking)

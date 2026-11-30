@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Unit tests for the slice-2a AST and parser. Expected dump strings were
 //! generated with `pynescript.ast.helper.dump` (the parity oracle) and are

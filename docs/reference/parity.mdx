@@ -1,0 +1,173 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Parity"
+description: "What parity means against PYNE, which goldens gate it, and how to reproduce the checks locally."
+---
+
+# Parity
+
+## Abstract
+
+Parity means **observed behavioral equality with PYNE**, not byte equality of
+source text and not a marketing claim. The Python `pynescript` package and its
+ANTLR grammar are the source of truth. The Rust port follows the goldens; when
+they disagree, Rust is wrong.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  PYNE["PYNE Python + .g4"] --> GEN["generator scripts"]
+  GEN --> GOLD["checked-in goldens"]
+  GOLD --> RUST["Rust engine"]
+  RUST --> CMP{"equal?"}
+  CMP -->|yes| PASS["parity"]
+  CMP -->|no| FAIL["bug in Rust"]
+```
+
+Goldens are data, not code. They are generated from PYNE at generation time,
+reviewed like any other artifact, and never edited by hand to make a test pass.
+
+## Interface surface
+
+| Layer | Artifact | Gate |
+| --- | --- | --- |
+| Lexer | `tests/golden/lexer_tsv/*.tsv`, 14 fixtures, 1,011 token rows | `tests/lexer_parity.rs` compares type, channel, line, column, text, EOF |
+| AST | `tests/golden/ast/*.txt`, 30 fixtures | `tests/ast_parity.rs` compares `dump()` byte-for-byte |
+| Evaluator | `tests/golden/eval/scalar.tsv`, 169 cases | `tests/eval_scalar.rs`; 6 cases are pinned `unsupported_by_pyne` |
+| Builtins | `tests/golden/eval/builtins.tsv`, 244 cases | `tests/eval_builtins.rs` and per-builtin suites |
+| Interpreter vs IR | 195-case battery in `tests/ir_parity_full.rs` | Values, plots, exports, errors, spans |
+| IR fuzz | `tests/ir_fuzz.rs` | Seeded differential fuzz; 0 mismatches in the recorded runs |
+| JIT | `tests/jit_*_parity.rs`, `tests/jit_fuzz.rs` | Bit-exact vs VM; 600 eligible modules in the phase-8e record |
+| Smoke corpus | 500-row PYNE corpus manifest, 20 curated bench rows | `pyne-bench` parity gate; not runnable here (local library mirror absent); last recorded 19/20 on 2026-11-30 |
+
+### Commands
+
+```sh
+# Everything the local gate runs: format, lint, OKF, goldens, tests.
+./scripts/verify.sh all
+
+# Golden drift only.
+python3 scripts/lexer_golden.py --check
+python3 scripts/ast_dump.py --check
+python3 scripts/eval_golden.py --check
+python3 scripts/builtin_golden.py --check
+
+# Feature matrix: default, jit, parallel, jit+parallel.
+./scripts/verify-features.sh
+
+# Smoke corpus (needs a corpus directory and a library mirror).
+cargo run --release --bin pyne-bench -- \
+  --corpus /path/to/pine/scripts --bars-synth 500 \
+  --library-path /path/to/libraries
+```
+
+### Smoke corpus
+
+The corpus manifest records 500 rows from set01 and set02, with 20 curated
+benchmark rows. The local library mirror is absent in this environment, so the
+corpus **could not be run for the current audit**. The last recorded run
+(2026-11-30, slice 28a) was **19/20** with the parity gate passing; the sole
+failure was `100_str_strategy_entry.pine` (lexer `{` at 41:77). Re-running
+requires re-materializing the corpus.
+
+The smoke corpus is a **smoke** test, not the whole parity claim. It exercises
+real-world libraries and scripts; the goldens and differential suites carry the
+per-construct contract.
+
+## What parity is not
+
+| Not parity | Why |
+| --- | --- |
+| Byte-identical unparse text | The contract is dump equality; whitespace and comments may change |
+| Identical RNG sequences | PYNE is unseeded; this port seeds `math.random` per run by design |
+| Identical error text for every path | Messages are aligned where practical; spans and error classes are the contract |
+| A claim that every Pine builtin exists | See [Missing features](/pyne-rust/docs/reference/missing-features) |
+| A sandbox guarantee | The VM is the sandbox; the JIT is trusted-only |
+
+## Known divergences
+
+These are deliberate and documented in `GLOSSARY.md` or the module docs:
+
+1. **`math.random` is seeded.** One SplitMix64 stream per run; PYNE delegates to
+   Python's unseeded `random`. Same script + bars + seed reproduces exactly.
+2. **The step guard is loud.** A loop over 1,000,000 iterations raises
+   `EvalError`; PYNE stops silently at the same count.
+3. **`export` on a multi-declarator line is rejected.** PYNE accepts it and
+   attaches the export to the first declarator only.
+4. **`barstate.<flag>` is member-wins.** A local named `barstate` does not
+   shadow the flags; this follows PYNE's compiler, not its interpreter.
+5. **Array errors are strict.** A non-array receiver is a hard error with a
+   span, not PYNE's soft `na`.
+6. **Some drawing argument orders follow Pine v6.** `table.*` uses
+   column-then-row; PYNE's handlers use row-then-column in places.
+7. **Unicode digits in `str.tonumber`.** CPython parses some non-ASCII digits;
+   this std-only port returns `na` for them.
+
+## Live parity snapshot
+
+[`PARITY.md`](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md) is the
+authoritative audit. Against PYNE 0.7.6's **942** registered builtins:
+
+| Metric | Value |
+| --- | --- |
+| Implemented | **315** |
+| Registered but stubbed | **4** (`request.security`, `strategy.order`, `strategy.cancel`, `strategy.cancel_all`) |
+| Missing | **394** |
+| Host-dependent | **34** |
+| Out of scope | **195** |
+| Default tests | **2,009 passed / 0 failed / 0 ignored** |
+| `--all-features` tests | **2,080 passed / 0 failed / 3 ignored** (opt-in timing gates) |
+
+The flaky `jit_strategy_parity` test was fixed with a test-only mutex; it was a
+shared-counter race, not a JIT behavior change. `PARITY.md` carries the full
+394-name list and the per-namespace table; this page keeps the gate-level view.
+
+## Invariants & edge cases
+
+1. PYNE wins. Never “fix” a golden to match Rust.
+2. Goldens are regenerated only with the generator scripts, never by hand.
+3. `cargo test` runs the default feature set; `cargo test --all-features` adds
+   the compiled-backend parity suites and reports 2,080 passed / 3 ignored
+   (the ignored tests are opt-in timing gates).
+4. The smoke corpus is allowed to have known failures; the gate reports them
+   and withholds timings.
+5. A parity failure is a bug, not a tuning opportunity.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `golden drift` from a `--check` script | Rust output changed, or PYNE moved | Inspect the first divergence; regenerate only with `--write` after review |
+| `ast_parity` fails | Parser or annotation bug | Reduce to a fixture; compare dumps |
+| `ir_parity_full` fails | IR lowering bug | The VM is the oracle; fix the IR |
+| JIT parity fails | Compiled codegen bug | Fix the JIT; never weaken the gate |
+| Smoke count drops | A real regression or a corpus change | Check the first failing script and the manifest |
+
+## See also
+
+- [PARITY.md](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md) — the authoritative audit
+- [Missing features](/pyne-rust/docs/reference/missing-features)
+- [Testing](/pyne-rust/docs/devops/testing)
+- [Benchmarking](/pyne-rust/docs/enduser/guides/benchmarking)
+- [Repository glossary](https://github.com/hoox-sh/pyne-rust/blob/main/GLOSSARY.md)

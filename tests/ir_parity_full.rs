@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 5h-a — full differential sweep: the five reference suites ported
 //! to a shared parity harness. Values, plots, library/exports, error

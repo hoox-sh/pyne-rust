@@ -1,0 +1,195 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Core concepts"
+description: "The pipeline, Value variants, Series history, the bar loop, na semantics, and spanned errors."
+---
+
+# Core concepts
+
+## Abstract
+
+Six ideas explain almost every API decision in `pyne`: the pipeline, `Value`,
+`Series`, the bar loop, `na`, and spanned errors. This page defines them and
+points at the pages that use them.
+
+## Conceptual model
+
+```mermaid
+flowchart TB
+  SRC["Pine source"] --> LEX["lexer"]
+  LEX --> AST["AST"]
+  AST --> EV["interpreter"]
+  AST --> IR["IR lower + verify"]
+  IR --> VM["stack VM"]
+  IR --> JIT["compiled backend"]
+  EV --> OUT["EvalOutput"]
+  VM --> OUT
+  JIT --> OUT
+  OUT --> V["values"]
+  OUT --> P["plots"]
+  OUT --> S["strategy"]
+  OUT --> D["lines · labels · tables · alerts"]
+```
+
+The pipeline is one-way. The AST is the shared contract; the interpreter, the
+IR, and the unparser all consume it. The bar loop is a driver around that
+pipeline, not a separate language.
+
+## 1. The pipeline
+
+| Stage | Entry point | Output |
+| --- | --- | --- |
+| Lex | `Lexer::new(src).tokenize()` | `Vec<Token>` on all channels, EOF included |
+| Parse | `parser::parse(src)` | `ast::Script` |
+| Unparse | `unparse::unparse(&script)` | Pine source text |
+| Evaluate once | `eval::eval_script(&script)` | `Value` |
+| Evaluate per bar | `eval::eval_bars*` | `Vec<Value>` or `EvalOutput` |
+| Compile | `ir::lower_script*` then `ir::verify` | `ir::Module` |
+| Run IR | `ir::eval_bars_ir*` | `EvalOutput` |
+| Run compiled | `Backend::Compiled` with `jit` | `EvalOutput` |
+
+## 2. `Value`
+
+`Value` is the runtime value type. `na` is a variant, not a float NaN. Colors
+are a distinct variant, not a bare string.
+
+| Variant | Meaning |
+| --- | --- |
+| `Int(i64)` | Integer |
+| `Float(f64)` | Float; NaN is normalized to `na` at the slot boundary |
+| `Bool(bool)` | Boolean |
+| `Str(Rc<str>)` | String; shared immutable payload |
+| `Color(Rc<str>)` | `#rrggbb` or `#rrggbbaa`, carried as literal text |
+| `Na` | Pine `na` |
+| `Array(Rc<RefCell<Vec<Value>>>)` | Pine array; reference semantics |
+| `Series(Rc<Series>)` | Bar series; scalar contexts coerce to the current value |
+| `Object` / `Type` | UDT instance and UDT value |
+| `Function` / `BoundMethod` | User function and method bound to a receiver |
+| `Builtin` / `BoundBuiltin` | Pure builtin and builtin with a receiver |
+| `Namespace` | `math`, `str`, `array`, `ta`, `strategy`, … |
+| `Library` / `LibraryFn` | Loaded library and exported function |
+
+Scalar coercion rules that matter:
+
+- Numbers cross-compare (`int`, `bool`, `float`).
+- Strings and colors compare by text.
+- `na` never equals anything, including itself.
+- Arrays compare element-wise in the `PartialEq` implementation, but Pine's
+  `==` on arrays is not the same question; use explicit element checks.
+
+## 3. `Series`
+
+A `Series` is a shared buffer indexed by absolute bar index. Clones share the
+buffer, so aliases and `var` bindings observe the same history.
+
+| Method | Returns | Notes |
+| --- | --- | --- |
+| `current_value()` | `Value` | Preserves `Int` and `Bool` slots |
+| `value_at(back)` | `Value` | `back = 0` current, `1` previous; out of range → `na` |
+| `current()` | `f64` | NaN when `na` or when the site did not run this bar |
+| `at(back)` | `f64` | Same, for a lookback |
+
+Derived series are keyed by the expression's span. `close * 2`, `ta.sma(close,
+3)`, and `close > 12` each produce their own buffer. `x[1]` reads one bar back
+from the same buffer, including through aliases and function results.
+
+## 4. The bar loop
+
+`eval_bars*` runs the script once per `Bar`. Each bar gets a fresh environment;
+locals do not leak across bars. `var` and `varip` declarations persist, keyed by
+declaration span (and, inside functions, by call site). OHLCV, `time`, and
+`bar_index` are seeded per bar.
+
+| Global | Bar-loop type | Notes |
+| --- | --- | --- |
+| `open`, `high`, `low`, `close`, `volume` | series float | Seeded from `Bar` |
+| `hl2`, `hlc3`, `ohlc4`, `hlcc4` | series float | Derived from the bar |
+| `time` | series int | Epoch seconds; `time[1]` works |
+| `bar_index` | series int | Bar ordinal; `bar_index[1]` works |
+| `barstate.*` | bool | `isfirst`, `islast`, `isnew`, `ishistory`, `isconfirmed`, `isrealtime`, `islastconfirmedhistory` |
+| `timeframe.*` | mixed | Chart period and flags; see the runtime reference |
+
+The single-shot path `eval_script` has no bar context. It keeps scalar seeds
+(`time = 0`, `bar_index = 0`) and does not persist `var` across calls.
+
+## 5. `na`
+
+`na` is `Value::Na`. It is not `f64::NAN`, although a NaN float is normalized to
+`na` when stored in a series slot.
+
+| Expression | Result |
+| --- | --- |
+| `na == na` | `false` |
+| `na != na` | `false` |
+| `na == 1` | `false` |
+| `na(na)` | `true` |
+| `nz(na)` | `0` |
+| `nz(na, 5)` | `5` |
+
+Any comparison with `na` is falsy, including `!=`. Use `na(x)` to test for it;
+do not write `x == na`.
+
+## 6. Spans and errors
+
+`Span` carries `start`, `end`, `line`, and `column`. Columns count Unicode
+scalar values, not bytes, matching ANTLR's Python columns. Errors implement
+`Display` and `Error`:
+
+| Type | Produced by | Span |
+| --- | --- | --- |
+| `LexError` | `Lexer::diagnostics` / `tokenize` | Yes |
+| `ParseError` | `parser::parse` | Yes |
+| `UnparseError` | `unparse` | No (the AST node is the context) |
+| `EvalError` | `eval*` and `ir*` | Yes when tied to a node |
+| `IrError` | `ir::verify` | Yes when tied to an instruction |
+
+Bar-loop errors are prefixed with the bar index, for example
+`bar 3: undefined name `x` (at 4:9)`.
+
+## Invariants & edge cases
+
+1. A fresh environment per bar is deliberate; cross-bar state belongs in `var`,
+   `varip`, or a series.
+2. `time` and `bar_index` are series in bar mode, even though the single-shot
+   path keeps scalar seeds.
+3. `Value::PartialEq` and Pine's `==` are not identical: the operator goes
+   through `compare_eq`, which makes any `na` comparison false.
+4. Series buffers are padded with `na` up to the current bar, so `len - 1` is
+   always the current bar.
+5. `Color` is a distinct variant; do not assume a color is a string.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `x[1]` is always `na` | `x` is a plain scalar expression, not a series | Use a series-producing expression or a `var` binding |
+| A `var` resets every bar | The declaration is inside a function called from a different call site | State is per call site; check the call structure |
+| `na == na` is false | Pine semantics, not a bug | Use `na(x)` |
+| `time[1]` works in one path and not another | Single-shot mode has scalar seeds | Use `eval_bars*` for history |
+
+## See also
+
+- [Parsing](/pyne-rust/docs/enduser/guides/parsing)
+- [Evaluating](/pyne-rust/docs/enduser/guides/evaluating)
+- [Runtime contract](/pyne-rust/docs/reference/runtime)
+- [Glossary](/pyne-rust/docs/enduser/reference/glossary)

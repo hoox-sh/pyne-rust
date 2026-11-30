@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 14a: `time` and `bar_index` are full-history series, like
 //! `close` — `time[0]`/`bar_index[0]` is the current bar, `time[1]`/

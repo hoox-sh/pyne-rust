@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! AST parity: for every `tests/fixtures/parser/*.pine`, the Rust parser's
 //! `ast::dump(...)` output must equal `tests/golden/ast/<fixture>.txt`

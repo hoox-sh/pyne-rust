@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 jango-blockchained (hoox-sh)
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 """Generate / check the builtin golden table (slice 4d).
 
 Cases are evaluated with pynescript.ast.helper.literal_eval. Every case the
@@ -234,6 +236,49 @@ CASES = [
     ("tonumber_bool_false", "str.tonumber(false)"),
     ("tonumber_int_arg", "str.tonumber(7)"),
     ("tonumber_float_arg", "str.tonumber(2.5)"),
+    # ---- math: tan/isfinite/round_to_mintick
+    ("tan_zero", "math.tan(0)"),
+    ("tan_one", "math.tan(1)"),
+    ("tan_na", "math.tan(na)"),
+    ("isfinite_float", "math.isfinite(1.5)"),
+    ("isfinite_inf", "math.isfinite(1e400)"),
+    ("isfinite_na", "math.isfinite(na)"),
+    ("round_to_mintick_2_675", "math.round_to_mintick(2.675)"),
+    ("round_to_mintick_plain", "math.round_to_mintick(1.2345)"),
+    # ---- str: trim/repeat/pos/join/match/format_time
+    ("str_trim_basic", "str.trim('  hi  ')"),
+    ("str_trim_na", "str.trim(na)"),
+    ("str_repeat_3", "str.repeat('ab', 3)"),
+    ("str_repeat_zero", "str.repeat('x', 0)"),
+    ("str_repeat_na", "str.repeat(na, 3)"),
+    ("str_repeat_na_count", "str.repeat('x', na)"),
+    ("str_pos_hit", "str.pos('hello', 'l')"),
+    ("str_pos_miss", "str.pos('hello', 'z')"),
+    ("str_match_hit", "str.match('hello world', 'world')"),
+    ("str_match_miss", "str.match('hello', 'z')"),
+    ("str_match_na", "str.match(na, 'x')"),
+    ("str_join_basic", "str.join(array.from('a', 'b', 'c'), ',')"),
+    ("str_join_empty", "str.join(array.from(), ',')"),
+    ("str_join_na_sep", "str.join(array.from('a', 'b'), na)"),
+    ("str_join_na_array", "str.join(na, ',')"),
+    ("str_format_time_default", "str.format_time(0)"),
+    ("str_format_time_date", "str.format_time(0, 'yyyy-MM-dd')"),
+    ("str_format_time_hm", "str.format_time(1700000000, 'HH:mm')"),
+    ("str_format_time_ms", "str.format_time(1700000000000, 'yyyy-MM-dd')"),
+    ("str_format_time_na", "str.format_time(na)"),
+    # ---- color: channel accessors and gradient
+    ("color_r", "color.r(color.red)"),
+    ("color_g", "color.g(color.green)"),
+    ("color_b", "color.b(color.blue)"),
+    ("color_t_opaque", "color.t(color.red)"),
+    ("color_t_transparent", "color.t(color.new(color.red, 100))"),
+    ("color_t_half", "color.t(color.new(color.red, 25))"),
+    ("color_r_na", "color.r(na)"),
+    ("color_from_gradient_half", "color.from_gradient(0.5, 0, 1, color.new('#000000'), color.new('#ffffff'))"),
+    ("color_from_gradient_lo", "color.from_gradient(0, 0, 1, color.new('#000000'), color.new('#ffffff'))"),
+    ("color_from_gradient_hi", "color.from_gradient(1, 0, 1, color.new('#000000'), color.new('#ffffff'))"),
+    ("color_from_gradient_na", "color.from_gradient(na, 0, 1, color.new('#112233'), color.new('#ffffff'))"),
+    ("color_from_gradient_flat", "color.from_gradient(1, 1, 1, color.new('#112233'), color.new('#ffffff'))"),
 ]
 
 def esc(s: str) -> str:
@@ -255,6 +300,12 @@ def canon(expr: str, value, exc):
         if re.fullmatch(r"#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?", expr.strip()) or expr.strip().startswith("input.color"):
             return f"color:{value}"
         return f"str:{esc(value)}"
+    # pynescript Color object (duck-typed: int r/g/b/a 0-255) -> lowercase hex
+    if all(hasattr(value, ch) for ch in "rgba"):
+        r, g, b, a = (int(getattr(value, ch)) for ch in "rgba")
+        if a >= 255:
+            return f"color:#{r:02x}{g:02x}{b:02x}"
+        return f"color:#{r:02x}{g:02x}{b:02x}{a:02x}"
     raise AssertionError(f"unexpected value type for {expr!r}: {type(value)}")
 
 def render() -> str:

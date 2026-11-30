@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! `pyne-bench` — generic, baseline-agnostic benchmark harness for the pyne engine.
 //!
@@ -16,6 +17,8 @@
 //! ```
 //!
 //! Options (bench mode):
+//!
+//! ```text
 //!   --corpus <dir>           Directory of `.pine` files (flat, non-recursive,
 //!                            processed in sorted order). Required.
 //!   --bars <file>            Bars as JSON or CSV (see below). Mutually exclusive
@@ -51,6 +54,7 @@
 //!                            this flag.
 //!   -h, --help               Show this help.
 //!   --version                Show version.
+//! ```
 //!
 //! `emit` prints `{"values":[...]}` for one script — the exact wire format a
 //! baseline consumes. It exists so a baseline stub can echo this engine's

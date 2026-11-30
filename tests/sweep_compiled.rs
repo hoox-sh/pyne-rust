@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Phase 7b probe: compiled sweeps via per-cell AST specialization
 //! (`input.*` → literal constants), a.k.a. approach A.

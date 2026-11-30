@@ -205,3 +205,43 @@ tonumber_bool_true	str.tonumber(true)	float:1.0
 tonumber_bool_false	str.tonumber(false)	float:0.0
 tonumber_int_arg	str.tonumber(7)	float:7.0
 tonumber_float_arg	str.tonumber(2.5)	float:2.5
+tan_zero	math.tan(0)	float:0.0
+tan_one	math.tan(1)	float:1.5574077246549023
+tan_na	math.tan(na)	na
+isfinite_float	math.isfinite(1.5)	bool:true
+isfinite_inf	math.isfinite(1e400)	bool:false
+isfinite_na	math.isfinite(na)	na
+round_to_mintick_2_675	math.round_to_mintick(2.675)	float:2.675
+round_to_mintick_plain	math.round_to_mintick(1.2345)	float:1.2345
+str_trim_basic	str.trim('  hi  ')	str:hi
+str_trim_na	str.trim(na)	na
+str_repeat_3	str.repeat('ab', 3)	str:ababab
+str_repeat_zero	str.repeat('x', 0)	str:
+str_repeat_na	str.repeat(na, 3)	na
+str_repeat_na_count	str.repeat('x', na)	na
+str_pos_hit	str.pos('hello', 'l')	int:2
+str_pos_miss	str.pos('hello', 'z')	int:-1
+str_match_hit	str.match('hello world', 'world')	str:world
+str_match_miss	str.match('hello', 'z')	na
+str_match_na	str.match(na, 'x')	na
+str_join_basic	str.join(array.from('a', 'b', 'c'), ',')	str:a,b,c
+str_join_empty	str.join(array.from(), ',')	str:
+str_join_na_sep	str.join(array.from('a', 'b'), na)	str:ab
+str_join_na_array	str.join(na, ',')	na
+str_format_time_default	str.format_time(0)	str:1970-01-01T00:00:00Z
+str_format_time_date	str.format_time(0, 'yyyy-MM-dd')	str:1970-01-01
+str_format_time_hm	str.format_time(1700000000, 'HH:mm')	str:22:13
+str_format_time_ms	str.format_time(1700000000000, 'yyyy-MM-dd')	str:2023-11-14
+str_format_time_na	str.format_time(na)	str:NaN
+color_r	color.r(color.red)	int:242
+color_g	color.g(color.green)	int:171
+color_b	color.b(color.blue)	int:255
+color_t_opaque	color.t(color.red)	int:0
+color_t_transparent	color.t(color.new(color.red, 100))	int:100
+color_t_half	color.t(color.new(color.red, 25))	int:25
+color_r_na	color.r(na)	int:0
+color_from_gradient_half	color.from_gradient(0.5, 0, 1, color.new('#000000'), color.new('#ffffff'))	color:#7f7f7f
+color_from_gradient_lo	color.from_gradient(0, 0, 1, color.new('#000000'), color.new('#ffffff'))	color:#000000
+color_from_gradient_hi	color.from_gradient(1, 0, 1, color.new('#000000'), color.new('#ffffff'))	color:#ffffff
+color_from_gradient_na	color.from_gradient(na, 0, 1, color.new('#112233'), color.new('#ffffff'))	color:#112233
+color_from_gradient_flat	color.from_gradient(1, 1, 1, color.new('#112233'), color.new('#ffffff'))	color:#112233

@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 7a: script declaration builtins (`indicator`, `study` alias,
 //! `strategy`, `library`) — PYNE `declarations.py` parity.

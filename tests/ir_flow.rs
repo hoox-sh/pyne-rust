@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 5c: IR control flow — if/elif/else, for/while, switch, once, break/continue,
 //! block scoping, and interpreter parity for the control-flow subset.

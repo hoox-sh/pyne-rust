@@ -41,7 +41,7 @@ IR cache keyed by `sha256(IR_VERSION || source)`, in-memory LRU(128) by default,
 disk cache opt-in via `PYNE_IR_CACHE=1`, off by default until 5e.
 `IR_VERSION: u32` const in `src/ir/mod.rs`, bumped on any IR/semantics change.
 
-**Question:** approve in-memory-first with disk opt-in? Any namespace/path preference (`~/.cache/pyne-rust` vs repo-local)?
+**Question:** approve in-memory-first with disk opt-in? Any namespace/path preference (a user cache directory vs repo-local)?
 
 ## Decision 5 — libraries / worker reuse
 The IR design supports `Module` per library with import-hash keys, but

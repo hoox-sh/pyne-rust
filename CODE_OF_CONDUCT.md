@@ -12,5 +12,10 @@ version 2.1.
 
 ## Reporting
 
-Report unacceptable behavior to the maintainers. Replace this line with a
-contact method before publishing the project.
+Report unacceptable behavior to the maintainers through the project's GitHub
+organization:
+
+<https://github.com/hoox-sh>
+
+Reports are handled privately by the maintainer. Do not open a public issue to
+report a conduct problem.

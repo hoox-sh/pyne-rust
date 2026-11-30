@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! `pyne::eval` — scalar evaluator (slice 4a).
 //!
@@ -56,6 +57,7 @@ mod rng;
 mod strategy;
 mod ta;
 mod tables;
+pub(crate) mod time_intrinsics;
 pub(crate) mod timeframe;
 mod timestamp;
 
@@ -748,6 +750,7 @@ impl Env {
         global.insert("timeframe".to_string(), Value::Namespace("timeframe"));
         global.insert("ta".to_string(), Value::Namespace("ta"));
         global.insert("request".to_string(), Value::Namespace("request"));
+        global.insert("runtime".to_string(), Value::Namespace("runtime"));
         global.insert("color".to_string(), Value::Namespace("color"));
         global.insert("format".to_string(), Value::Namespace("format"));
         global.insert("currency".to_string(), Value::Namespace("currency"));
@@ -769,6 +772,9 @@ impl Env {
         global.insert("yloc".to_string(), Value::Namespace("yloc"));
         global.insert("time".to_string(), Value::Int(0));
         global.insert("bar_index".to_string(), Value::Int(0));
+        for name in time_intrinsics::NAMES {
+            global.insert((*name).to_string(), Value::Int(0));
+        }
         Env {
             frames: vec![Frame {
                 vars: global,
@@ -4167,6 +4173,12 @@ pub fn eval_bars_full_with_timeframe_and_options(
         std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len())));
     let bar_index_buf: SeriesBuf =
         std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len())));
+    let intrinsic_bufs: Vec<SeriesBuf> = time_intrinsics::NAMES
+        .iter()
+        .map(|_| std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len()))))
+        .collect();
+    let run_now = time_intrinsics::now_secs();
+    let bar_times: Vec<i64> = bars.iter().map(|b| b.time).collect();
     let import_state = std::rc::Rc::new(std::cell::RefCell::new(crate::library::ImportState::new(
         options.library_paths.clone(),
     )));
@@ -4215,6 +4227,12 @@ pub fn eval_bars_full_with_timeframe_and_options(
         }
         time_buf.borrow_mut().push(Slot::Int(bar.time));
         bar_index_buf.borrow_mut().push(Slot::Int(i as i64));
+        {
+            let vals = time_intrinsics::values(i, &bar_times, run_now);
+            for (buf, v) in intrinsic_bufs.iter().zip(vals) {
+                buf.borrow_mut().push(Slot::Int(v));
+            }
+        }
         env.define(
             "time",
             Value::Series(Series::from_buf(std::rc::Rc::clone(&time_buf))),
@@ -4223,6 +4241,12 @@ pub fn eval_bars_full_with_timeframe_and_options(
             "bar_index",
             Value::Series(Series::from_buf(std::rc::Rc::clone(&bar_index_buf))),
         );
+        for (name, buf) in time_intrinsics::NAMES.iter().zip(intrinsic_bufs.iter()) {
+            env.define(
+                name,
+                Value::Series(Series::from_buf(std::rc::Rc::clone(buf))),
+            );
+        }
 
         let mut last = Value::Na;
         for stmt in &script.body {

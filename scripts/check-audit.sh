@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 jango-blockchained (hoox-sh)
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 # Phase 8e, P2-5: advisory check of the dependency tree.
 # Requires cargo-audit (not installed by default here — we do NOT install it
 # without approval). Skips cleanly otherwise.

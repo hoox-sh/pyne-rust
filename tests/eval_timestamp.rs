@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! `timestamp` builtin — component form, string form, leading-timezone form,
 //! error cases, and interpreter/IR parity. Epoch **seconds** (the engine's

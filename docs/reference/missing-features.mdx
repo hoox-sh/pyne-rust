@@ -1,0 +1,158 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Missing features"
+description: "An honest list of what pyne-rust does not implement yet, what it does instead, and how to check the live surface."
+---
+
+# Missing features
+
+## Abstract
+
+This page is deliberately uncomfortable to read. `pyne-rust` is a **0.1.0**
+engine with a large parity suite, not a complete Pine platform.
+[`PARITY.md`](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md) is the
+authoritative audit; the list below is the engine-level view derived from that
+audit plus `src/`, `docs/port/PLAN.md`, and `okf/log.md`.
+
+## Live parity snapshot
+
+Against PYNE 0.7.6's **942** registered builtins, **315** are implemented,
+**4** are registered-but-stubbed (`request.security`, `strategy.order`,
+`strategy.cancel`, `strategy.cancel_all`), **394** are missing, **34** are
+host-dependent, and **195** are out of scope. The full 394-name list lives in
+[`PARITY.md`](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md); this
+table is the per-namespace headline.
+
+| Namespace | Supported / PYNE | Missing |
+| --- | ---: | ---: |
+| `ta` | 38 / 165 | 127 |
+| `strategy` | 35 / 94 | 59 |
+| `matrix` | 0 / 74 | 74 |
+| `array` | 32 / 68 | 36 |
+| `box` | 0 / 31 | 31 |
+| `map` | 0 / 11 | 11 |
+| `request` | 1 stub / 11 | 10 |
+| `label` | 25 / 28 | 3 |
+| `table` | 24 / 26 | 2 |
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  PINE["Pine v6 surface"] --> HAVE["implemented"]
+  PINE --> PART["partial"]
+  PINE --> MISS["missing"]
+  HAVE --> OK["works"]
+  PART --> ERR["clear error or stub"]
+  MISS --> ERR
+```
+
+The design rule is: a missing construct must **fail loudly** with a span or a
+supported-list message, never return a silently wrong value.
+
+## Interface surface
+
+| Area | Not implemented | What happens instead |
+| --- | --- | --- |
+| LSP / editor | Language server, completions, diagnostics protocol | Out of scope in `docs/port/PLAN.md` |
+| Charts / rendering | Any renderer or backend | Records only: plots, lines, labels, tables |
+| Package registry | Remote library resolution | Local `library_paths` only; no network |
+| `request.*` | Foreign symbol data | `request.security` is a validating stub returning an `na` series |
+| Maps / matrices | `map.*`, `matrix.*` runtime | Collection annotations parse and are accepted as no-ops |
+| `strategy.order` / `cancel` / `cancel_all` | Those calls | Clear `not implemented` `EvalError` |
+| `strategy.entry` limit/stop | Resting entry orders | Market orders only; `limit`/`stop`/`qty_percent` error |
+| `strategy.exit` trailing | `trail_price`, `trail_points`, `trail_offset` | Clear `not implemented` error |
+| Strategy costs | Commission, slippage, margin, leverage | Accepted in the declaration and not applied; fills are commission-free |
+| Strategy risk rules | `strategy.risk.*` | Not present |
+| Drawing copy/all | `line.copy`, `line.all`, `label.copy`, `label.all`, `table.all`, `table.merge_cells` | Unknown-member error |
+| Chart points | `chart.point.*`, `line.set_first_point`, `label.set_point` | Not present |
+| Drawing GC | `max_lines_count`, `max_labels_count`, `max_boxes_count` | Records are kept for the run; no cap |
+| Enum evaluation | `enum` declarations | Parser accepts; evaluator reports `enum declarations are out of scope` |
+| `export type` in IR | IR export machinery for types | IR reports `export type is not supported by the IR` |
+| Every Pine builtin | 394 of PYNE's 942 registered names | The supported sets are in `src/eval/builtins.rs` and `src/eval/ta.rs`; unknown members name the supported list. The full gap list is in `PARITY.md` |
+| User CLI | A `pyne` command | Only `pyne-bench`, a benchmark harness |
+
+### Builtin coverage in one line
+
+The implemented namespaces are `math`, `str`, `input`, `array`, `ta`, `request`,
+`color`, `format`, `currency`, `syminfo`, `strategy`, `timeframe`, `barstate`,
+`plot`, `hline`, `shape`, `location`, `size`, `text`, `display`, `xloc`,
+`extend`, `line`, `label`, `table`, `position`, and `yloc`. Each namespace is a
+subset. `ta` covers **38 of 165** PYNE-registered names: SMA, EMA, RMA, stdev,
+highest/lowest, change, momentum, crosses, barssince, valuewhen, rising/falling,
+ATR/TR, RSI, WMA, Bollinger, MACD, stochastic, DMI, Supertrend, Keltner,
+linreg, VWMA, ALMA, SWMA, SAR, and pivot high/low. It is not the full Pine
+`ta.*` catalogue.
+
+## Worked example: check the live list
+
+The source is the authority. These commands show what exists today:
+
+```sh
+# Namespace members and supported lists.
+rg '"unknown member' src/eval/builtins.rs src/eval/lines.rs src/eval/labels.rs src/eval/tables.rs
+
+# Strategy scope and explicit not-implemented paths.
+rg 'not implemented' src/eval/strategy.rs
+
+# TA names.
+rg '^\s+"[a-z]+' src/eval/ta.rs | head -60
+
+# The port plan's out-of-scope section.
+rg -n 'Out of scope' docs/port/PLAN.md
+```
+
+## Invariants & edge cases
+
+1. A missing construct errors with a span or a supported-list message; it never
+   returns a plausible wrong value.
+2. `request.security` returns an `na` series, not an error, because real scripts
+   call it and expect a series shape.
+3. `strategy` costs are recorded but not applied. Do not use the ledger as a
+   cost-accurate backtest.
+4. Drawing records are per run and never garbage-collected; a host that renders
+   must apply its own cap.
+5. Collection annotations are accepted for parse compatibility, not because the
+   runtime has maps or matrices.
+6. The parser is broader than the evaluator. Parsing success is not a promise
+   that evaluation succeeds.
+7. `PARITY.md` is the count authority. If this page and `PARITY.md` disagree,
+   `PARITY.md` wins.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `unknown member` with a supported list | The builtin is not implemented | Use a supported name or implement it |
+| `not implemented (slice ...)` | A known but unimplemented strategy path | Use market entries/exits or wait for the slice |
+| `enum declarations are out of scope` | Enum evaluation is missing | Use constants or a UDT |
+| `export type is not supported by the IR` | IR export gap | Run the interpreter path or avoid `export type` |
+| `request.security` returns `na` | It is a stub | Supply data outside the engine |
+
+## See also
+
+- [PARITY.md](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md) — the full 394-name audit
+- [Parity](/pyne-rust/docs/reference/parity)
+- [Runtime contract](/pyne-rust/docs/reference/runtime)
+- [FAQ](/pyne-rust/docs/enduser/reference/faq)
+- [Port plan](https://github.com/hoox-sh/pyne-rust/blob/main/docs/port/PLAN.md)

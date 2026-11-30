@@ -1,0 +1,104 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Glossary"
+description: "The term-of-art definitions used across the pyne-rust docs, from source of truth to typed lane."
+---
+
+# Glossary
+
+## Abstract
+
+The project keeps a longer glossary in the repository root. This page is the
+reader-facing subset: the terms that appear in the public API and the docs.
+When this page and the repository glossary disagree, the repository wins.
+
+## Core terms
+
+| Term | Definition |
+| --- | --- |
+| **Source of truth (SoT)** | The Python `pynescript` package and its ANTLR grammar. The Rust port follows it; divergence is a bug in Rust |
+| **Parity** | Behavioral equality with PYNE, checked by goldens and differential tests — not byte equality of source text |
+| **Golden** | A checked-in artifact produced by PYNE that the Rust side must reproduce: token stream, AST dump, or evaluator value |
+| **Slice** | A numbered, gate-checked delivery unit of the port |
+| **Span** | Half-open byte range plus 1-based line and 0-based column in the LF-normalized source |
+| **`Value`** | The runtime value: `Int`, `Float`, `Bool`, `Str`, `Color`, `Na`, `Array`, `Series`, `Object`, `Function`, … |
+| **`Series`** | A shared, absolute-bar-indexed value buffer; `x[0]` is current, `x[1]` previous |
+| **`Bar`** | One OHLCV bar plus `time` in epoch seconds |
+| **`na`** | Pine's missing value (`Value::Na`), not a float NaN; any comparison with it is falsy |
+| **`EvalError`** | The evaluator's error type: message plus optional span |
+| **`EvalOutput`** | The full bar-loop result: values, plots, declaration, exports, alerts, lines, labels, tables, strategy |
+| **`Env`** | The evaluator's scope stack: global scope plus nested block and call frames |
+
+## Parsing and compiling
+
+| Term | Definition |
+| --- | --- |
+| **Channel** | ANTLR token channel: 0 default, 1 hidden, 2 comment |
+| **AST dump** | PYNE's single-line `dump()` representation; the byte-for-byte parser oracle |
+| **Round-trip** | `dump(parse(unparse(parse(src)))) == dump(parse(src))`; text equality is not required |
+| **IR** | The compiler's stack-machine module: `Instr { op, a, b, c, span }` plus tables |
+| **Verifier** | The IR pass that checks spans, operands, jumps, and stack depth before execution |
+| **State slot** | The dense `u32` index assigned to a stateful evaluation site in a module |
+| **Fused op** | An IR opcode that performs a whole `ta.*` call in one dispatch |
+| **Tier-1** | The construct whitelist the compiled backend accepts; one ineligible construct bails the module |
+| **Typed lane** | The F64 / I64 / I8 specialization the compiled backend uses; `na` is canonical qNaN |
+| **VM fallback** | Under `Auto`, an ineligible module runs on the VM byte-identically; never a mid-run switch |
+| **Fuel** | The per-bar instruction budget inside compiled code; exhaustion is a distinct exit |
+
+## Strategy and drawing
+
+| Term | Definition |
+| --- | --- |
+| **Strategy result** | `StrategyResult` on `EvalOutput.strategy`: trades, equity curve, aggregates |
+| **Trade record** | One closed or partially closed leg: entry/exit bar, time, price, signed profit, ids |
+| **Equity curve** | One mark-to-market point per bar: `initial_capital + netprofit + openprofit`, marked at close |
+| **Exit bracket** | The stop/limit pair from one `strategy.exit` as a single OCA-cancel group |
+| **Plot record** | One recorded plot-family call: kind, bar, handle, title, values, options |
+| **Line record** | One recorded `line.new`: handle, bars, snapshotted coordinates, style, deleted flag |
+| **Label record** | One recorded `label.new`: handle, anchor, text, colors, style, deleted flag |
+| **Table record** | One recorded `table.new`: position, dimensions, cells, deleted flag |
+
+## Libraries and sweeps
+
+| Term | Definition |
+| --- | --- |
+| **Library search path** | An entry of `EvalOptions::library_paths`; candidate is `<path>/<ns>/<name>/<version>.pine` |
+| **Library module** | The loaded, cached representation of one `(namespace, name, version)` |
+| **Sweep** | One evaluation of a script over a cartesian product of input overrides |
+| **Sweep axis** | One overridden input, keyed by its **title**, with the values it takes |
+| **Grid cell** | One point in the cartesian product: the `(title, value)` pairs for one run |
+| **Input override** | A per-run replacement for an `input.*` defval, applied before coercion |
+| **Sweep row** | One cell's outcome: `params` plus `Result<SweepSummary, EvalError>` |
+
+## Licensing
+
+| Term | Definition |
+| --- | --- |
+| **dual-license** | The repository is offered under `AGPL-3.0-or-later` or a commercial license |
+| **LicenseRef-Commercial** | The SPDX identifier for the commercial license described in `LICENSING.md`; a document-local identifier, not a registered SPDX id |
+
+## See also
+
+- [Repository glossary](https://github.com/hoox-sh/pyne-rust/blob/main/GLOSSARY.md)
+- [Runtime contract](/pyne-rust/docs/reference/runtime)
+- [Missing features](/pyne-rust/docs/reference/missing-features)

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0 OR MIT
+# Copyright (C) 2026 jango-blockchained (hoox-sh)
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 """Build a symlink-only library search path tree for the local pine corpus.
 
 The pyne evaluator resolves `import <Ns>/<Name>/<version>` against

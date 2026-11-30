@@ -1,0 +1,204 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Public API"
+description: "The module and export surface of the pyne crate, grouped by stage with stability notes."
+---
+
+# Public API
+
+## Abstract
+
+`pyne` is one crate. `src/lib.rs` exposes ten modules; `jit` is behind the
+`jit` feature. This page lists the public surface that the docs rely on. It is
+a map, not a substitute for `cargo doc`.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  LEX["lexer"] --> PAR["parser"]
+  PAR --> AST["ast"]
+  AST --> UN["unparse"]
+  AST --> EV["eval"]
+  AST --> IR["ir"]
+  IR --> JIT["jit (feature)"]
+  EV --> LIB["library"]
+  EV --> SW["sweep"]
+  IR --> SW
+  SW --> JIT
+  BIN["bin/pyne-bench"] --> EV
+  BIN --> IR
+  BIN --> SW
+```
+
+The module graph is a layered facade. `ast` and `lexer` are the shared
+vocabulary; `parser` produces `ast`; `eval`, `ir`, and `unparse` consume it.
+`library`, `sweep`, and `jit` are optional capabilities layered on top.
+
+## Interface surface
+
+### `pyne::lexer`
+
+| Item | Kind | Notes |
+| --- | --- | --- |
+| `Lexer` | struct | `new`, `next_token`, `tokens`, `tokenize`, `diagnostics` |
+| `Token` | struct | `kind`, `text`, `span`, `channel` |
+| `TokenKind` | enum | Variant names match the grammar rules |
+| `Channel` | enum | `Default`, `Hidden`, `Comment` |
+| `Span` | struct | `start`, `end`, `line`, `column` |
+| `LexError` / `LexErrorKind` | struct / enum | Lexer diagnostics |
+
+### `pyne::ast`
+
+| Item | Kind | Notes |
+| --- | --- | --- |
+| `Script` | struct | `body: Vec<Stmt>`, `annotations` |
+| `Stmt` / `Expr` | enum | The full AST node set |
+| `Assign`, `ReAssign`, `AugAssign`, `If`, `ForTo`, `ForIn`, `While`, `Switch`, `Once`, `FunctionDef`, `TypeDef`, `EnumDef`, `Import` | structs | Node payloads |
+| `Name`, `Attribute`, `Subscript`, `Call`, `Tuple`, `BinOpExpr`, `BoolOpExpr`, `UnaryOpExpr`, `Compare`, `Conditional` | structs | Expression payloads |
+| `dump` | fn | `fn dump(script: &Script) -> String`; the parity representation |
+
+### `pyne::parser`
+
+| Item | Kind | Notes |
+| --- | --- | --- |
+| `parse` | fn | `fn parse(source: &str) -> Result<Script, ParseError>` |
+| `ParseError` | struct | `kind`, `message`, `span` |
+| `ParseErrorKind` | enum | `Syntax` |
+
+### `pyne::unparse`
+
+| Item | Kind | Notes |
+| --- | --- | --- |
+| `unparse` | fn | `fn unparse(script: &Script) -> Result<String, UnparseError>` |
+| `UnparseError` | struct | `message`; no span |
+
+### `pyne::eval`
+
+| Item | Kind | Notes |
+| --- | --- | --- |
+| `Value` | enum | Runtime value; see the runtime contract |
+| `Series` | struct | `current_value`, `value_at`, `current`, `at` |
+| `Env` | struct | Scope stack: `new`, `push_scope`, `pop_scope`, `define`, `assign`, `get` |
+| `EvalError` | struct | `message`, `span` |
+| `Bar` | struct | `open`, `high`, `low`, `close`, `volume`, `time`; `new` |
+| `EvalOptions` | struct | `library_paths`, `random_seed`, `input_overrides`, `backend` |
+| `EvalOutput` | struct | Values, plots, declaration, exports, alerts, lines, labels, tables, strategy |
+| `Backend` | enum | `Vm`, `Auto`, `Compiled` |
+| `JitStats` | struct | `compiled_runs`, `vm_fallbacks` |
+| `jit_stats` / `reset_jit_stats` | fns | Snapshot / zero the counters |
+| `eval_script`, `eval_script_with_options` | fns | Single-shot evaluation |
+| `eval_expr`, `eval_stmt` | fns | Expression / statement evaluation |
+| `eval_bars*`, `eval_bars_full*` | fns | Bar-loop entry points |
+| `PlotRecord`, `LibraryInfo`, `ExportRecord`, `ExportKind` | structs / enum | Plot and export records |
+| `AlertConditionRecord`, `LineRecord`, `LabelRecord`, `TableRecord`, `CellRecord` | structs | Drawing and alert records |
+| `StrategyResult`, `StrategyTrade` | structs | Strategy ledger |
+| `DEFAULT_RANDOM_SEED` | const | `0x5EED_5EED_5EED_5EED` |
+
+### `pyne::ir`
+
+| Item | Kind | Notes |
+| --- | --- | --- |
+| `Module` | struct | `consts`, `strings`, `spans`, `code`, `functions`, `types`, `call_sites`, `globals`, `imports` |
+| `Instr` | struct | `op`, `a`, `b`, `c`, `span` |
+| `Op` | enum | Stack-machine opcodes |
+| `IrError` | struct | Verifier/lowering error |
+| `verify` | fn | `fn verify(module: &Module) -> Result<(), IrError>` |
+| `lower_script`, `lower_script_bars` | fns | AST to module |
+| `eval_script_ir`, `eval_expr_ir` | fns | Single-shot IR |
+| `eval_bars_ir*` | fns | Bar-loop IR |
+| `eval_bars_module` | fn | Hidden; pre-lowered, pre-verified module |
+
+### `pyne::library`
+
+| Item | Kind | Notes |
+| --- | --- | --- |
+| `LibraryModule` | struct | `namespace`, `name`, `version`, `path`; `id`, `exports`, `export` |
+| `LibraryFn` | struct | Exported function bound to the library frame |
+| `ImportState` | struct | Per-run import cache and search paths |
+
+### `pyne::sweep`
+
+| Item | Kind | Notes |
+| --- | --- | --- |
+| `InputScalar` | enum | `Int`, `Float`, `Bool`, `Str`, `Color` |
+| `SweepScalar` | enum | `Num`, `Str`, `Bool`, `Na`, `Other` |
+| `SweepSpec` | struct | `grid: Vec<(String, Vec<InputScalar>)>`; `cells` |
+| `SweepRow` | struct | `params`, `outcome` |
+| `SweepSummary` | struct | `values`, `plot_records`, `strategy` |
+| `StrategySummary` | struct | Flattened strategy aggregates |
+| `sweep_ir` | fn | Sequential, lowers once |
+| `sweep_ir_parallel` | fn | `parallel` feature; rayon |
+| `sweep_ir_compiled` | fn | `jit` feature; per-cell specialization |
+| `sweep_ir_compiled_parallel` | fn | `jit,parallel` |
+| `sweep_ir_compiled_params` | fn | `jit`; compile once, runtime SMA length |
+| `sweep_ir_compiled_params_parallel` | fn | `jit,parallel` |
+
+### `pyne::specialize`
+
+| Item | Kind | Notes |
+| --- | --- | --- |
+| `specialize_inputs` | fn | `fn specialize_inputs(script: &Script, overrides: &[(String, InputScalar)]) -> Script` |
+| `specialize_inputs_dynamic` | fn | Rewrites `input.*` to `LoadParam` slots for compile-once sweeps |
+
+### `pyne::jit` (feature `jit`)
+
+| Item | Kind | Notes |
+| --- | --- | --- |
+| `CompiledModule` | struct | `compile`, `run`, `run_with_params`, `site_count`, `param_count` |
+| `CompileError` | enum | Eligibility and codegen failures |
+| `JitExit` | enum | Internal exit codes: `Ok`, `FuelExhausted`, `UnboundSlot`, `StrategyShim` |
+| `isa_report` | fn | Human-readable pinned ISA and flags |
+
+## Stability
+
+`0.1.0` is pre-1.0. The public surface is the set of items reachable from
+`pyne::` without `#[doc(hidden)]`; `eval_bars_module` is explicitly hidden
+because it trusts the caller to pass a verified module. The `jit` feature and
+its types are experimental. Semver guarantees begin at 1.0.
+
+## Invariants & edge cases
+
+1. `pyne::jit` does not exist without the `jit` feature.
+2. `sweep_ir_parallel` does not exist without `parallel`;
+   `sweep_ir_compiled*` does not exist without `jit`.
+3. `EvalOutput` is `Debug`, not `Clone`: it carries `Rc` values.
+4. `Value` is `Clone`; arrays and objects clone the reference, not the payload.
+5. `Series` is `Clone`; clones share the buffer.
+6. The AST is public and stable enough to inspect, but node shapes can change
+   in 0.x.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `unresolved import pyne::jit` | `jit` feature off | Enable `--features jit` |
+| `unresolved import pyne::sweep::sweep_ir_parallel` | `parallel` feature off | Enable `--features parallel` |
+| `EvalOutput` cannot be cloned | It is `Debug` only | Consume it or destructure the fields |
+| Type mismatch on `Value` | Variant changed in 0.x | Match the current variant set |
+
+## See also
+
+- [Runtime contract](/pyne-rust/docs/reference/runtime)
+- [Feature matrix](/pyne-rust/docs/reference/feature-matrix)
+- [Architecture](/pyne-rust/docs/devops/architecture)

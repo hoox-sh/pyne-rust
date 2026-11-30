@@ -1,0 +1,112 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Troubleshooting"
+description: "Map the common pyne symptoms to their cause and the one-line fix, from parse errors to JIT fallbacks."
+---
+
+# Troubleshooting
+
+## Abstract
+
+Start with the exact error text. Every stage has its own error type and most
+carry a span. The table below maps the messages you are most likely to see to
+their cause and fix.
+
+## Conceptual model
+
+```mermaid
+flowchart TD
+  E["error text"] --> L{"starts with lexer?"}
+  L -->|yes| LEX["source/token issue"]
+  L -->|no| P{"syntax error?"}
+  P -->|yes| PAR["grammar/indent issue"]
+  P -->|no| B{"bar N:?"}
+  B -->|yes| EV["runtime issue on a bar"]
+  B -->|no| I{"IR/compiled?"}
+  I -->|yes| COMP["lowering/eligibility issue"]
+  I -->|no| CFG["options/feature issue"]
+```
+
+## Interface surface
+
+| Error type | Produced by | What it tells you |
+| --- | --- | --- |
+| `LexError` | `Lexer::tokenize` / `diagnostics` | The tokenizer could not classify the input |
+| `ParseError` | `parser::parse` | The token stream does not match the grammar |
+| `UnparseError` | `unparse` | The AST has a node the printer cannot render |
+| `EvalError` | `eval*` / `ir*` | A runtime failure, usually with a span and bar index |
+| `IrError` | `ir::verify` | A compiler bug or an unsupported lowering |
+| `CompileError` | `jit` | A tier-1 eligibility or codegen failure |
+
+## Worked example
+
+```rust
+use pyne::parser::parse;
+
+fn main() {
+    match parse("x =\n") {
+        Ok(_) => println!("parsed"),
+        Err(e) => {
+            println!("kind={:?} at {}:{}: {}", e.kind, e.span.line, e.span.column, e.message);
+        }
+    }
+}
+```
+
+Print the span fields directly when you need machine-readable locations;
+`Display` already includes `(at line:column)` for most errors.
+
+## Common symptoms
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `lexer: ...` | Character outside the Pine v6 token set | Remove or escape it; check Unicode noise |
+| `syntax error at L:C` | Grammar mismatch | Compare with a fixture in `tests/fixtures/parser/` |
+| `expected INDENT` | Block body not indented by 4 spaces | Indent the body |
+| `undefined name \`x\`` | Read before assignment | Initialize `x` or guard the read |
+| `unknown member \`ta.foo\`` | Builtin not implemented | Check [Missing features](/pyne-rust/docs/reference/missing-features) |
+| `builtin \`array.get\` does not accept named arguments` | Named args not wired for that builtin | Use positional args, or a builtin that supports names |
+| `no library search paths configured` | `import` without paths | Set `EvalOptions::library_paths` |
+| `library 'ns/name/1' not found` | Wrong path/name/version | Check the search path and exact version |
+| `loop exceeded 1000000 iterations` | Step guard | Bound the loop; the engine stops loudly |
+| `compiled backend requested ... no jit feature` | `Backend::Compiled` on a default build | Rebuild with `--features jit` |
+| `backend=auto: falling back to the VM` | Module is not tier-1 eligible | Expected; inspect `jit_stats().vm_fallbacks` |
+| `PYNE_BACKEND=... is not one of` | Bad env value | Use `vm`, `auto`, or `compiled` |
+| `ir::verify` failure | Lowering bug | File a repro with the source and module |
+| Test count changed unexpectedly | New tests or a feature build | Compare `cargo test` with `cargo test --features jit` |
+
+## Invariants & edge cases
+
+1. `na` is not an error. If a value is `na`, the script ran successfully.
+2. A bar-loop error aborts the run; it is not collected per bar.
+3. `Compiled` never falls back silently; `Auto` never switches mid-run.
+4. `UnparseError` has no span; the AST node is the context.
+5. The VM is the parity oracle; a compiled mismatch is a bug, not a tuning
+   issue.
+
+## See also
+
+- [Core concepts](/pyne-rust/docs/enduser/getting-started/concepts)
+- [Runtime contract](/pyne-rust/docs/reference/runtime)
+- [Missing features](/pyne-rust/docs/reference/missing-features)
+- [Security](/pyne-rust/docs/devops/security)

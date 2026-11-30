@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Pure scalar builtins (slice 4d): `math.*`, `str.*`, `na`, `nz`, `input.*`.
 //!
@@ -822,6 +823,9 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "todegrees",
         "toradians",
         "random",
+        "tan",
+        "isfinite",
+        "round_to_mintick",
     ];
     const MATH_CONSTS: &[(&str, f64)] = &[
         ("pi", std::f64::consts::PI),
@@ -843,6 +847,12 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "format",
         "split",
         "tonumber",
+        "trim",
+        "repeat",
+        "pos",
+        "join",
+        "format_time",
+        "match",
     ];
     const INPUT_FNS: &[&str] = &[
         "int",
@@ -953,10 +963,15 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             return match member {
                 "new" => Ok(Value::Builtin("color.new")),
                 "rgb" => Ok(Value::Builtin("color.rgb")),
+                "r" => Ok(Value::Builtin("color.r")),
+                "g" => Ok(Value::Builtin("color.g")),
+                "b" => Ok(Value::Builtin("color.b")),
+                "t" => Ok(Value::Builtin("color.t")),
+                "from_gradient" => Ok(Value::Builtin("color.from_gradient")),
                 _ => Err(EvalError::at(
                     span,
                     format!(
-                        "unknown member `color.{member}` (supported: {}, new, rgb)",
+                        "unknown member `color.{member}` (supported: {}, new, rgb, r, g, b, t, from_gradient)",
                         NAMED_COLORS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
                     ),
                 )),
@@ -1324,6 +1339,17 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 format!("unknown member `table.{member}` (supported: {supported})"),
             ));
         }
+        // Pine `runtime.error(msg)`: aborts the script with the message.
+        // Engine raises `EvalError` (IR: the CallDyn propagates it).
+        "runtime" => {
+            if member == "error" {
+                return Ok(Value::Builtin("runtime.error"));
+            }
+            return Err(EvalError::at(
+                span,
+                format!("unknown member `runtime.{member}` (supported: error)"),
+            ));
+        }
         "request" => {
             if member == "security" {
                 return Ok(Value::Builtin("request.security"));
@@ -1366,6 +1392,9 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("math", "todegrees") => "math.todegrees",
         ("math", "toradians") => "math.toradians",
         ("math", "random") => "math.random",
+        ("math", "tan") => "math.tan",
+        ("math", "isfinite") => "math.isfinite",
+        ("math", "round_to_mintick") => "math.round_to_mintick",
         ("str", "tostring") => "str.tostring",
         ("str", "length") => "str.length",
         ("str", "contains") => "str.contains",
@@ -1379,6 +1408,12 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("str", "format") => "str.format",
         ("str", "split") => "str.split",
         ("str", "tonumber") => "str.tonumber",
+        ("str", "trim") => "str.trim",
+        ("str", "repeat") => "str.repeat",
+        ("str", "pos") => "str.pos",
+        ("str", "join") => "str.join",
+        ("str", "format_time") => "str.format_time",
+        ("str", "match") => "str.match",
         ("input", "int") => "input.int",
         ("input", "float") => "input.float",
         ("input", "bool") => "input.bool",
@@ -1414,6 +1449,14 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("array", "stdev") => "array.stdev",
         ("array", "median") => "array.median",
         ("array", "mode") => "array.mode",
+        ("color", "new") => "color.new",
+        ("color", "rgb") => "color.rgb",
+        ("color", "r") => "color.r",
+        ("color", "g") => "color.g",
+        ("color", "b") => "color.b",
+        ("color", "t") => "color.t",
+        ("color", "from_gradient") => "color.from_gradient",
+        ("runtime", "error") => "runtime.error",
         ("udt", "copy") => "udt.copy",
         ("ta", _) => unreachable!("ta tags are formed by format!() below"),
         _ => unreachable!("builtin_tag called with unknown member"),
@@ -1598,6 +1641,43 @@ const STR_SPECS: &[(&str, &[ParamSpec])] = &[
     // No `_KWARG_ORDER` in PYNE either; the name comes from the Pine
     // reference (`str.tonumber(source)`), like `str.split`.
     ("str.tonumber", &[p("source", OptKind::Any, true)]),
+    ("str.trim", &[p("source", OptKind::Any, true)]),
+    (
+        "str.repeat",
+        &[
+            p("source", OptKind::Any, true),
+            p("num", OptKind::Any, true),
+        ],
+    ),
+    (
+        "str.pos",
+        &[
+            p("source", OptKind::Any, true),
+            p("str", OptKind::Any, true),
+        ],
+    ),
+    (
+        "str.join",
+        &[
+            p("id", OptKind::Any, true),
+            p("separator", OptKind::Any, true),
+        ],
+    ),
+    (
+        "str.format_time",
+        &[
+            p("time", OptKind::Any, true),
+            p("format", OptKind::Any, false),
+            p("timezone", OptKind::Any, false),
+        ],
+    ),
+    (
+        "str.match",
+        &[
+            p("source", OptKind::Any, true),
+            p("regex", OptKind::Any, true),
+        ],
+    ),
 ];
 
 fn str_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
@@ -1826,6 +1906,25 @@ pub fn call_builtin(
         "math.acos" => one_num("math.acos", args, span, f64::acos),
         "math.todegrees" => one_num("math.todegrees", args, span, f64::to_degrees),
         "math.toradians" => one_num("math.toradians", args, span, f64::to_radians),
+        "math.tan" => one_num("math.tan", args, span, f64::tan),
+        // SoT: `math.isfinite(x)` — true iff `x` is finite; `na` -> `na`.
+        "math.isfinite" => {
+            arity("math.isfinite", args, 1, 1, span)?;
+            match num_arg(&args[0], "math.isfinite", span)? {
+                None => Ok(Value::Na),
+                Some(x) => Ok(Value::Bool(x.is_finite())),
+            }
+        }
+        // SoT: `math.round_to_mintick(x)` — round to the tick. PYNE does
+        // `round(value, 8)` (Python, banker's rounding); `round_to(x, 8)`
+        // matches that. Result is a float.
+        "math.round_to_mintick" => {
+            arity("math.round_to_mintick", args, 1, 1, span)?;
+            match num_arg(&args[0], "math.round_to_mintick", span)? {
+                None => Ok(Value::Na),
+                Some(x) => Ok(Value::Float(round_to(x, 8))),
+            }
+        }
         // Deterministic per-run PRNG (slice 19a). PYNE's `math.random` delegates
         // to Python's unseeded `random` module; this engine seeds one SplitMix64
         // stream per run (`EvalOptions::random_seed`, default
@@ -2074,6 +2173,168 @@ pub fn call_builtin(
             arity("str.tonumber", args, 1, 1, span)?;
             Ok(str_tonumber(&args[0]))
         }
+        // SoT `_builtin_str_trim`: strip leading/trailing whitespace
+        // (Python `str.strip`, incl. \x1c-\x1f — see `is_python_space`).
+        // `na` -> `na`; non-strings stringify (`str_of_value`).
+        "str.trim" => map_str1("str.trim", args, span, |s| {
+            s.trim_matches(is_python_space).to_string()
+        }),
+        // SoT `_builtin_str_repeat`: `na` source or count -> `na`;
+        // count < 0 clamps to 0 (PYNE `max(n, 0)`); non-string source is
+        // `str()`-coerced. Capped at 1_000_000 chars (PYNE would happily
+        // OOM the host; documented divergence).
+        "str.repeat" => {
+            arity("str.repeat", args, 2, 2, span)?;
+            if matches!(&args[0], Value::Na) {
+                return Ok(Value::Na);
+            }
+            let count = match int_arg(&args[1], "str.repeat count", span)? {
+                None => return Ok(Value::Na),
+                Some(n) => n.clamp(0, 1_000_000),
+            };
+            let src = match &args[0] {
+                Value::Str(s) => s.to_string(),
+                other => str_of_value(other),
+            };
+            Ok(Value::Str(std::rc::Rc::from(src.repeat(count as usize))))
+        }
+        // SoT `_builtin_str_pos`: character index of the first occurrence
+        // of `str` in `source`, or -1; `na` when either arg is `na`.
+        "str.pos" => {
+            arity("str.pos", args, 2, 2, span)?;
+            let source = match str_arg(&args[0], "str.pos", span)? {
+                None => return Ok(Value::Na),
+                Some(s) => s,
+            };
+            let needle = match str_arg(&args[1], "str.pos", span)? {
+                None => return Ok(Value::Na),
+                Some(s) => s,
+            };
+            Ok(match source.find(&needle) {
+                Some(byte_idx) => Value::Int(source[..byte_idx].chars().count() as i64),
+                None => Value::Int(-1),
+            })
+        }
+        // SoT `_builtin_str_join`: array -> joined string. `na` array ->
+        // `na`; `na` separator -> ""; `na` elements join as ""; other
+        // elements stringify via `str_of_value` (PYNE `str()`).
+        "str.join" => {
+            arity("str.join", args, 2, 2, span)?;
+            let sep = match &args[1] {
+                Value::Na => String::new(),
+                Value::Str(s) => s.to_string(),
+                other => str_of_value(other),
+            };
+            let items: Vec<String> = match &args[0] {
+                Value::Na => return Ok(Value::Na),
+                Value::Array(a) => a
+                    .borrow()
+                    .iter()
+                    .map(|v| match v {
+                        Value::Na => String::new(),
+                        other => str_of_value(other),
+                    })
+                    .collect(),
+                other => {
+                    return Err(EvalError::at(
+                        span,
+                        format!(
+                            "str.join: first argument must be an array, got {}",
+                            super::type_name(other)
+                        ),
+                    ))
+                }
+            };
+            Ok(Value::Str(std::rc::Rc::from(items.join(&sep))))
+        }
+        // SoT `_builtin_str_match`: first regex match in `source`, or `na`.
+        // This engine ships no regex crate, so the pattern is matched as a
+        // *literal* substring; any regex metacharacter is a spanned error
+        // instead of a silent wrong answer (documented divergence).
+        "str.match" => {
+            arity("str.match", args, 2, 2, span)?;
+            let source = match str_arg(&args[0], "str.match", span)? {
+                None => return Ok(Value::Na),
+                Some(s) => s,
+            };
+            let pattern = match str_arg(&args[1], "str.match", span)? {
+                None => return Ok(Value::Na),
+                Some(s) => s,
+            };
+            const META: &[char] = &[
+                '\\', '^', '$', '.', '|', '?', '*', '+', '(', ')', '[', ']', '{', '}',
+            ];
+            if pattern.chars().any(|c| META.contains(&c)) {
+                return Err(EvalError::at(
+                    span,
+                    "str.match: regex metacharacters are not supported (literal patterns only)",
+                ));
+            }
+            Ok(match source.find(&pattern) {
+                Some(i) => Value::Str(std::rc::Rc::from(&source[i..i + pattern.len()])),
+                None => Value::Na,
+            })
+        }
+        // SoT `_builtin_str_format_time`: `time` is epoch ms (values < 1e10
+        // are treated as seconds, PYNE heuristic — this engine's `time` is
+        // seconds). Default format `yyyy-MM-dd'T'HH:mm:ssZ`. Na/NaN -> "NaN"
+        // (PYNE parity). Timezone: UTC default; `UTC`, `Etc/UTC`, `GMT` and
+        // `UTC±H[:MM]` / `GMT±H[:MM]` resolve to a fixed offset; IANA names
+        // fall back to UTC (no tz database linked — same as PYNE without
+        // zoneinfo). Single-pass tokenizer: PYNE's naive sequential
+        // `str.replace` corrupts text when a replacement contains a later
+        // trigger letter (e.g. "April" contains `a`); documented divergence.
+        "str.format_time" => {
+            arity("str.format_time", args, 1, 3, span)?;
+            let ts_f = match &args[0] {
+                Value::Na => return Ok(Value::Str(std::rc::Rc::from("NaN"))),
+                Value::Int(i) => *i as f64,
+                Value::Float(f) => *f,
+                Value::Bool(b) => {
+                    if *b {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                Value::Series(s) => s.current(),
+                other => {
+                    return Err(EvalError::at(
+                        span,
+                        format!(
+                            "str.format_time: timestamp must be a number, got {}",
+                            super::type_name(other)
+                        ),
+                    ))
+                }
+            };
+            if ts_f.is_nan() {
+                return Ok(Value::Str(std::rc::Rc::from("NaN")));
+            }
+            let ms = if ts_f > 0.0 && ts_f < 1e10 {
+                ts_f * 1000.0
+            } else {
+                ts_f
+            };
+            let fmt = match args.get(1) {
+                None | Some(Value::Na) => "yyyy-MM-dd'T'HH:mm:ssZ".to_string(),
+                Some(v) => match str_arg(v, "str.format_time format", span)? {
+                    Some(f) => f,
+                    None => "yyyy-MM-dd'T'HH:mm:ssZ".to_string(),
+                },
+            };
+            let tz_off = match args.get(2) {
+                None | Some(Value::Na) => 0,
+                Some(v) => match str_arg(v, "str.format_time timezone", span)? {
+                    Some(tz) => super::timestamp::resolve_timezone_offset(&tz),
+                    None => 0,
+                },
+            };
+            Ok(Value::Str(std::rc::Rc::from(py_format_time(
+                ms, &fmt, tz_off,
+            ))))
+        }
+
         // ---------------- array.*
         "array.new" => {
             let size = array_new_size(args, "array.new", span)?;
@@ -2463,6 +2724,87 @@ pub fn call_builtin(
         _ if tag.starts_with("input.") => input_typed(tag, args, span),
         "color.new" => color_new(args, span),
         "color.rgb" => color_rgb(args, span),
+        // SoT `color_r/g/b/t`: channel ints; na / unparseable -> 0 (alpha
+        // 0), `t` (transparency 0..=100) -> 100 — PYNE `_as_color(None)`
+        // is `Color(0, 0, 0, 0)`.
+        "color.r" => {
+            arity("color.r", args, 1, 1, span)?;
+            Ok(Value::Int(color_channels_loose(&args[0]).0))
+        }
+        "color.g" => {
+            arity("color.g", args, 1, 1, span)?;
+            Ok(Value::Int(color_channels_loose(&args[0]).1))
+        }
+        "color.b" => {
+            arity("color.b", args, 1, 1, span)?;
+            Ok(Value::Int(color_channels_loose(&args[0]).2))
+        }
+        "color.t" => {
+            arity("color.t", args, 1, 1, span)?;
+            let a = color_channels_loose(&args[0]).3;
+            Ok(Value::Int(transp_of(a)))
+        }
+        // SoT `color_from_gradient`: linear interpolation between two
+        // colors over [minval, maxval]. `na` value/min/max or unparseable
+        // numbers -> color1 (PYNE). Ratio clamped to [0, 1]; a NaN ratio ->
+        // 0 (PYNE's `min(1.0, nan)` accidentally selects 1.0; documented
+        // divergence). Channels truncated like PYNE's `int()`.
+        "color.from_gradient" => {
+            arity("color.from_gradient", args, 5, 5, span)?;
+            let num = |v: &Value| -> Option<f64> {
+                match v {
+                    Value::Na => None,
+                    Value::Int(i) => Some(*i as f64),
+                    Value::Float(f) => Some(*f),
+                    Value::Bool(b) => Some(*b as i64 as f64),
+                    Value::Str(s) => s.trim().parse::<f64>().ok(),
+                    Value::Series(sr) => Some(sr.current()),
+                    _ => None,
+                }
+            };
+            let c1 = color_channels_loose(&args[3]);
+            let c2 = color_channels_loose(&args[4]);
+            let out = match (num(&args[0]), num(&args[1]), num(&args[2])) {
+                (Some(v), Some(lo), Some(hi)) => {
+                    let ratio = if hi == lo {
+                        0.0
+                    } else {
+                        let r = (v - lo) / (hi - lo);
+                        if r.is_nan() {
+                            0.0
+                        } else {
+                            r.clamp(0.0, 1.0)
+                        }
+                    };
+                    let lerp = |a: i64, b: i64| -> i64 {
+                        (a as f64 + (b - a) as f64 * ratio).trunc() as i64
+                    };
+                    (
+                        lerp(c1.0, c2.0).clamp(0, 255),
+                        lerp(c1.1, c2.1).clamp(0, 255),
+                        lerp(c1.2, c2.2).clamp(0, 255),
+                        lerp(c1.3, c2.3).clamp(0, 255),
+                    )
+                }
+                _ => c1,
+            };
+            Ok(Value::Color(std::rc::Rc::from(fmt_color(
+                out.0, out.1, out.2, out.3,
+            ))))
+        }
+        // Pine `runtime.error([args...])`: abort the script. The error
+        // message is the space-joined stringify of the arguments.
+        "runtime.error" => {
+            let msg = args.iter().map(str_of_value).collect::<Vec<_>>().join(" ");
+            Err(EvalError::at(
+                span,
+                if msg.is_empty() {
+                    "runtime.error".to_string()
+                } else {
+                    msg
+                },
+            ))
+        }
         _ => Err(EvalError::at(span, format!("unknown builtin `{tag}`"))),
     }
 }
@@ -3158,5 +3500,163 @@ pub(crate) fn is_na_value(v: &Value) -> bool {
         Value::Float(f) => f.is_nan(),
         Value::Series(s) => s.current().is_nan(),
         _ => false,
+    }
+}
+
+/// Channel read for `color.r/g/b/t` and `color.from_gradient`, mirroring
+/// PYNE's `_as_color`: na/unparseable -> (0,0,0,0); bool/other objects ->
+/// (0,0,0,255); packed ints decode RGBA; strings parse via `parse_color_str`.
+fn color_channels_loose(v: &Value) -> (i64, i64, i64, i64) {
+    match v {
+        Value::Na => (0, 0, 0, 0),
+        Value::Str(s) | Value::Color(s) => parse_color_str(s).unwrap_or((0, 0, 0, 0)),
+        Value::Int(_) | Value::Float(_) => packed_rgba(match v {
+            Value::Int(i) => *i as f64,
+            Value::Float(f) => *f,
+            _ => 0.0,
+        }),
+        Value::Bool(_) => (0, 0, 0, 255),
+        Value::Series(sr) => {
+            let cur = sr.current();
+            if cur.is_nan() {
+                (0, 0, 0, 0)
+            } else {
+                packed_rgba(cur)
+            }
+        }
+        _ => (0, 0, 0, 255),
+    }
+}
+
+/// 0–100 transparency from an alpha byte (PYNE `color.t`).
+fn transp_of(a: i64) -> i64 {
+    (((1.0 - a as f64 / 255.0) * 100.0).trunc() as i64).clamp(0, 100)
+}
+
+/// Single-pass `str.format_time`. `ms` is epoch milliseconds (already
+/// seconds-adjusted by the caller); `tz_offset_secs` is east-of-UTC.
+/// Tokens (longest match wins): yyyy yy | MMMM MMM MM M | dd d | HH H hh h |
+/// mm m | ss s | a | zzz z. Unknown text passes through; single quotes are
+/// dropped after substitution (PYNE parity).
+fn py_format_time(ms: f64, fmt: &str, tz_offset_secs: i64) -> String {
+    let total = (ms / 1000.0).floor() as i64 + tz_offset_secs;
+    let days = total.div_euclid(86_400);
+    let rem = total.rem_euclid(86_400);
+    let (y, mo, d) = super::timeframe::civil_from_days(days);
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    const MONTHS_ABBR: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month_idx = (mo as usize).saturating_sub(1).min(11);
+    let hour12 = {
+        let h = hour % 12;
+        if h == 0 {
+            12
+        } else {
+            h
+        }
+    };
+    let ampm = if hour < 12 { "AM" } else { "PM" };
+    let off_abs = tz_offset_secs.unsigned_abs();
+    let off_sign = if tz_offset_secs < 0 { "-" } else { "+" };
+    let z_long = if tz_offset_secs == 0 {
+        "UTC".to_string()
+    } else {
+        format!(
+            "{off_sign}{:02}:{:02}",
+            off_abs / 3600,
+            (off_abs % 3600) / 60
+        )
+    };
+    let z_short = format!(
+        "{off_sign}{:02}{:02}",
+        off_abs / 3600,
+        (off_abs % 3600) / 60
+    );
+    let tokens: &[(&str, String)] = &[
+        ("yyyy", format!("{y:04}")),
+        ("MMMM", MONTHS[month_idx].to_string()),
+        ("MMM", MONTHS_ABBR[month_idx].to_string()),
+        ("yy", format!("{:02}", y.rem_euclid(100))),
+        ("MM", format!("{mo:02}")),
+        ("dd", format!("{d:02}")),
+        ("HH", format!("{hour:02}")),
+        ("hh", format!("{hour12:02}")),
+        ("mm", format!("{minute:02}")),
+        ("ss", format!("{second:02}")),
+        ("zzz", z_long),
+        ("M", format!("{mo}")),
+        ("d", format!("{d}")),
+        ("H", format!("{hour}")),
+        ("h", format!("{hour12}")),
+        ("m", format!("{minute}")),
+        ("s", format!("{second}")),
+        ("a", ampm.to_string()),
+        ("z", z_short),
+    ];
+    let mut out = String::with_capacity(fmt.len() + 16);
+    let bytes = fmt.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &fmt[i..];
+        // longest-match wins; tokens are ASCII
+        let mut matched = false;
+        for tok in [
+            "yyyy", "MMMM", "MMM", "yy", "MM", "dd", "HH", "hh", "mm", "ss", "zzz",
+        ] {
+            if rest.starts_with(tok) {
+                let val = tokens.iter().find(|(t, _)| *t == tok).unwrap().1.clone();
+                out.push_str(&val);
+                i += tok.len();
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            for tok in ["M", "d", "H", "h", "m", "s", "a", "z"] {
+                if rest.starts_with(tok) {
+                    let val = tokens.iter().find(|(t, _)| *t == tok).unwrap().1.clone();
+                    out.push_str(&val);
+                    i += tok.len();
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if !matched {
+            // copy one UTF-8 char verbatim
+            let ch_len = utf8_len(bytes[i]);
+            out.push_str(&fmt[i..i + ch_len]);
+            i += ch_len;
+        }
+    }
+    out.chars().filter(|c| *c != '\'').collect()
+}
+
+fn utf8_len(first: u8) -> usize {
+    if first < 0x80 {
+        1
+    } else if first < 0xE0 {
+        2
+    } else if first < 0xF0 {
+        3
+    } else {
+        4
     }
 }

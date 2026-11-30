@@ -1,0 +1,181 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Quick start"
+description: "Lex, parse, unparse, evaluate, and run a Pine script through the IR in one small Rust program."
+---
+
+# Quick start
+
+## Abstract
+
+This page takes one Pine script through every public stage: tokens, AST,
+source text, interpreter, and IR. The program compiles against `pyne` 0.1.0
+and prints the values and plot records it produces.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  SRC["source"] --> LEX["Lexer::tokenize"]
+  LEX --> PAR["parse"]
+  PAR --> UN["unparse"]
+  PAR --> EV["eval_bars"]
+  PAR --> IR["ir::eval_bars_ir"]
+  EV --> OUT1["Vec<Value>"]
+  IR --> OUT2["EvalOutput"]
+```
+
+The interpreter and the IR share the same parser and the same kernels. The
+difference is the execution path: `eval_bars` walks the AST, while
+`eval_bars_ir` lowers the AST to a verified stack module and runs the VM. Both
+return the same values for the supported subset.
+
+## Interface surface
+
+| Call | Returns | Use when |
+| --- | --- | --- |
+| `Lexer::new(src).tokenize()` | `Result<Vec<Token>, Vec<LexError>>` | Tooling, syntax highlighting, token-level checks |
+| `parse(src)` | `Result<Script, ParseError>` | You need the AST or any later stage |
+| `unparse(&script)` | `Result<String, UnparseError>` | Formatting, source rewriting, round-trip checks |
+| `eval_bars(&script, &bars)` | `Result<Vec<Value>, EvalError>` | Per-bar values only |
+| `eval_bars_full(&script, &bars)` | `Result<EvalOutput, EvalError>` | Values plus plots, strategy, drawings |
+| `ir::eval_bars_ir(&script, &bars)` | `Result<EvalOutput, EvalError>` | Same output through the IR VM |
+
+## Worked example
+
+Create a crate and add the dependency:
+
+```toml
+[package]
+name = "pyne-first-run"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+pyne = { path = "../pyne-rust" }
+```
+
+```rust
+use pyne::eval::{eval_bars, Bar};
+use pyne::lexer::{Lexer, TokenKind};
+use pyne::parser::parse;
+use pyne::unparse::unparse;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let src = r#"//@version=6
+indicator("SMA cross", overlay=true)
+fast = ta.sma(close, 2)
+slow = ta.sma(close, 3)
+plot(fast)
+plot(slow)
+"#;
+
+    // 1. Lex. The token stream includes hidden and comment channels plus EOF.
+    let tokens = Lexer::new(src).tokenize().expect("lex");
+    assert!(tokens.iter().any(|t| t.kind == TokenKind::EOF));
+
+    // 2. Parse. The AST is the shared input to every later stage.
+    let script = parse(src)?;
+
+    // 3. Unparse. The printer is precedence-correct, not byte-minimal.
+    println!("{}", unparse(&script)?);
+
+    // 4. Evaluate once per bar.
+    let bars: Vec<Bar> = (0..5)
+        .map(|i| {
+            let close = 10.0 + i as f64;
+            Bar::new(
+                close,
+                close + 1.0,
+                close - 1.0,
+                close,
+                100.0,
+                1_700_000_000 + i * 86_400,
+            )
+        })
+        .collect();
+
+    let values = eval_bars(&script, &bars)?;
+    println!("bars={} last={:?}", values.len(), values.last());
+
+    // 5. Run the same script through the IR and inspect the full output.
+    let out = pyne::ir::eval_bars_ir(&script, &bars)?;
+    assert_eq!(out.values.len(), bars.len());
+    println!("plots={} values={}", out.plots.len(), out.values.len());
+
+    Ok(())
+}
+```
+
+Run it:
+
+```sh
+cargo run
+```
+
+Expected shape:
+
+```text
+//@version=6
+indicator("SMA cross", overlay=true)
+fast = ta.sma(close, 2)
+slow = ta.sma(close, 3)
+plot(fast)
+plot(slow)
+
+bars=5 last=Some(Int(9))
+plots=10 values=5
+```
+
+`last=Some(Int(9))` is the handle returned by the final `plot` call; the two
+`plot` calls record five records each, one per bar. The exact handle values are
+per-run integers, not stable identifiers.
+
+## Invariants & edge cases
+
+1. `Lexer::tokenize` includes hidden and comment channels. The parser filters to
+   the default channel; do not strip channels before comparing parity.
+2. `unparse` does not promise byte-identical source. The contract is
+   `dump(parse(unparse(parse(src)))) == dump(parse(src))`.
+3. `eval_bars` returns one value per bar: the last statement's value, or `na`
+   when the bar produced no value.
+4. `eval_bars_ir` returns `EvalOutput`, not `Vec<Value>`; use `.values` when you
+   only need the per-bar values.
+5. Errors are values, not panics. Every stage returns `Result`.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `syntax error at 3:1` | Parser or lexer rejected the source | Check the line and column in the `ParseError` |
+| `undefined name` | A variable was read before assignment | Initialize it or fix the script |
+| `unknown member` | The builtin is not implemented | See [Missing features](/pyne-rust/docs/reference/missing-features) |
+| `no library search paths configured` | The script imports a library | Set `EvalOptions::library_paths` |
+| `last=Some(Na)` | The last statement returns `na` | Print `out.values` instead of the last value |
+
+## See also
+
+- [Core concepts](/pyne-rust/docs/enduser/getting-started/concepts)
+- [Parsing](/pyne-rust/docs/enduser/guides/parsing)
+- [Evaluating](/pyne-rust/docs/enduser/guides/evaluating)
+- [Compiling](/pyne-rust/docs/enduser/guides/compiling)

@@ -1,0 +1,115 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "FAQ"
+description: "Short answers about scope, correctness, licensing, security, and what pyne-rust does not do."
+---
+
+# FAQ
+
+## Abstract
+
+## Is pyne-rust a TradingView replacement?
+
+No. It is a Rust library that parses and evaluates a Pine Script v6 subset with
+PYNE as the source of truth. It does not provide a chart, a broker, market
+data, or the TradingView platform. See the trademark line on the
+[hub](/pyne-rust/docs).
+
+## Is there a CLI?
+
+No user-facing CLI. The crate ships one binary, `pyne-bench`, which is a
+benchmark harness with a parity gate. It is documented under
+[Benchmarking](/pyne-rust/docs/enduser/guides/benchmarking).
+
+## Is 0.1.0 production-ready?
+
+It is a **0.1.0** engine with a large parity suite, but the public API is not
+frozen and the compiled backend is experimental and default-off. Treat it as a
+serious engine under active development, not a drop-in platform.
+
+## Can I run untrusted Pine scripts?
+
+Use the VM. The compiled backend is for trusted, first-party scripts or
+out-of-process workers. It is not a sandbox. Under `Auto`, an ineligible module
+falls back whole-module to the VM; under `Compiled`, an ineligible module is a
+hard error. See [Security](/pyne-rust/docs/devops/security).
+
+## Does `request.security` fetch data?
+
+No. It is a validating stub that returns an `na` series. There is no foreign
+feed, no network, and no symbol mapping. See
+[Missing features](/pyne-rust/docs/reference/missing-features).
+
+## Does it render charts?
+
+No. `plot`, `plotshape`, `plotchar`, `plotcandle`, `plotbar`, `hline`, `fill`,
+`bgcolor`, `barcolor`, `line.*`, `label.*`, and `table.*` record structured
+objects on `EvalOutput`. Rendering is a host concern.
+
+## Why is `na == na` false?
+
+Pine semantics: any comparison with `na` is falsy, including `!=`. Use `na(x)`
+to test for it. This is not the same as Rust's `PartialEq` on `Value`, which
+also treats `na` as unequal but is a lower-level comparison.
+
+## Why did my `var` reset between bars?
+
+`var` state is keyed by declaration span and, inside functions, by call site.
+If the declaration is inside a function called from different call sites, each
+site has its own state. This matches PYNE's per-call-site clones.
+
+## Why does `x[1]` fail on an integer?
+
+Only series carry history. A plain scalar binding is not a series. Use a
+series-producing expression, a `var` scalar binding with history, or the
+bar-loop globals (`close[1]`, `time[1]`). See
+[Core concepts](/pyne-rust/docs/enduser/getting-started/concepts).
+
+## Are maps and matrices supported?
+
+Collection type annotations such as `map<string, float>` and `matrix<float>`
+parse and are accepted, but the evaluator treats collection annotations as
+no-ops; there is no map or matrix runtime yet. See
+[Missing features](/pyne-rust/docs/reference/missing-features).
+
+## What license is it under?
+
+Dual-licensed: `AGPL-3.0-or-later` for open source, or a commercial license for
+proprietary embedding. The SPDX expression is
+`AGPL-3.0-or-later OR LicenseRef-Commercial`. See
+[Licensing](/pyne-rust/docs/devops/licensing).
+
+## Where is the parity status?
+
+[`PARITY.md`](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md) is the
+authoritative audit: of PYNE 0.7.6's **942** registered builtins, **315** are
+implemented, **4** are registered-but-stubbed, **394** are missing, **34** are
+host-dependent, and **195** are out of scope. The checked-in goldens,
+`okf/log.md`, and the test suite remain the per-construct record. See
+[Parity](/pyne-rust/docs/reference/parity).
+
+## See also
+
+- [Troubleshooting](/pyne-rust/docs/enduser/guides/troubleshooting)
+- [Runtime contract](/pyne-rust/docs/reference/runtime)
+- [Public API](/pyne-rust/docs/reference/public-api)

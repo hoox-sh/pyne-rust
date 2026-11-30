@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 4l (tail): ta.stoch / ta.dmi / ta.supertrend / ta.kc / ta.kcw /
 //! ta.linreg / ta.vwma / ta.alma / ta.swma.

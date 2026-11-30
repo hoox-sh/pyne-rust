@@ -1,0 +1,109 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "pyne-rust",
+  "description": "Rust library for the PYNE Pine Script v6 toolchain: lex, parse, unparse, evaluate, and compile to an IR or the optional Cranelift backend.",
+  "colors": {
+    "primary": "#A3E635",
+    "light": "#D9F99D",
+    "dark": "#4D7C0F"
+  },
+  "appearance": {
+    "default": "dark"
+  },
+  "seo": {
+    "indexing": "navigable",
+    "metatags": {
+      "og:site_name": "pyne-rust Docs",
+      "og:title": "pyne-rust — Rust Pine Script v6 engine",
+      "og:description": "Lex, parse, unparse, evaluate, and compile Pine Script v6 in Rust. PYNE is the source of truth; the VM is the parity oracle.",
+      "og:type": "website",
+      "canonical": "https://hoox.sh/pyne-rust/docs",
+      "robots": "index, follow"
+    }
+  },
+  "search": {
+    "prompt": "Search pyne-rust docs..."
+  },
+  "navbar": {
+    "primary": {
+      "type": "button",
+      "label": "GitHub",
+      "href": "https://github.com/hoox-sh/pyne-rust"
+    }
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "End User",
+        "groups": [
+          {
+            "group": "End User",
+            "pages": ["index", "enduser/index"]
+          },
+          {
+            "group": "Getting Started",
+            "pages": [
+              "enduser/getting-started/installation",
+              "enduser/getting-started/quick-start",
+              "enduser/getting-started/concepts"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "enduser/guides/parsing",
+              "enduser/guides/evaluating",
+              "enduser/guides/unparsing",
+              "enduser/guides/compiling",
+              "enduser/guides/libraries",
+              "enduser/guides/benchmarking",
+              "enduser/guides/troubleshooting"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "enduser/reference/glossary",
+              "enduser/reference/faq"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "groups": [
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/runtime",
+              "reference/public-api",
+              "reference/parity",
+              "reference/missing-features",
+              "reference/feature-matrix"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "DevOps",
+        "groups": [
+          {
+            "group": "DevOps",
+            "pages": [
+              "devops/index",
+              "devops/local-development",
+              "devops/architecture",
+              "devops/testing",
+              "devops/ci-cd",
+              "devops/release",
+              "devops/distribution",
+              "devops/security",
+              "devops/licensing"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

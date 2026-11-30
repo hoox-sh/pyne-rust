@@ -1,0 +1,90 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "End User track"
+description: "Install pyne, run a first script, and learn the pipeline, values, series, libraries, benchmarks, and error model."
+---
+
+# End User track
+
+## Abstract
+
+This track is for application developers, quants, and tooling authors who want
+to use the `pyne` crate from Rust. It starts with installation and a five-minute
+example, then explains the concepts that make the rest of the API legible.
+
+## Reading order
+
+| Step | Page | What you get |
+| --- | --- | --- |
+| 1 | [Installation](/pyne-rust/docs/enduser/getting-started/installation) | `cargo add pyne`, toolchain, feature flags, from-source build |
+| 2 | [Quick start](/pyne-rust/docs/enduser/getting-started/quick-start) | Lex, parse, unparse, evaluate, and run the IR |
+| 3 | [Core concepts](/pyne-rust/docs/enduser/getting-started/concepts) | Pipeline, `Value`, `Series`, bar loop, `na`, spans |
+| 4 | [Parsing](/pyne-rust/docs/enduser/guides/parsing) | Tokens, channels, AST, parse errors |
+| 5 | [Evaluating](/pyne-rust/docs/enduser/guides/evaluating) | `eval_bars_full`, output anatomy, options |
+| 6 | [Unparsing](/pyne-rust/docs/enduser/guides/unparsing) | AST to Pine source and the round-trip contract |
+| 7 | [Compiling](/pyne-rust/docs/enduser/guides/compiling) | IR, verifier, VM, and the optional JIT |
+| 8 | [Libraries](/pyne-rust/docs/enduser/guides/libraries) | `import` search paths, caching, cycles |
+| 9 | [Benchmarking](/pyne-rust/docs/enduser/guides/benchmarking) | `pyne-bench`, parity gate, criterion benches |
+| 10 | [Troubleshooting](/pyne-rust/docs/enduser/guides/troubleshooting) | Symptom, cause, fix |
+
+## The one mental model
+
+```mermaid
+flowchart LR
+  SRC["source text"] --> TOK["tokens"]
+  TOK --> AST["AST"]
+  AST --> TEXT["unparse"]
+  AST --> RUN["evaluate"]
+  RUN --> VAL["per-bar values"]
+  RUN --> REC["plots · strategy · drawings"]
+```
+
+A Pine script is text, not a file format the engine owns. You can stop at any
+stage: lex for tooling, parse for analysis, unparse for formatting, evaluate
+for values, or compile for speed. Nothing in the crate reads files or fetches
+data on its own; you pass source text and bars in, and you get values and
+records out.
+
+## What you need
+
+- Rust **1.95.0** or newer, matching `rust-version` in `Cargo.toml`.
+- A `Script` from `pyne::parser::parse`.
+- A `&[Bar]` for the bar-loop entry points.
+- `EvalOptions` only when you need library paths, a random seed, input
+  overrides, or a backend choice.
+
+## Invariants
+
+1. The crate never renders. Plots, lines, labels, tables, alerts, and strategy
+   ledgers are records for a host.
+2. `eval_script` is the single-shot path; `eval_bars*` is the per-bar path.
+   They share kernels but differ in what persists across bars.
+3. `na` is a value, not an error. Errors are separate types with spans.
+4. Feature flags are additive and default-off where they change the execution
+   model (`jit`, `parallel`).
+
+## See also
+
+- [Reference: runtime contract](/pyne-rust/docs/reference/runtime)
+- [Reference: public API](/pyne-rust/docs/reference/public-api)
+- [DevOps: local development](/pyne-rust/docs/devops/local-development)

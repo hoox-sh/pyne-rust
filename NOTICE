@@ -1,0 +1,63 @@
+# NOTICE
+
+pyne-rust — Rust port of the PYNE Pine Script v6 toolchain.
+
+Copyright (C) 2026 jango-blockchained (hoox-sh).
+
+## License
+
+pyne-rust is dual-licensed:
+
+- **Open source:** GNU Affero General Public License, version 3 or (at your
+  option) any later version (`AGPL-3.0-or-later`). The full, unmodified license
+  text is distributed in [`LICENSE`](LICENSE).
+- **Commercial:** a commercial license for proprietary embedding and for use in
+  closed-source products under a separate agreement (`LicenseRef-Commercial`).
+  See [`LICENSING.md`](LICENSING.md).
+
+The combined SPDX license expression for this repository is:
+
+```text
+AGPL-3.0-or-later OR LicenseRef-Commercial
+```
+
+## Third-party software
+
+pyne-rust depends on the following third-party crates. They are not covered by
+the project's dual license; each remains under its own license, and the
+copyright of each remains with its respective authors.
+
+| Crate                     | Version   | License                        | Scope                                  |
+| ------------------------- | --------- | ------------------------------ | -------------------------------------- |
+| `cranelift-codegen`       | `0.135.10` | `Apache-2.0 WITH LLVM-exception` | optional `jit` feature                 |
+| `cranelift-jit`           | `0.135.10` | `Apache-2.0 WITH LLVM-exception` | optional `jit` feature                 |
+| `cranelift-module`        | `0.135.10` | `Apache-2.0 WITH LLVM-exception` | optional `jit` feature                 |
+| `cranelift-frontend`      | `0.135.10` | `Apache-2.0 WITH LLVM-exception` | optional `jit` feature                 |
+| `cranelift-native`        | `0.135.10` | `Apache-2.0 WITH LLVM-exception` | optional `jit` feature                 |
+| `target-lexicon`          | `0.13.6`   | `Apache-2.0 WITH LLVM-exception` | optional `jit` feature                 |
+| `rayon`                   | `1.12.0`   | `MIT OR Apache-2.0`            | optional `parallel` feature            |
+| `criterion`               | `0.8.2`    | `Apache-2.0 OR MIT`            | dev-dependency (benchmarks only)       |
+
+Versions are the versions declared in `Cargo.toml` (cranelift and
+target-lexicon are pinned with `=`); the resolved versions above come from
+`Cargo.lock`. Transitive dependencies pulled in by these crates are enumerated
+in `Cargo.lock` and carry their own licenses. Run `cargo metadata` or a license
+audit tool against the lockfile for the complete tree.
+
+Cranelift is developed by the Bytecode Alliance as part of Wasmtime
+(<https://github.com/bytecodealliance/wasmtime>). Rayon is developed at
+<https://github.com/rayon-rs/rayon>. Criterion is developed at
+<https://github.com/criterion-rs/criterion.rs>.
+
+## Trademarks
+
+**Pine Script™** and **TradingView®** are trademarks of TradingView, Inc.
+pyne-rust is an independent project. It is not affiliated with, endorsed by, or
+sponsored by TradingView, Inc. The names are used only to describe what this
+software is compatible with and to identify the language it parses.
+
+## Test fixtures
+
+`tests/fixtures/` contains small Pine Script snippets used to verify lexer,
+parser, and evaluator parity. They are test data, not part of the shipped
+library.

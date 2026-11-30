@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 11c: `table.*` drawing objects — `new`/`cell`/`clear`/`delete`,
 //! table-level setters, `position.*` constants, and per-run records

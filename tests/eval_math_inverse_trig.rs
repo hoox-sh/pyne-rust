@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 28a: `math.sin` / `math.cos` and inverse trig `math.atan` /
 //! `math.asin` / `math.acos` (SoT `pynescript/ast/evaluator/builtins/numeric.py`,

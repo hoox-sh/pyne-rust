@@ -1,0 +1,119 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Distribution"
+description: "What ships on crates.io, docs.rs, and GitHub Releases, and what deliberately does not ship."
+---
+
+# Distribution
+
+## Abstract
+
+`pyne` is a library crate. Its only binary target is the internal benchmark
+harness `pyne-bench`, built from source. There is no user-facing CLI, no
+Homebrew tap, no shell installer, and no prebuilt binary matrix.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  SRC["repo source"] --> CRATE["cargo package<br/>pyne-0.1.0.crate"]
+  CRATE --> CRATES["crates.io"]
+  CRATE --> GH["GitHub Release<br/>.crate + SHA256SUMS"]
+  CRATES --> DOCS["docs.rs<br/>all-features"]
+  CRATE --> SRC2["source tarball"]
+```
+
+One source archive feeds three channels. docs.rs builds from the published
+crate; GitHub Releases attach the same archive and a checksum file.
+
+## Interface surface
+
+| Channel | What ships | What does not ship |
+| --- | --- | --- |
+| crates.io | `pyne` source crate, including `pyne-bench` source | Prebuilt binaries |
+| docs.rs | API docs built with `all-features = true` | Guides, examples, or a rendered site |
+| GitHub Releases | Generated notes, `.crate`, `SHA256SUMS` | Binaries, Docker images, installers |
+| Repository | Source, tests, fixtures, goldens, docs | — |
+
+### Package contents
+
+`Cargo.toml` excludes internal directories and agent state from the published
+crate: `.github/`, `.githooks/`, `.grok/`, `.opencode/`, `okf/`, `docs/port/`,
+`scripts/`, `target/`, `AGENTS.md`, `opencode.jsonc`, and `prompt`. Test
+fixtures and goldens are included because `cargo test` reads them.
+
+### Verification
+
+```sh
+# Check the checksum of a downloaded release asset.
+sha256sum -c SHA256SUMS
+
+# Consume the crate.
+cargo add pyne
+cargo add pyne --features jit,parallel
+
+# Read the API docs.
+# https://docs.rs/pyne
+```
+
+## Worked example
+
+```sh
+# Build the exact archive locally.
+cargo package --locked
+ls target/package/pyne-0.1.0.crate
+
+# Inspect what would be published.
+cargo package --list
+```
+
+## Invariants & edge cases
+
+1. **No user CLI.** `pyne-bench` is a benchmark harness, not a product command.
+2. **No binaries.** If prebuilt binaries are wanted later, that is a separate
+   card and a separate release job.
+3. **docs.rs uses all features.** `[package.metadata.docs.rs]` sets
+   `all-features = true` and `rustdoc-args = ["--cfg", "docsrs"]`.
+4. **The `.crate` is the source of truth for a release.** GitHub source
+   tarballs are convenience artifacts; the published crate is what Cargo
+   resolves.
+5. **AGPL obligations travel with the source.** A distributor must preserve the
+   license, the copyright notices, and the NOTICE attribution.
+6. **The homepage is reserved.** `Cargo.toml` points at
+   `https://hoox.sh/pyne-rust`; update it when the landing page is live.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `cargo add pyne` cannot find the crate | 0.1.0 is not published yet | Use a path or git dependency |
+| `docs.rs` build fails | A feature-gated doc error | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features` |
+| `cargo package` includes internal files | `exclude` drift | Update `Cargo.toml` `exclude` and re-run `cargo package --list` |
+| Checksum mismatch | Corrupted download or wrong asset | Re-download from the GitHub Release |
+| A binary is expected | There is no binary distribution | Build `pyne-bench` from source |
+
+## See also
+
+- [Release](/pyne-rust/docs/devops/release)
+- [Licensing](/pyne-rust/docs/devops/licensing)
+- [Installation](/pyne-rust/docs/enduser/getting-started/installation)

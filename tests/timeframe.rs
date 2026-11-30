@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 6b — `timeframe.*` namespace: period flags, `in_seconds`,
 //! `from_seconds`, `change`, against the PYNE SoT

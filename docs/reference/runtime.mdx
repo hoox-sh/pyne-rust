@@ -1,0 +1,222 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Runtime contract"
+description: "The precise contract for EvalOptions, Bar, EvalOutput, na, spans, timeframes, backends, and feature flags."
+---
+
+# Runtime contract
+
+## Abstract
+
+This page is the precise runtime contract for `pyne::eval` and the IR entry
+points. It is the page to read when a behavior question is not answered by the
+guides.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  SCRIPT["Script"] --> LOOP["bar loop"]
+  BARS["&[Bar]"] --> LOOP
+  OPT["EvalOptions"] --> LOOP
+  LOOP --> SESSION["BarSession<br/>ta state · series sites · persist"]
+  SESSION --> VAL["values"]
+  SESSION --> REC["plots · alerts · lines · labels · tables"]
+  SESSION --> STR["strategy ledger"]
+  VAL --> OUT["EvalOutput"]
+  REC --> OUT
+  STR --> OUT
+```
+
+The bar loop owns a `BarSession` for the run. The session is shared by the
+interpreter, the IR VM, and the compiled backend, which is why `ta.*` state and
+series history agree across engines.
+
+## Interface surface
+
+### Entry points
+
+| Function | Timeframe | Options | Output |
+| --- | --- | --- | --- |
+| `eval_script` | none | default | `Value` |
+| `eval_script_with_options` | none | explicit | `Value` |
+| `eval_bars` | `"D"` | default | `Vec<Value>` |
+| `eval_bars_with_options` | `"D"` | explicit | `Vec<Value>` |
+| `eval_bars_with_timeframe` | explicit | default | `Vec<Value>` |
+| `eval_bars_with_timeframe_and_options` | explicit | explicit | `Vec<Value>` |
+| `eval_bars_full` | `"D"` | default | `EvalOutput` |
+| `eval_bars_full_with_options` | `"D"` | explicit | `EvalOutput` |
+| `eval_bars_full_with_timeframe` | explicit | default | `EvalOutput` |
+| `eval_bars_full_with_timeframe_and_options` | explicit | explicit | `EvalOutput` |
+| `ir::eval_bars_ir*` | `"D"` or explicit | default or explicit | `EvalOutput` |
+
+An empty or whitespace-only timeframe normalizes to `"D"`.
+
+### `EvalOptions`
+
+```rust
+pub struct EvalOptions {
+    pub library_paths: Vec<std::path::PathBuf>,
+    pub random_seed: u64,
+    pub input_overrides: std::collections::HashMap<String, crate::sweep::InputScalar>,
+    pub backend: Backend,
+}
+```
+
+| Field | Default | Contract |
+| --- | --- | --- |
+| `library_paths` | `Vec::new()` | Search order for `import`; first exact version wins |
+| `random_seed` | `DEFAULT_RANDOM_SEED` (`0x5EED_5EED_5EED_5EED`) | One SplitMix64 stream per run behind `math.random` |
+| `input_overrides` | empty map | Replaces `input.*` defvals by **title** before coercion |
+| `backend` | `Backend::Vm` or `PYNE_BACKEND` | `Vm`, `Auto`, `Compiled` |
+
+`EvalOptions::new()` is `Default::default()` and therefore honors
+`PYNE_BACKEND`. `EvalOptions::with_library_paths(paths)` sets `Backend::Vm`
+explicitly and uses the default seed. `with_random_seed(seed)` changes only the
+seed.
+
+### `Bar`
+
+```rust
+pub struct Bar {
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
+    pub time: i64,
+}
+```
+
+`Bar::new(open, high, low, close, volume, time)`. `time` is epoch seconds; the
+timeframe helpers read values at or above `1e11` as milliseconds.
+
+### `EvalOutput`
+
+| Field | Type | Contract |
+| --- | --- | --- |
+| `values` | `Vec<Value>` | One entry per bar; the last statement's value, series unboxed |
+| `plots` | `Vec<PlotRecord>` | One record per plot-family call, in execution order |
+| `library` | `Option<LibraryInfo>` | Any script declaration; historical field name |
+| `exports` | `Vec<ExportRecord>` | `export`ed functions, types, variables |
+| `alerts` | `Vec<AlertConditionRecord>` | Recorded `alertcondition(...)` calls |
+| `lines` | `Vec<LineRecord>` | `line.new` records, mutated in place |
+| `labels` | `Vec<LabelRecord>` | `label.new` records, mutated in place |
+| `tables` | `Vec<TableRecord>` | `table.new` records with cells, mutated in place |
+| `strategy` | `Option<StrategyResult>` | Present iff the script declared `strategy(...)` |
+
+### `Value`
+
+| Variant | Contract |
+| --- | --- |
+| `Int(i64)` | Integer |
+| `Float(f64)` | Float; NaN is normalized to `na` in series slots |
+| `Bool(bool)` | Boolean |
+| `Str(Rc<str>)` | Shared immutable string |
+| `Color(Rc<str>)` | `#rrggbb` / `#rrggbbaa` literal text |
+| `Na` | Pine `na` |
+| `Array(Rc<RefCell<Vec<Value>>>)` | Reference-semantics array |
+| `Series(Rc<Series>)` | Shared bar buffer |
+| `Function` / `BoundMethod` | Callable values |
+| `Builtin` / `BoundBuiltin` | Builtin callables |
+| `Namespace` | Builtin namespace |
+| `Type` / `Object` | UDT value and instance |
+| `Library` / `LibraryFn` | Loaded library and exported function |
+
+### `na` semantics
+
+| Expression | Result |
+| --- | --- |
+| `na == na` | `false` |
+| `na != na` | `false` |
+| `na == x` | `false` |
+| `na != x` | `false` |
+| `na(na)` | `true` |
+| `nz(na)` | `0` |
+| `nz(na, fallback)` | `fallback` |
+
+Any comparison with `na` is falsy. Use `na(x)`. A float NaN stored in a series
+slot reads back as `na`.
+
+### Errors and spans
+
+```rust
+pub struct EvalError {
+    pub message: String,
+    pub span: Option<Span>,
+}
+```
+
+`Display` appends `(at line:column)` when a span is present. Bar-loop errors
+prepend `bar N:`. The IR maps `IrError` into `EvalError` at the boundary; the
+compiled backend maps JIT exit codes into `EvalError`.
+
+### Backends and feature flags
+
+| Feature | Default | Contract |
+| --- | --- | --- |
+| none | on | Interpreter + IR VM |
+| `parallel` | off | `rayon`; `sweep_ir_parallel` and parallel compiled sweeps |
+| `jit` | off | Cranelift compiled backend; `Backend::Auto` / `Compiled` |
+| `jit-verify` | off | `jit` plus the Cranelift verifier in release builds |
+
+`Backend::Vm` is the default. `Backend::Auto` falls back whole-module to the VM
+and increments `jit_stats().vm_fallbacks`. `Backend::Compiled` is a hard error
+when the module is ineligible or the feature is absent.
+
+### Timeframes
+
+`timeframe.*` reads the chart period passed to the entry point. The default is
+`"D"`. Empty or whitespace input normalizes to `"D"`. Bare `D`, `W`, `M` (and
+`1D`, `1W`, `1M`) bucket on the UTC calendar; every other timeframe uses a
+fixed-width bucket. Bar 0 is always a new period.
+
+## Invariants & edge cases
+
+1. A fresh `Env` per bar; cross-bar state is explicit.
+2. `values` has exactly one entry per input bar, even when a bar produces no
+   value (`na`).
+3. `EvalOutput::library` is the script declaration, not only `library(...)`.
+4. `input_overrides` key on the input **title**; untitled inputs are not
+   sweepable.
+5. `math.random` is deterministic by default; PYNE is unseeded. This is a
+   deliberate divergence.
+6. The VM is the parity oracle; compiled output must match bit-for-bit.
+7. `Span.column` is 0-based and counts Unicode scalar values.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `values.len() != bars.len()` | You passed a different bar slice | Check the call |
+| `strategy` is `None` | No `strategy(...)` declaration | Add the declaration |
+| `library` is `None` | No script declaration | Add `indicator`/`strategy`/`library` |
+| `bar N:` prefix | Runtime error on bar N | Inspect the span and the bar's data |
+| `PYNE_BACKEND` panic | Unknown env value | Use `vm`, `auto`, or `compiled` |
+
+## See also
+
+- [Evaluating](/pyne-rust/docs/enduser/guides/evaluating)
+- [Public API](/pyne-rust/docs/reference/public-api)
+- [Feature matrix](/pyne-rust/docs/reference/feature-matrix)
+- [Parity](/pyne-rust/docs/reference/parity)

@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 7k: `alertcondition(condition, title?, message?)` — validation and
 //! recording of alert conditions. Like the plot family, there is **no alert

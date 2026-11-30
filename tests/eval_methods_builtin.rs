@@ -1,3 +1,5 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 25a: user-defined `method` declarations on built-in receiver types
 //! (string/int/float/bool/color/array), dispatched on the receiver's type.
 //!

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 jango-blockchained (hoox-sh)
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 """Generate/verify AST goldens for the pyne-rust parser (slice 2a).
 
 Uses ``pynescript.ast.helper`` (parse + dump with defaults: annotate_fields,

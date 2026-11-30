@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 jango-blockchained (hoox-sh)
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 # Phase 8c, P1-3: sanitizer coverage for the compiled backend.
 #
 # ASan/TSan over the whole jit suite needs -Zsanitizer, i.e. the **nightly**

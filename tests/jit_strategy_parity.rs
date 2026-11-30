@@ -1,3 +1,5 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Phase 6b tier-1 slice: `sma_cross_strategy` end-to-end, three-way
 //! (interpreter ↔ VM ↔ compiled) bit-exact, including the strategy ledger
 //! (trades fill bar/price/qty/id, equity curve, aggregates) and the
@@ -10,6 +12,11 @@
 use pyne::eval::{eval_bars_full, Bar, EvalOptions, EvalOutput, EvalOutput as Out, Value};
 use pyne::ir::{eval_bars_ir_with_options, eval_bars_ir_with_timeframe_and_options};
 use pyne::parser::parse;
+
+// The two tests that exercise the `auto` backend share the process-global
+// `jit_stats().vm_fallbacks` counter; serialize them so a concurrent fallback
+// in one cannot be counted by the other's assertion.
+static AUTO_FALLBACK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const SMA_CROSS: &str = "strategy(\"sma-cross\", initial_capital=10000)\nfast = ta.sma(close, 10)\nslow = ta.sma(close, 30)\nif ta.crossover(fast, slow)\n    strategy.entry(\"L\", strategy.long)\nif ta.crossunder(fast, slow)\n    strategy.close(\"L\")\nfast\n";
 
@@ -200,6 +207,7 @@ fn strategy_ineligible_falls_back_under_auto_and_errors_under_compiled() {
     // strategy.exit is not in the tier-1 strategy family (only entry/close).
     let src = "strategy(\"t\", initial_capital=10000)\nstrategy.entry(\"L\", strategy.long)\nstrategy.exit(\"L\", stop=100.0)\n";
     let script = parse(src).unwrap();
+    let _stats_guard = AUTO_FALLBACK_LOCK.lock().unwrap();
     let err = eval_bars_ir_with_timeframe_and_options(&script, &bars8(), "D", &jit_opts())
         .expect_err("compiled backend must reject strategy.exit");
     assert!(
@@ -224,6 +232,7 @@ fn strategy_non_const_arg_falls_back_and_errors() {
     // initial_capital from a non-const -> not tier 1.
     let src = "ic = bar_index\nstrategy(\"sma-cross\", initial_capital=ic)\nfast = ta.sma(close, 10)\nfast\n";
     let script = parse(src).unwrap();
+    let _stats_guard = AUTO_FALLBACK_LOCK.lock().unwrap();
     let out = eval_bars_ir_with_timeframe_and_options(&script, &bars8(), "D", &auto_opts());
     // Either ineligible (fallback) or an error is acceptable at this tier;
     // what must NOT happen is a silently wrong run. Check fallback parity:

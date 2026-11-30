@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 5b: bytecode IR + stack VM for the *scalar* subset of Pine.
 //!
@@ -7,7 +8,7 @@
 //! slice is a compile-time [`IrError`] naming the node (never a silent guess):
 //! calls, control flow, series/ta, arrays/UDTs, member access, subscripts.
 //!
-//! Pipeline: `parse` → [`lower`] (AST → [`Module`], span-preserving) →
+//! Pipeline: `parse` → `lower` (AST → [`Module`], span-preserving) →
 //! [`verify`] → `Vm::run`. [`eval_script_ir`] mirrors `eval_script`'s
 //! signature so tests can diff the two backends directly.
 
@@ -29,12 +30,11 @@ pub(crate) const MAX_PARAMS: u32 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
-    /// Push consts[a].
+    /// Push `consts[a]`.
     Const(u32),
-    /// Push locals[a].
+    /// Push `locals[a]`.
     Load(u16),
-    /// Push locals[a].
-    /// Pop into locals[a].
+    /// Pop into `locals[a]`.
     Store(u16),
     /// Discard top of stack.
     Pop,
@@ -958,6 +958,12 @@ fn eval_bars_module_vm(
     let time_buf: Buf = std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len())));
     let bar_index_buf: Buf =
         std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len())));
+    let intrinsic_bufs: Vec<Buf> = crate::eval::time_intrinsics::NAMES
+        .iter()
+        .map(|_| std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len()))))
+        .collect();
+    let run_now = crate::eval::time_intrinsics::now_secs();
+    let bar_times: Vec<i64> = bars.iter().map(|b| b.time).collect();
 
     // Slot indices of the bar seeds in this module.
     let seed_slot = |name: &str| -> u16 {
@@ -988,8 +994,11 @@ fn eval_bars_module_vm(
                 &bar_index_buf,
             ))),
         ])
+        .chain(intrinsic_bufs.iter().map(|buf| {
+            crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(buf)))
+        }))
         .collect();
-    let seed_names: [&str; 11] = [
+    let seed_names: Vec<&str> = [
         "open",
         "high",
         "low",
@@ -1001,7 +1010,10 @@ fn eval_bars_module_vm(
         "hlcc4",
         "time",
         "bar_index",
-    ];
+    ]
+    .into_iter()
+    .chain(crate::eval::time_intrinsics::NAMES.iter().copied())
+    .collect();
     let seeds: Vec<(u16, crate::eval::Value)> = seed_names
         .iter()
         .zip(seed_values.iter())
@@ -1049,6 +1061,12 @@ fn eval_bars_module_vm(
         bar_index_buf
             .borrow_mut()
             .push(crate::eval::Slot::Int(i as i64));
+        {
+            let vals = crate::eval::time_intrinsics::values(i, &bar_times, run_now);
+            for (buf, v) in intrinsic_bufs.iter().zip(vals) {
+                buf.borrow_mut().push(crate::eval::Slot::Int(v));
+            }
+        }
 
         // Strategy: fill pending market orders at this bar's open, then
         // push the per-bar strategy series before the body runs.

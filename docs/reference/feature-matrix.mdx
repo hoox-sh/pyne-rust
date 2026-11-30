@@ -1,0 +1,115 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Feature matrix"
+description: "What the default, jit, parallel, and jit plus parallel builds compile, expose, and test."
+---
+
+# Feature matrix
+
+## Abstract
+
+Four build combinations are gated: default, `jit`, `parallel`, and
+`jit,parallel`. `jit-verify` is a separate diagnostic build on top of `jit`.
+The matrix exists so a feature cannot silently change the default engine.
+
+## Conceptual model
+
+```mermaid
+flowchart LR
+  BASE["default<br/>interpreter + IR VM"] --> JIT["jit<br/>+ compiled backend"]
+  BASE --> PAR["parallel<br/>+ rayon sweeps"]
+  JIT --> BOTH["jit,parallel<br/>+ compiled parallel sweeps"]
+  PAR --> BOTH
+  JIT --> VER["jit-verify<br/>+ release verifier"]
+```
+
+Features are additive. `jit` and `parallel` are independent; `jit,parallel` is
+the union, not a third engine.
+
+## Interface surface
+
+| Build | Optional deps | Execution paths | Public additions | Gate |
+| --- | --- | --- | --- | --- |
+| default | none | Interpreter + IR VM | `eval`, `ir`, `sweep_ir` | `cargo clippy --all-targets -- -D warnings`; `cargo test` |
+| `jit` | Cranelift 0.135.10, `target-lexicon` 0.13.6 | + compiled backend | `pyne::jit`, `Backend::Compiled`/`Auto`, `sweep_ir_compiled*` | Same, with `--features jit` |
+| `parallel` | `rayon` 1 | + parallel sweeps | `sweep_ir_parallel` | Same, with `--features parallel` |
+| `jit,parallel` | both | + compiled parallel sweeps | `sweep_ir_compiled_parallel`, `sweep_ir_compiled_params_parallel` | Same, with `--features jit,parallel` |
+| `jit-verify` | `jit` | Compiled with the verifier on in release | None | `scripts/check-jit-verify.sh` |
+
+### Test counts
+
+| Build | Tests | Command |
+| --- | --- | --- |
+| default | **2,009 passed / 0 failed / 0 ignored** | `cargo test` |
+| `jit` | grows with the compiled-backend parity suites | `cargo test --features jit` |
+| `parallel` | grows with `parallel`-gated sweep tests | `cargo test --features parallel` |
+| `jit,parallel` | grows with compiled parallel sweep tests | `cargo test --features jit,parallel` |
+| all features | **2,080 passed / 0 failed / 3 ignored** (opt-in timing gates) | `cargo test --all-features` |
+
+The counts are from the 2026-11-30 working tree. They move as tests are added;
+run the command before quoting a number.
+
+## Worked example
+
+```sh
+# All four combinations: clippy -D warnings + tests, then fmt.
+./scripts/verify-features.sh
+
+# One combination.
+cargo clippy --all-targets --features jit,parallel -- -D warnings
+cargo test --features jit,parallel -j 2
+
+# Release verifier build (diagnostic, not production).
+./scripts/check-jit-verify.sh
+```
+
+CI runs the same four combinations in `test-matrix` (`.github/workflows/ci.yml`)
+and runs `jit-verify`, ASan, aarch64, and the advisory audit as separate jobs.
+
+## Invariants & edge cases
+
+1. `jit` is default-off. The default build has no Cranelift dependency.
+2. `parallel` is default-off. The default build has no `rayon` dependency.
+3. `jit-verify` implies `jit`; it is not a separate engine.
+4. `sweep_ir_compiled*` is `#[cfg(feature = "jit")]`; calling it without the
+   feature is a compile error, not a runtime error.
+5. `sweep_ir_parallel` is `#[cfg(feature = "parallel")]`.
+6. The feature matrix is a **correctness** gate, not a performance gate.
+7. `Compiled` without `jit` is a runtime `EvalError` with a clear message.
+
+## Failure modes
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `unresolved import pyne::jit` | `jit` off | `--features jit` |
+| `unresolved import sweep_ir_parallel` | `parallel` off | `--features parallel` |
+| `compiled backend requested ... no jit feature` | Runtime `Compiled` on default build | Rebuild or use `Vm` |
+| Clippy passes locally but fails in CI | A feature combination was not checked | Run `./scripts/verify-features.sh` |
+| JIT tests are skipped | `jit` feature not enabled | Add `--features jit` |
+
+## See also
+
+- [Installation](/pyne-rust/docs/enduser/getting-started/installation)
+- [Compiling](/pyne-rust/docs/enduser/guides/compiling)
+- [CI and workflows](/pyne-rust/docs/devops/ci-cd)
+- [Testing](/pyne-rust/docs/devops/testing)

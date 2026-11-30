@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 jango-blockchained (hoox-sh)
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 # Phase 8a: feature-matrix gate for the JIT work.
 # Runs fmt + clippy -D warnings + the test suite for each feature combo:
 #   (default) | jit | parallel | jit+parallel

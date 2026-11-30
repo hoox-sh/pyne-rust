@@ -1,3 +1,4 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! A/B benchmark: VM vs compiled backend for `ta.sma(close, 14)` over the
 //! 10k-bar synthetic workload. Interleaved rounds (VM, JIT, VM, JIT, ...)

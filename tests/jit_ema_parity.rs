@@ -1,3 +1,5 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Phase 6b tier-1 slice parity: interpreter ↔ VM ↔ compiled (`backend=compiled`).
 //!
 //! Bit-exact comparison including NaN (all-NaN ≡ NaN; non-NaN floats compare

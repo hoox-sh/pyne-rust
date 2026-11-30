@@ -1,3 +1,5 @@
+// Copyright (C) 2026 jango-blockchained (hoox-sh)
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Scaffolding floor — the week-1 kill-gate measurement.
 //!
 //! Design: `.oo/perf/phase6a-compiled-backend.md` §3.5 / §8. The compiled

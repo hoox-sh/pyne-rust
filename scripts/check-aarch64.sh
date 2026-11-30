@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 jango-blockchained (hoox-sh)
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 # Phase 8b: aarch64 cross-compile check for the compiled backend.
 # Runs `cargo check` for aarch64-unknown-linux-gnu (with and without the
 # `jit` feature) when the target is installed; skips cleanly otherwise.
