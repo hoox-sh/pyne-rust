@@ -78,7 +78,7 @@ Alignment: every emitted access is 8-byte aligned except `kinds`/`slot_kinds`
 - `opt_level=speed`; `enable_verifier=false` in release (debug/tests keep it);
   `enable_alias_analysis=true` (cranelift 0.135 default);
   `enable_nan_canonicalization=true` (required for VM parity).
-- **aarch64: backend compiled in and cross-check green; never executed.**
+- **aarch64: backend compiled in, cross-check green, and (phase 8d) executed under qemu emulation — no hardware, no CI runner.**
   Mechanics, verified in the vendored sources: `target-lexicon-0.13.6/build.rs:50-52`
   builds `Triple::host()` from `env::var("TARGET")`, so `cranelift_native::builder()`
   (`cranelift-native-0.135.10/src/lib.rs:28`) selects the backend for the
