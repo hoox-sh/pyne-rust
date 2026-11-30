@@ -16,13 +16,13 @@ Non-goals: bit-exact reproduction of PYNE internals (e.g. its Python object mode
 | Measure | Value |
 |---|---|
 | PYNE registered builtins (pynescript 0.7.6, `BuiltinEvaluator._build_builtin_map()`) | 942 |
-| Implemented | 325 (as of slice 29h; includes `time`, provided as a bar-seeded series global) |
-| Stub | 3 (`strategy.order`, `strategy.cancel`, `strategy.cancel_all`) |
-| Missing (phased 1–7) | 394 |
+| Implemented | 343 (as of slices 29c/29i/30a; includes `time`, provided as a bar-seeded series global) |
+| Stub | 0 |
+| Missing (phased 1–7) | 379 |
 | Host-dependent | 25 (`footprint.*` 9, `volume_row.*` 8, `log.*` 3, `alert`/`alert.freq_*` 4, `request.footprint` 1) |
 | Out of scope | 195 (v3/v4-era bare aliases, e.g. `sma`, `abs` — engine is Pine-v6-namespaced) |
-| Check: 325 + 3 + 394 + 25 + 195 = 942 | machine-checked by `parity_manifest.py --check` |
-| Test suite | `cargo test` 2040 passed/0 failed; `--all-features` 2111/0/3 ignored (timing gates) |
+| Check: 343 + 0 + 379 + 25 + 195 = 942 | machine-checked by `parity_manifest.py --check` |
+| Test suite | `cargo test` 2110 passed/0 failed; `--all-features` 2181/0/3 ignored (timing gates) |
 | Smoke corpus | not runnable here (`/tmp/pyne-libs` absent); last recorded 19/20 |
 
 Verification gates that must stay green on every slice:
@@ -50,17 +50,17 @@ Each phase lists scope / names / dependencies / acceptance / slice estimate. All
 ### Phase 0 — manifest + gate (DONE, this slice)
 `scripts/parity_manifest.py`, `parity/{pyne-builtins-0.7.6.txt, engine_supported.txt, overrides.tsv, corpus-counts.tsv, gaps.json}`, wired into `verify.sh`. Counts above. Gate: `--check` exit 0.
 
-### Phase 1 — core builtin tail (10 missing after slices 29a/29b)
+### Phase 1 — core builtin tail (complete: 0 missing after slice 29c)
 Scope: `math` (3: `isfinite`, `round_to_mintick`, `tan`), `str` (6: `format_time`, `join`, `match`, `pos`, `repeat`, `trim`), `color` (5: `r`, `g`, `b`, `t`, `from_gradient`), `input` (5: `enum`, `price`, `session`, `symbol`, `text_area`), `plot` (3: `linestyle_dashed/dotted/solid`), `runtime` (1: `runtime.error`), `str` already counted, bare v6 names (16: `time_close`, `time_tradingday`, `timenow`, `year`, `month`, `weekofyear`, `dayofyear`, `dayofmonth`, `dayofweek`, `hour`, `minute`, `second`, `last_bar_index`, `last_bar_time`, `iff`, `string`).
 Dependencies: none. `input.enum` blocked on enum support — defer to Phase 7 unless enums land earlier.
 Acceptance: both-engine tests, golden TSV rows, `verify.sh` green, manifest counts move.
-Slices: 29a (delivered), 29b (delivered: the 14 bare time intrinsics), 29c (`input.session/symbol/text_area/price`, `plot.linestyle_*`), 29g (`iff`, `string`). 2 slices remain in this phase.
+Slices: 29a (delivered), 29b (delivered: the 14 bare time intrinsics), **29c (delivered 2026-11-30: `input.session/symbol/text_area/price/enum`, `plot.linestyle_dashed/dotted/solid`, bare `iff` + `string`)** — phase complete. 29g folded in.
 
 **Delivered in 29b** (14 names): `timenow`, `time_close`, `time_tradingday`, `year`, `month`, `weekofyear`, `dayofyear`, `dayofmonth`, `dayofweek`, `hour`, `minute`, `second`, `last_bar_index`, `last_bar_time` — all full-history `Int` series seeded per bar in both engines (IR via appended `GLOBAL_SEEDS`), epoch seconds, UTC calendar (`dayofweek` Pine 1=Sun…7=Sat), `time_close` = next bar open (last bar + 86400 s), `timenow` = host wall clock (run-constant). Headless `Int(0)` placeholders. Divergences documented (seconds not ms; no `year(time[, tz])` call form yet).
 
 **Delivered in 29a** (17 names): `math.tan`, `math.isfinite`, `math.round_to_mintick`, `str.trim`, `str.repeat`, `str.pos`, `str.join`, `str.format_time`, `str.match` (literal-pattern support; regex metacharacters → spanned error, documented divergence), `color.r/g/b/t`, `color.from_gradient`, `runtime.error`, plus first `ta.*` (`ta.cum`, `ta.roc`).
 
-### Phase 2 — `ta.*` (128 missing after `ta.cum`/`ta.roc` landed in 29a)
+### Phase 2 — `ta.*` (123 missing after slice 29i delivered `dema`/`tema`/`hma`/`cci`/`willr`)
 Wave 2a (standard v6, corpus-backed): `vwap`, `hma`, `cci`, `mfi`, `obv`, `ad`/`accdist`, `dema`, `tema`, `kama` (`ta.cum` and `ta.roc` landed in 29a).
 Wave 2b (statistics): `percentrank`, `variance`, `kurtosis`, `skewness`, `correlation`, `r_squared`, `percentile_linear_interpolation`, `percentile_nearest_rank`, `cum` variants, `cog`.
 Wave 2c (oscillators/trend): `adx`, `aroon`, `cmo`, `donchian`, `dpo`, `keltner`(done: `kc`), `klinger`, `uo`, `tsi`, `willr`, `wpr`, `stoch_smooth`, `stochrsi`, `atr_stop`, `atr_normalized`, `stoch` ✔(present), `macd` ✔, `sar` ✔.
@@ -128,13 +128,13 @@ Acceptance: record-model parity with line/label/table discipline (records in `Ev
 |---|---|---|---|
 | 1 | **29a (delivered 2026-11-30)** | math.tan/isfinite/round_to_mintick; str.trim/repeat/pos/join/format_time/match*; color.r/g/b/t/from_gradient; runtime.error; ta.cum, ta.roc (*literal-only match) | both engines green; goldens 204→244 rows; 301/942 implemented |
 | 2 | **29b (delivered 2026-11-30)** | bare time intrinsics: `timenow`, `time_close`, `time_tradingday`, `year`, `month`, `weekofyear`, `dayofyear`, `dayofmonth`, `dayofweek`, `hour`, `minute`, `second`, `last_bar_index`, `last_bar_time` | both engines; bar-time semantics tests; 315/942 implemented |
-| 3 | 29c | `input.session`, `input.symbol`, `input.text_area`, `input.price` (float input w/ price semantics); `plot.linestyle_dashed/dotted/solid` | goldens; IR parity |
+| 3 | **29c (delivered 2026-11-30, worktree `7c97e3d`)** | `input.session`, `input.symbol`, `input.text_area`, `input.price`, `input.enum`; `plot.linestyle_dashed/dotted/solid`; bare `iff`, bare `string` | both engines; 2110/2181 tests green |
 | 4 | 29d | `ta.vwap` (anchored), `ta.cum` follow-ups, `ta.obv`, `ta.accdist`/`ad` | both engines; IR battery |
-| 5 | 29e | `ta.hma`, `ta.dema`, `ta.tema`, `ta.kama` | both engines; f64-vs-PYNE tolerance documented |
+| 5 | **29i (delivered 2026-11-30, worktree `f90072b`)** | `ta.hma`, `ta.dema`, `ta.tema`, `ta.cci`, `ta.willr` | both engines |
 | 6 | 29f | `ta.cci`, `ta.mfi`, `ta.roc` follow-ups: `ta.percentrank`, `ta.variance`, `ta.correlation` | both engines; corpus ranking |
-| 7 | 29g | bare `iff`, `string` (v6 bare), `offset` | golden rows; docs |
+| 7 | 29g | ~~bare `iff`, `string`~~ (delivered in 29c), `offset` | golden rows; docs |
 | 7a | **29h (delivered 2026-11-30)** | `request.*` provider contract + full namespace (`security` with HTF barmerge (`gaps`/`lookahead`), `security_lower_tf`, `dividends`/`earnings`/`splits`/`financial`/`quandl`/`economic`/`currency_rate`, `seed`; `footprint` stays host_dependent) | both engines; mock provider; 10/11 implemented |
-| 8 | 30a | strategy Wave 3a: trade-record plumbing (entry/exit ids/times/prices/commission tracking, max_drawdown/runup state) | strategy scenario tests; IR unaffected |
+| 8 | 30a (delivered 2026-11-30, worktree `50c2822`) | `strategy.order`, `strategy.cancel`, `strategy.cancel_all` implemented (market orders; OCA grouping); Wave 3a plumbing still open | both engines; strategy tests green |
 | 9 | 30b | strategy Wave 3b: `closedtrades.*`/`opentrades.*` accessors (~18 names) | both engines |
 | 10 | 30c | strategy Wave 3c: aggregates (`avg_trade*`, `grossprofit*`, `grossloss*`, `netprofit_percent`, `max_drawdown*`, `max_runup*`, `leverage`) | both engines |
 
@@ -144,4 +144,5 @@ Not met yet. Required: (1) Phases 1, 2, 4 complete, 3 complete or explicitly des
 
 ## Changelog
 
+- 2026-11-30: Phase 1 complete (29c delivered via cherry-pick `7c97e3d` — `input.session/symbol/text_area/price/enum`, `plot.linestyle_*`, bare `iff`/`string`); 29i (`ta.dema/tema/hma/cci/willr`, `f90072b`); 30a (`strategy.order/cancel/cancel_all`, `50c2822`). Manifest: **343 implemented / 0 stubs / 379 missing / 25 host_dependent / 195 out_of_scope**.
 - 2026-11-30: initial plan; Phase 0 delivered (manifest + gate, `verify.sh` integration). Slice 29h delivered (request.* provider contract; 10 of 11 names; `request.security` barmerge alignment; 325/942 implemented, 3 stubs, 25 host_dependent). Slice 29b delivered (14 bare time intrinsics). Slice 29a delivered (17 names): math.tan/isfinite/round_to_mintick, str.trim/repeat/pos/join/format_time/match*, color.r/g/b/t/from_gradient, runtime.error, ta.cum, ta.roc. Accounting note: `time` counted as implemented; stubs split out of "implemented". `str.match` is literal-only (regex metacharacters are a spanned error) — no regex crate is vendored. `str.format_time` uses a single-pass tokenizer (PYNE's sequential `str.replace` corrupts text when a replacement contains a later trigger letter, e.g. "April" + token `a`); documented divergence.

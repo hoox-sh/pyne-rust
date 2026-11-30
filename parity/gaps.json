@@ -3,11 +3,11 @@
  "pyne_version": "0.7.6",
  "registry": "parity/pyne-builtins-0.7.6.txt",
  "totals": {
-  "implemented": 325,
-  "stub": 3,
+  "implemented": 343,
+  "stub": 0,
   "host_dependent": 25,
   "out_of_scope": 195,
-  "missing": 394,
+  "missing": 379,
   "total": 942
  },
  "builtins": [
@@ -2294,12 +2294,12 @@
   {
    "name": "iff",
    "namespace": "<bare>",
-   "status": "missing",
-   "phase": 1,
+   "status": "implemented",
+   "phase": null,
    "priority": "P1",
    "corpus_files": 723,
    "corpus_occurrences": 5058,
-   "note": "bare v6 builtin; implement with the time-intrinsic/string-cast batch"
+   "note": ""
   },
   {
    "name": "iii",
@@ -2364,8 +2364,8 @@
   {
    "name": "input.enum",
    "namespace": "input",
-   "status": "missing",
-   "phase": 1,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 51,
    "corpus_occurrences": 116,
@@ -2394,8 +2394,8 @@
   {
    "name": "input.price",
    "namespace": "input",
-   "status": "missing",
-   "phase": 1,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 42,
    "corpus_occurrences": 109,
@@ -2404,8 +2404,8 @@
   {
    "name": "input.session",
    "namespace": "input",
-   "status": "missing",
-   "phase": 1,
+   "status": "implemented",
+   "phase": null,
    "priority": "P1",
    "corpus_files": 207,
    "corpus_occurrences": 422,
@@ -2434,8 +2434,8 @@
   {
    "name": "input.symbol",
    "namespace": "input",
-   "status": "missing",
-   "phase": 1,
+   "status": "implemented",
+   "phase": null,
    "priority": "P1",
    "corpus_files": 156,
    "corpus_occurrences": 853,
@@ -2444,8 +2444,8 @@
   {
    "name": "input.text_area",
    "namespace": "input",
-   "status": "missing",
-   "phase": 1,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 86,
    "corpus_occurrences": 126,
@@ -4754,8 +4754,8 @@
   {
    "name": "plot.linestyle_dashed",
    "namespace": "plot",
-   "status": "missing",
-   "phase": 1,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 14,
    "corpus_occurrences": 28,
@@ -4764,8 +4764,8 @@
   {
    "name": "plot.linestyle_dotted",
    "namespace": "plot",
-   "status": "missing",
-   "phase": 1,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 13,
    "corpus_occurrences": 20,
@@ -4774,8 +4774,8 @@
   {
    "name": "plot.linestyle_solid",
    "namespace": "plot",
-   "status": "missing",
-   "phase": 1,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 6,
    "corpus_occurrences": 9,
@@ -5914,7 +5914,7 @@
   {
    "name": "strategy.cancel",
    "namespace": "strategy",
-   "status": "stub",
+   "status": "implemented",
    "phase": null,
    "priority": "P1",
    "corpus_files": 280,
@@ -5924,7 +5924,7 @@
   {
    "name": "strategy.cancel_all",
    "namespace": "strategy",
-   "status": "stub",
+   "status": "implemented",
    "phase": null,
    "priority": "P2",
    "corpus_files": 87,
@@ -6624,7 +6624,7 @@
   {
    "name": "strategy.order",
    "namespace": "strategy",
-   "status": "stub",
+   "status": "implemented",
    "phase": null,
    "priority": "P1",
    "corpus_files": 179,
@@ -6764,12 +6764,12 @@
   {
    "name": "string",
    "namespace": "<bare>",
-   "status": "missing",
-   "phase": 1,
+   "status": "implemented",
+   "phase": null,
    "priority": "P0",
    "corpus_files": 2957,
    "corpus_occurrences": 19705,
-   "note": "bare v6 builtin; implement with the time-intrinsic/string-cast batch"
+   "note": ""
   },
   {
    "name": "study",
@@ -7034,8 +7034,8 @@
   {
    "name": "ta.cci",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P1",
    "corpus_files": 168,
    "corpus_occurrences": 216,
@@ -7184,8 +7184,8 @@
   {
    "name": "ta.dema",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 4,
    "corpus_occurrences": 8,
@@ -7434,8 +7434,8 @@
   {
    "name": "ta.hma",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P1",
    "corpus_files": 191,
    "corpus_occurrences": 329,
@@ -8224,8 +8224,8 @@
   {
    "name": "ta.tema",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -8434,8 +8434,8 @@
   {
    "name": "ta.willr",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,

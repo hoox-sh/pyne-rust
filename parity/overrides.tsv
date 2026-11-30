@@ -26,10 +26,8 @@ volume_row.has_sell_imbalance	host_dependent	6	needs an external data provider /
 volume_row.sell_volume	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
 volume_row.total_volume	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
 volume_row.up_price	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
-iff	missing	1	bare v6 builtin; implement with the time-intrinsic/string-cast batch
 max_bars_back	missing	7	hint builtin; no runtime semantics; revisit at release
 offset	missing	2	series lookback helper; tracked with the ta.* work
-string	missing	1	bare v6 builtin; implement with the time-intrinsic/string-cast batch
 abs	out_of_scope	-	v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls
 accdist	out_of_scope	-	v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls
 acceleration_factor	out_of_scope	-	v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls
