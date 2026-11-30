@@ -143,9 +143,10 @@ Cranelift remains the TCB; the verifier is a compile-time check only
 (disabled in release; kept in debug/test builds). W^X holds for code pages;
 `catch_unwind` at every shim FFI boundary; fuel is the only loop bound
 (a miscompile tripwire, not a user-facing limit). 4 P1s are listed in the
-audit (release-mode verifier, pool pre-sizing, `Env::session_ptr` ownership
-invariant, TCB/fuzz limits) — none accepted as license to ship to
-untrusted scripts. **Trusted first-party scripts only; `jit` is
+audit (release-mode cranelift verifier off; `Env::session_ptr` ownership
+invariant; cranelift is the TCB without sanitizer coverage on stable;
+`FloorCtx`/`RunState` alignment rests on convention, not static assertions) —
+none accepted as license to ship to untrusted scripts. **Trusted first-party scripts only; `jit` is
 default-off; no 50M/s claim; the VM is the reference and the fallback for
 untrusted code.** aarch64 is not built or tested (see audit §5).
 

@@ -25,7 +25,7 @@ fails the build until audited).
 | 1 | Seed columns `open/high/low/close/volume/time` + derived `hl2/hlc3/ohlc4/hlcc4` | `emit_body` loads, `OFF_OPEN…` (`src/jit/compile.rs:194`) | `BarColumns` borrows `Bar`s; buffer length `n = bars.len()`; the JIT loop guard is `i < n` (line ~1610) and the bar index comes only from that loop counter (never from script data) | cannot be violated by script data; OOB requires a broken bar count, which is a host bug | **OK** |
 | 2 | `RunState` scalars (`fuel`, `error`, `n`) | `OFF_FUEL`/`OFF_N` stores, `src/jit/compile.rs:1616-1623` | scalar i64s at fixed `offset_of!` offsets in a `#[repr(C)]` struct | heap corruption of two words if offsets disagree — mitigated by `offset_of!` (compile-time) | **OK** |
 | 3 | Per-site series lanes `*mut f64` (`OFF_LANES` + `site*8`) | every fused `ta.*` emission | `site < plan.len() ≤ MAX_SITES (8)` at emission; `bar*8` index with `bar < n`; lanes NaN-initialized (`src/jit/compile.rs:1344-1347`) | would read/write outside the lane Vec → heap corruption | **OK** (bound proven at emission; `lanes` sized `n`) |
-| 4 | SMA ring pool `*mut f64` (`OFF_SMA_POOL` + pool offset + `head*8`) | `emit_sma_step` + `Op::TaSmaDyn` arm | pool sized ≥ `elig.sma_pool_f64`, capped at `MAX_SMA_POOL_F64 = 16384` (`src/jit/compile.rs:108`); `head < len ≤ MAX_SMA_LEN = 4096` after clamp (`fcvt_to_uint_sat` + clamp, 7c); per-site offsets assigned in `eligibility` under the same cap | OOB within the pool allocation at worst (no other objects adjacent? order-dependent — see P1-2) | **OK** (no escape), P1 note below |
+| 4 | SMA ring pool `*mut f64` (`OFF_SMA_POOL` + pool offset + `head*8`) | `emit_sma_step` + `Op::TaSmaDyn` arm | sized exactly to `elig.sma_pool_f64` (starts at 0; grows per site by the static len, or `MAX_SMA_LEN` per dynamic site), capped at `MAX_SMA_POOL_F64 = 16384` (`src/jit/compile.rs:108`); an SMA-free module allocates 1 f64. `head < len ≤ MAX_SMA_LEN = 4096` after clamp; per-site offsets assigned in `eligibility` under the same cap | OOB within the pool allocation at worst | **OK** |
 | 5 | `values` sink `*mut f64` / `kinds` `*mut u8` | Halt emission (`OFF_VALUES/OFF_KINDS`) | index = bar counter, `< n`; both Vecs sized `n` (`src/jit/compile.rs:1349`) | bar bound holds by the loop guard | **OK** |
 | 6 | `slot_bits` (f64) / `slot_kinds` (u8) — script-global slots | `StoreGlobal` / unbound-check in `LoadGlobal` | index = global slot id, a compile-time immediate validated `< n_globals` by the verifier (`src/ir/mod.rs:580`) | — | **OK** |
 | 7 | `params` block `[f64; 16]` | `Op::LoadParam` emission | slot `< MAX_PARAMS = 16` enforced by verifier (`src/ir/mod.rs:545`) | — | **OK** |
@@ -97,13 +97,14 @@ Alignment: every emitted access is 8-byte aligned except `kinds`/`slot_kinds`
 
 ## 6. Verification artifacts
 
-- `cargo test --features jit` — 2049 tests incl. `tests/jit_fuzz.rs`
-  (400 seeded tier-1-shaped scripts; VM ≡ compiled bit-exact, values and
-  NaN payloads; 0 mismatches at time of writing).
+- Matrix (`scripts/verify-features.sh`, all green): default **1985 passed,
+  0 ignored**; `jit` **2049 passed, 2 ignored** (pre-existing timing probes
+  in `tests/sweep_compiled.rs`); `parallel` **1986 passed, 1 ignored**;
+  `jit+parallel` **2052 passed, 3 ignored** (includes `tests/jit_fuzz.rs`:
+  400 seeded tier-1-shaped scripts, VM ≡ compiled bit-exact, values and NaN
+  payloads; 0 mismatches at time of writing).
 - `cargo test --release --test alloc_count` — compiled path allocates
   0.0000/bar.
-- `scripts/verify-features.sh` — fmt + clippy `-D warnings` + tests for
-  default / `jit` / `parallel` / `jit+parallel` (added in this slice).
 
 ## 7. Findings
 
@@ -121,22 +122,18 @@ capacity-reserved up front (see table).
   CI's `cargo test` (it is: dev/debug builds) — but any drift between CI
   debug and release codegen is unverified. *Fix:* run the jit suite once
   under a release-but-verify profile if compile time allows.
-- **P1-2** `MAX_SMA_POOL_F64 = 16384` f64s (128 KB) is allocated up-front per run
-  even for scripts with no SMA at all — fine for correctness; a size-aware
-  allocation (sum of actual site lens) is trivial but touches `RunState`
-  layout and benchmarks; deferred.
-- **P1-3** `Env::session_ptr()` hands the compiled path a raw pointer whose
+- **P1-2** `Env::session_ptr()` hands the compiled path a raw pointer whose
   validity relies on the undocumented-but-enforced "session Rc outlives the
   run" invariant; nothing enforces it mechanically (e.g. `debug_assert` on a
   per-run generation counter). Risk: a future refactor of `Env` ownership
   could silently invalidate it. *Fix:* tie the shim borrow to a token with a
   lifetime, or assert on a generation counter in debug builds.
-- **P1-4** The `JIT code is trusted` boundary means a cranelift miscompile
+- **P1-3** The `JIT code is trusted` boundary means a cranelift miscompile
   is memory-unsafety, not just wrong numbers. The fuzz target covers values
   but not coverage of all `Op`s under `-Zsanitizer`. *Fix:* run the jit
   suite under ASan/TSan on x86_64 in CI (needs `-Z sanitizer` or nightly);
   out of scope for the stable toolchain pinned here.
-- **P1-5** `FloorCtx` and `RunState` rely on natural alignment for all
+- **P1-4** `FloorCtx` and `RunState` rely on natural alignment for all
   fields; `#[repr(C)]` holds today, but a field reorder that breaks 8-byte
   alignment of the f64 arrays would silently misalign codegen's f64 accesses
   (cranelift assumes aligned). *Fix:* `static_assertions`-style compile-time
@@ -158,5 +155,5 @@ capacity-reserved up front (see table).
 **Ship-gate for untrusted scripts remains CLOSED.** Trusted first-party only.
 `jit` stays default-off. No release, external claim, or marketing language
 about throughput/safety is licensed by this audit. The next hardening slice
-should take P1-3 (ownership invariant) and P1-5 (layout assertions); P1-1 and
-P1-4 want CI changes; P1-2 is cosmetic.
+should take P1-2 (ownership invariant) and P1-4 (layout assertions); P1-1 and
+P1-3 want CI changes.
