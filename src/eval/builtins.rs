@@ -1351,12 +1351,39 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             ));
         }
         "request" => {
-            if member == "security" {
-                return Ok(Value::Builtin("request.security"));
+            const MEMBERS: &[&str] = &[
+                "security",
+                "security_lower_tf",
+                "dividends",
+                "earnings",
+                "splits",
+                "financial",
+                "quandl",
+                "economic",
+                "currency_rate",
+                "seed",
+                "footprint",
+            ];
+            if MEMBERS.contains(&member) {
+                return Ok(Value::Builtin(match member {
+                    "security" => "request.security",
+                    "security_lower_tf" => "request.security_lower_tf",
+                    "dividends" => "request.dividends",
+                    "earnings" => "request.earnings",
+                    "splits" => "request.splits",
+                    "financial" => "request.financial",
+                    "quandl" => "request.quandl",
+                    "economic" => "request.economic",
+                    "currency_rate" => "request.currency_rate",
+                    "seed" => "request.seed",
+                    _ => "request.footprint",
+                }));
             }
             return Err(EvalError::at(
                 span,
-                format!("unknown member `request.{member}` (only `request.security` is supported; it is a stub that returns an `na` series)"),
+                format!(
+                    "unknown member `request.{member}` (supported: security, security_lower_tf, dividends, earnings, splits, financial, quandl, economic, currency_rate, seed, footprint)"
+                ),
             ));
         }
         _ => {}

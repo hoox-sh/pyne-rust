@@ -48,11 +48,15 @@ pub(crate) mod methods;
 pub(crate) use builtins::{
     call_builtin, call_builtin_named, call_input, global_builtin, namespace_member,
 };
+pub use request::{
+    FundamentalKind, FundamentalParams, NoopRequestProvider, RequestError, RequestProvider,
+};
 pub use rng::DEFAULT_RANDOM_SEED;
 mod alerts;
 mod labels;
 mod lines;
 mod plots;
+pub mod request;
 mod rng;
 mod strategy;
 mod ta;
@@ -580,7 +584,12 @@ pub(crate) struct DeclCache {
     pub named: Vec<(String, Value)>,
 }
 
-#[derive(Debug, Default)]
+impl std::fmt::Debug for BarSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BarSession").finish_non_exhaustive()
+    }
+}
+
 pub(crate) struct BarSession {
     /// var-declaration (span, call site) → persisted value (survives across bars).
     persist: std::collections::HashMap<VarKey, Value>,
@@ -629,6 +638,43 @@ pub(crate) struct BarSession {
     /// [`EvalOptions::random_seed`] at run creation; one stream per run,
     /// shared by the interpreter and the IR.
     rng: rng::SplitMix64,
+    /// Host-provided data source for `request.*` builtins. Defaults to
+    /// [`request::NoopRequestProvider`]; set from [`EvalOptions::request_provider`]
+    /// at run creation.
+    pub(crate) request_provider: std::sync::Arc<dyn request::RequestProvider>,
+    /// Chart bars of this run (`None` in headless single-shot mode).
+    pub(crate) chart_bars: Option<std::rc::Rc<Vec<Bar>>>,
+    /// Symbol name used for same-symbol detection in `request.*`.
+    pub(crate) chart_symbol: Option<String>,
+    /// Per-run caches for request resolution (provider bars, alignments).
+    pub(crate) request_cache: request::RequestCache,
+}
+
+impl Default for BarSession {
+    fn default() -> Self {
+        Self {
+            persist: std::collections::HashMap::new(),
+            decl_cache: None,
+            ta: std::collections::HashMap::new(),
+            ta_memo: std::collections::HashMap::new(),
+            series_sites: std::collections::HashMap::new(),
+            tracked: std::collections::HashMap::new(),
+            plots: Vec::new(),
+            library: None,
+            exports: Vec::new(),
+            alerts: Vec::new(),
+            lines: Vec::new(),
+            labels: Vec::new(),
+            tables: Vec::new(),
+            site_tables: SiteTables::default(),
+            strategy: strategy::StrategyState::default(),
+            rng: rng::SplitMix64::default(),
+            request_provider: std::sync::Arc::new(request::NoopRequestProvider),
+            chart_bars: None,
+            chart_symbol: None,
+            request_cache: request::RequestCache::new(),
+        }
+    }
 }
 
 impl BarSession {
@@ -639,6 +685,12 @@ impl BarSession {
             rng: rng::SplitMix64::new(seed),
             ..Self::default()
         }
+    }
+
+    /// Reseed the run PRNG (`request.seed`). Takes effect for all draws
+    /// after the call; earlier draws keep their values.
+    pub(crate) fn reseed_rng(&mut self, seed: u64) {
+        self.rng = rng::SplitMix64::new(seed);
     }
 
     /// Draw the next `[0, 1)` uniform sample for `math.random`.
@@ -2020,8 +2072,8 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         let v = plots::call(tag, positional, named, call.span, env)?;
                         return Ok(Flow::Value(Some(v)));
                     }
-                    if tag == "request.security" {
-                        let v = plots::request_security(positional, named, call.span, env)?;
+                    if request::is_request_tag(tag) {
+                        let v = request::call_request(tag, positional, named, call.span, env)?;
                         return Ok(Flow::Value(Some(v)));
                     }
                     if tag == "alertcondition" {
@@ -3986,6 +4038,12 @@ pub struct EvalOptions {
     /// unset means `vm`. An unknown value is a hard error at construction
     /// (panic in [`Default`]), never a silent fall-through to the VM.
     pub backend: Backend,
+    /// Data provider for `request.*` builtins. Defaults to
+    /// [`NoopRequestProvider`] (all requests resolve to `na`/empty — the
+    /// engine performs no I/O itself). Hosts wire a real provider (or the
+    /// `MockRequestProvider`-style test double) here. `Arc` so one provider
+    /// instance can be shared across runs.
+    pub request_provider: std::sync::Arc<dyn RequestProvider>,
 }
 
 impl Default for EvalOptions {
@@ -3995,6 +4053,7 @@ impl Default for EvalOptions {
             random_seed: DEFAULT_RANDOM_SEED,
             input_overrides: std::collections::HashMap::new(),
             backend: Backend::from_env(),
+            request_provider: std::sync::Arc::new(NoopRequestProvider),
         }
     }
 }
@@ -4013,6 +4072,7 @@ impl EvalOptions {
             random_seed: DEFAULT_RANDOM_SEED,
             input_overrides: std::collections::HashMap::new(),
             backend: Backend::Vm,
+            request_provider: std::sync::Arc::new(NoopRequestProvider),
         }
     }
 
@@ -4020,6 +4080,12 @@ impl EvalOptions {
     /// (see [`EvalOptions::random_seed`]).
     pub fn with_random_seed(mut self, seed: u64) -> Self {
         self.random_seed = seed;
+        self
+    }
+
+    /// Options with a [`RequestProvider`] for `request.*` builtins.
+    pub fn with_request_provider(mut self, provider: std::sync::Arc<dyn RequestProvider>) -> Self {
+        self.request_provider = provider;
         self
     }
 }
@@ -4115,6 +4181,12 @@ pub fn eval_bars_full_with_timeframe_and_options(
     let session = std::rc::Rc::new(std::cell::RefCell::new(BarSession::with_seed(
         options.random_seed,
     )));
+    // Request provider + chart bars for `request.*` (slice 29c).
+    {
+        let mut sess = session.borrow_mut();
+        sess.request_provider = std::sync::Arc::clone(&options.request_provider);
+        sess.chart_bars = Some(std::rc::Rc::new(bars.to_vec()));
+    }
     // Pine derived source series (hl2/hlc3/ohlc4/hlcc4), per-bar OHLCV combos.
     let derived_cols: Vec<(&str, Vec<f64>)> = vec![
         ("hl2", bars.iter().map(|b| (b.high + b.low) / 2.0).collect()),
@@ -4301,7 +4373,7 @@ pub fn eval_bars_full_with_timeframe_and_options(
 pub(crate) use alerts::call as alerts_call;
 pub(crate) use labels::{call as labels_call, is_label_tag};
 pub(crate) use lines::{call as lines_call, is_line_tag};
-pub(crate) use plots::{call as plots_call, plot_tag, request_security, tag_is_plot};
+pub(crate) use plots::{call as plots_call, plot_tag, tag_is_plot};
 pub(crate) use strategy::{call as strategy_call, member as strategy_member};
 pub(crate) use ta::call_site as ta_call_site;
 #[allow(unused_imports)]

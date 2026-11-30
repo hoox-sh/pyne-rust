@@ -291,11 +291,11 @@ fn request_security_accepts_named_options() {
 }
 
 #[test]
-fn request_security_requires_three_args() {
-    expect_err(
-        "request.security(\"X\", \"60\")\n",
-        "missing required argument `expression`",
-    );
+fn request_security_two_arg_call_defaults_expression() {
+    // PYNE default: `expression` defaults to "close"; without a provider the
+    // result is all-`na` (never an error).
+    let out = run_full("x = request.security(\"X\", \"60\")\nx\n");
+    assert_all_na(&out.values);
 }
 
 #[test]
@@ -305,7 +305,11 @@ fn request_security_rejects_non_string_symbol() {
 
 #[test]
 fn request_unknown_member_errors() {
-    expect_err("request.earnings(\"AAPL\")\n", "request.security");
+    // Unknown members error and list the supported set.
+    expect_err(
+        "request.bogus(\"AAPL\")\n",
+        "unknown member `request.bogus` (supported: security, security_lower_tf, dividends",
+    );
 }
 
 // ──────────────────────────── library / export / import

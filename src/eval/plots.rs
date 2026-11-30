@@ -1,6 +1,6 @@
 // Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
-//! Slice 4j: plot-family recording stubs, `request.security` stub, and
+//! Slice 4j: plot-family recording (`request.*` lives in `eval::request`).
 //! `library`/`export` registration. Nothing is rendered anywhere; calls are
 //! validated, recorded into the run's [`BarSession`], and return handles so a
 //! host can consume the records.
@@ -39,8 +39,7 @@
 //! - `plot*`/`hline`/`fill` return an `int` handle (index into the run's
 //!   plot vector). `fill` validates that its two arguments are such handles.
 //! - `bgcolor`/`barcolor` return `na` (Pine returns void); `library` and the
-//!   other declarations return `na`; `request.security` returns a series that
-//!   is `na` on every bar.
+//!   other declarations return `na`.
 
 use super::args::{p, parse_args, OptKind, ParamSpec};
 use super::{BarSession, Env, EvalError, Value};
@@ -481,18 +480,7 @@ const BARCOLOR: &[ParamSpec] = &[
     p("show_last", OptKind::Int, false),
     p("title", OptKind::Str, false),
 ];
-const SECURITY: &[ParamSpec] = &[
-    p("symbol", OptKind::Str, true),
-    p("timeframe", OptKind::IntOrStr, true),
-    p("expression", OptKind::Any, true),
-    p("gaps", OptKind::IntOrStr, false),
-    p("lookahead", OptKind::IntOrStr, false),
-    p("currency", OptKind::IntOrStr, false),
-    p("ignore_invalid_symbol", OptKind::Bool, false),
-    p("calc_bars_count", OptKind::Int, false),
-];
-
-/// Dispatch for `tag` starting with `plot.` or the declaration / `request.*` tags.
+/// Dispatch for `tag` starting with `plot.` or the declaration tags.
 pub fn call(
     tag: &str,
     args: Vec<Value>,
@@ -627,21 +615,4 @@ pub fn call(
             Ok(Value::Na) // void in Pine
         }
     }
-}
-
-/// `request.security(symbol, timeframe, expression, ...)` — stub: validates
-/// the arguments, then returns a series that is `na` on every bar.
-pub fn request_security(
-    args: Vec<Value>,
-    named: Vec<(String, Value)>,
-    span: Span,
-    env: &mut Env,
-) -> Result<Value, EvalError> {
-    let (_args, _opts) = parse_args("request.security", SECURITY, args, named, span)?;
-    let _ = env;
-    Ok(super::make_series(
-        env,
-        super::SiteKey::Span(span.start, span.end),
-        f64::NAN,
-    ))
 }

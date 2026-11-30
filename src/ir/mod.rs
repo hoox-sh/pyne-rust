@@ -886,6 +886,12 @@ fn eval_bars_module_vm(
     let session = std::rc::Rc::new(std::cell::RefCell::new(crate::eval::BarSession::with_seed(
         options.random_seed,
     )));
+    // Request provider + chart bars for `request.*` (slice 29c).
+    {
+        let mut sess = session.borrow_mut();
+        sess.request_provider = std::sync::Arc::clone(&options.request_provider);
+        sess.chart_bars = Some(std::rc::Rc::new(bars.to_vec()));
+    }
     let import_state = std::rc::Rc::new(std::cell::RefCell::new(crate::library::ImportState::new(
         options.library_paths.clone(),
     )));

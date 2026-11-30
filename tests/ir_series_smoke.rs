@@ -102,14 +102,25 @@ fn plot_records_match_interpreter() {
 }
 
 #[test]
-fn request_security_yields_na_series() {
-    let script = parse("x = request.security('AAPL', '1D', close)\nx\n").unwrap();
+fn request_security_foreign_symbol_yields_na_series() {
+    // no provider configured: foreign symbol -> na series
+    let script = parse("x = request.security('MSFT', '1D', close)\nx\n").unwrap();
     let ir = pyne::ir::eval_bars_ir(&script, &bars()).unwrap();
     assert!(
         ir.values.iter().all(|v| matches!(v, Value::Na)),
         "{:?}",
         ir.values
     );
+}
+
+#[test]
+fn request_security_same_symbol_is_chart_passthrough() {
+    // same symbol + same timeframe: the request is the chart's own series
+    let script = parse("x = request.security('AAPL', '1D', close)\nx\n").unwrap();
+    let ir = pyne::ir::eval_bars_ir(&script, &bars()).unwrap();
+    let ip = eval_bars_full(&script, &bars()).unwrap();
+    assert_eq!(ir.values, ip.values);
+    assert!(ir.values.iter().all(|v| !matches!(v, Value::Na)));
 }
 
 #[test]

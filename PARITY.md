@@ -17,13 +17,14 @@ update it when slices land.
 | Metric | Value |
 |---|---|
 | PYNE (0.7.6) registered builtins | 942 |
-| pyne-rust builtins resolving to an implementation | 319 (33.9%) = 315 implemented + 4 stubs |
+| pyne-rust builtins resolving to an implementation | 328 (34.8%) = 325 implemented + 3 stubs |
 | pyne-rust builtins missing | 394 (41.8%) |
-| classified host_dependent / out_of_scope | 34 / 195 (corpus counts in `parity/gaps.json`) |
-| of those 305: stubbed (resolve, but na/error by design) | 4 (`request.security`, `strategy.order`, `strategy.cancel`, `strategy.cancel_all`) |
+| classified host_dependent / out_of_scope | 25 / 195 (corpus counts in `parity/gaps.json`) |
+| of those 328: stubbed (resolve, but na/error by design) | 3 (`strategy.order`, `strategy.cancel`, `strategy.cancel_all`) |
 | `ta.*` builtins | 38 of 165 implemented (`ta.cum`, `ta.roc` added in slice 29a; engine also ships `ta.stdev.p`, which PYNE does not register) |
 | `strategy.*` namespace | 35 of 94 implemented (incl. 3 registered-but-unimplemented stubs + declaration constants) |
-| Test suite | default: **2009 passed / 0 failed / 0 ignored**; `--all-features`: **2080 passed / 0 failed / 3 ignored** (all three are opt-in timing gates) |
+| `request.*` namespace | 10 of 11 implemented (only `request.footprint` stays host_dependent: no footprint object model) |
+| Test suite | default: **2040 passed / 0 failed / 0 ignored**; `--all-features`: **2111 passed / 0 failed / 3 ignored** (all three are opt-in timing gates) |
 | `./scripts/verify.sh all` | exit 0 (fmt, clippy `-D warnings`, okf, artifact goldens, `cargo test`) |
 | Golden builtin corpus | `tests/golden/eval/builtins.tsv` — 244 rows (PYNE-generated) |
 | Smoke corpus (`/tmp/pyne-libs`) | **NOT RUNNABLE in this environment** (directory absent); last recorded run **19/20** (2026-11-30, slice 28a) — see "Smoke corpus" |
@@ -34,8 +35,8 @@ update it when slices land.
 Run 2026-11-30 on this checkout:
 
 ```text
-cargo test                          → 2009 passed; 0 failed; 0 ignored   (log: default features)
-cargo test --all-features           → 2080 passed; 0 failed; 3 ignored   (all three ignored tests are #[ignore]d timing gates:
+cargo test                          → 2040 passed; 0 failed; 0 ignored   (log: default features)
+cargo test --all-features           → 2111 passed; 0 failed; 3 ignored   (all three ignored tests are #[ignore]d timing gates:
                                       sweep::parallel_scaling_100x10k, sweep_compiled phase7b/7c probes)
 ./scripts/verify.sh all             → exit 0 — fmt ✔ clippy ✔ okf ✔ artifact (license headers + lexer/ast/eval/builtin goldens) ✔ tests ✔
 cargo test --all-features --test jit_strategy_parity  → 5 passed (3 consecutive runs)
@@ -57,7 +58,8 @@ cargo test --all-features --test jit_strategy_parity  → 5 passed (3 consecutiv
 | Drawing: `line` (`src/eval/lines.rs`) | **Partial** | `new`/`delete`/`set_*`/`get_*` implemented; records only (no rendering). Missing: `line.copy`, `line.all`, `line.set_first_point/second_point` (needs `chart.point.*`), `line.fill`, `force_overlay`. Known divergences: errors (not silence) on bad/deleted handles; `set_*` returns `na`. |
 | Drawing: `label` (`src/eval/labels.rs`) | **Partial** | `new`/`delete`/`set_*`/`get_*` implemented; records only. Missing: `label.copy`, `label.all`, `label.set_point` (needs `chart.point.*`). |
 | Drawing: `table` (`src/eval/tables.rs`) | **Partial** | `new`/`delete`/`cell`/`cell_set_*`/`clear`/`cell_get_text`/`set_*` implemented; records only. Missing: `table.copy`, `table.all`, `table.merge_cells`. Unknown-handle is a hard error (PYNE silently no-ops); column/row bounds enforced (PYNE clamps). No GC cap (`max_tables_count` not modeled). |
-| Plot family (`src/eval/plots.rs`) | **Implemented (recording only)** | `plot`, `plotshape`, `plotchar`, `plotcandle`, `plotbar`, `hline`, `fill`, `bgcolor`, `barcolor`, `alertcondition` — all **record-only**; nothing is rendered. `request.security` exists as a **stub returning an `na` series** (`src/eval/plots.rs:634`). `plotarrow` and `plot.linestyle_dashed/dotted/solid` missing. |
+| Plot family (`src/eval/plots.rs`) | **Implemented (recording only)** | `plot`, `plotshape`, `plotchar`, `plotcandle`, `plotbar`, `hline`, `fill`, `bgcolor`, `barcolor`, `alertcondition` — all **record-only**; nothing is rendered. `plotarrow` and `plot.linestyle_dashed/dotted/solid` missing. |
+| Requests (`src/eval/request.rs`) | **Implemented (provider contract)** | All 10 implemented `request.*` names route through `RequestProvider` (default `NoopRequestProvider` → `na`); barmerge alignment for `security`, per-bar arrays for `security_lower_tf`, `FundamentalKind` scalars, `seed`. `footprint` is `na` (host_dependent). Both engines. |
 | Library/imports (`src/library.rs`, slice 9a) | **Implemented, local-FS only** | `import ns/name/version [as alias]` resolved from `EvalOptions::library_paths` as `<path>/<ns>/<name>/<version>.pine`; first match wins; no registry, no network. `export` functions/types/variables round-trip through `EvalOutput.exports`. Library `var` state is per-import via the caller's session. Documented divergences (na propagation, etc.) in GLOSSARY/okf log. |
 | Parameter sweeps (`src/sweep.rs`) | **Implemented** | `sweep_ir` (sequential) and `sweep_ir_parallel` (rayon, `parallel` feature); input overrides keyed by title; parity with sequential path tested (`tests/sweep*.rs`). |
 | JIT strategy shim | **Partial** | `entry`/`close` only in tier 1; `exit` forces VM (by design). `strategy.*` reads are VM-side. |
@@ -75,7 +77,7 @@ names (`sma`, `abs`, …); this engine deliberately does **not** register bare a
 (Pine v6 style namespaces required, except the bare set below). Bare `plot`/`input`/etc.
 that are namespaced in PYNE-but-also-bare are counted once under their namespace.
 
-**Totals: 315 / 942 names implemented (33.4%); plus 4 stubs; 394 missing, 34 host_dependent, 195 out_of_scope. 942 = 315 + 4 + 394 + 34 + 195. `parity/gaps.json` is the authoritative machine-readable classification; `parity_manifest.py --check` enforces it.**
+**Totals: 325 / 942 names implemented (34.5%); plus 3 stubs; 394 missing, 25 host_dependent, 195 out_of_scope. 942 = 325 + 3 + 394 + 25 + 195. `parity/gaps.json` is the authoritative machine-readable classification; `parity_manifest.py --check` enforces it.**
 
 Counting includes PYNE's namespace tokens where the engine registers the same namespace (e.g. bare `ta`, `strategy`); the engine's own extras (e.g. `ta.stdev.p`, `hline.style_*`, the `shape`/`location`/`size`/`text`/`display`/constant namespaces, which PYNE folds at compile time and never registers) are not counted. The four registered-but-unimplemented entries above count as supported; treat them as missing in practice.
 
@@ -98,7 +100,7 @@ Counting includes PYNE's namespace tokens where the engine registers the same na
 | `polyline` | 14 | 0 | 14 |
 | `input` | 13 | 8 | 5 |
 | `map` | 11 | 0 | 11 |
-| `request` | 11 | 1 (stub) | 10 |
+| `request` | 11 | 10 | 1 |
 | `footprint` | 9 | 0 | 9 |
 | `ticker` | 9 | 0 | 9 |
 | `volume_row` | 8 | 0 | 8 |
@@ -115,13 +117,23 @@ PYNE *builtins* either — PYNE folds them at compile time — so they contribut
 942. The engine implements them (e.g. `barstate.*` 7 flags, `timeframe.*` 15 members,
 open-ended `currency.*`) and they are not counted in the supported total above.
 
-Slices 29a–29b (2026-11-30) added 31 builtins. 29b (14): bare v6 time intrinsics `timenow` (host wall clock, seconds), `time_close` (next bar's open; last bar + 86400 s — PYNE's documented host fallback, computed from the in-memory bars), `time_tradingday` (UTC midnight of the bar's day), `year`, `month`, `weekofyear` (ISO-8601), `dayofyear`, `dayofmonth`, `dayofweek` (Pine 1=Sunday..7=Saturday), `hour`, `minute`, `second`, `last_bar_index`, `last_bar_time` — all UTC, all full-history `Int` series in both engines (interpreter + IR `GLOBAL_SEEDS` tail), epoch **seconds** (PYNE: ms — global divergence), headless placeholder `Int(0)`. 29a (17): `math.tan`, `math.isfinite`, `math.round_to_mintick`, `str.trim`, `str.repeat`, `str.pos`, `str.join`, `str.format_time`, `str.match` (literal-pattern only — any regex metacharacter is a spanned error; no regex engine is vendored), `color.r/g/b/t`, `color.from_gradient`, `runtime.error`, `ta.cum`, `ta.roc`. Golden corpus 204→244 rows. `str.match` literal-only and the `str.format_time` single-pass tokenizer are documented divergences from PYNE (PYNE uses Python `re`; PYNE's format substitution corrupts text when a replacement contains a later trigger letter). `time` is now counted as implemented (engine provides it as a bar-seeded series global, not a registered builtin).
+Slice 29h (2026-11-30) added the full `request.*` namespace (10 of 11 implemented):
+a provider contract (`RequestProvider` in `src/eval/request.rs`, default `NoopRequestProvider` →
+`na`; tests use a recording mock). `request.security` does proper HTF/LTF barmerge alignment
+(`gaps_on/off`, `lookahead_on/off`, same-TF passthrough, same-symbol chart-bar resampling,
+foreign symbols via the provider); `request.security_lower_tf` returns per-bar arrays;
+`dividends`/`earnings`/`splits`/`financial`/`quandl`/`economic`/`currency_rate` map to
+`FundamentalKind` scalar lookups; `seed` reseeds the run PRNG; `footprint` stays `na`
+(host_dependent — needs a footprint object model). Divergences: expression-style
+(`request.security(..., close)`) works on chart bars only (same-symbol; foreign symbol ⇒ `na`),
+`lookahead_on` with a non-field expression is `na`, bar times are epoch seconds, and PYNE's
+HTF expression re-evaluation is not implemented. Slices 29a–29b (2026-11-30) added 31 builtins. 29b (14): bare v6 time intrinsics `timenow` (host wall clock, seconds), `time_close` (next bar's open; last bar + 86400 s — PYNE's documented host fallback, computed from the in-memory bars), `time_tradingday` (UTC midnight of the bar's day), `year`, `month`, `weekofyear` (ISO-8601), `dayofyear`, `dayofmonth`, `dayofweek` (Pine 1=Sunday..7=Saturday), `hour`, `minute`, `second`, `last_bar_index`, `last_bar_time` — all UTC, all full-history `Int` series in both engines (interpreter + IR `GLOBAL_SEEDS` tail), epoch **seconds** (PYNE: ms — global divergence), headless placeholder `Int(0)`. 29a (17): `math.tan`, `math.isfinite`, `math.round_to_mintick`, `str.trim`, `str.repeat`, `str.pos`, `str.join`, `str.format_time`, `str.match` (literal-pattern only — any regex metacharacter is a spanned error; no regex engine is vendored), `color.r/g/b/t`, `color.from_gradient`, `runtime.error`, `ta.cum`, `ta.roc`. Golden corpus 204→244 rows. `str.match` literal-only and the `str.format_time` single-pass tokenizer are documented divergences from PYNE (PYNE uses Python `re`; PYNE's format substitution corrupts text when a replacement contains a later trigger letter). `time` is now counted as implemented (engine provides it as a bar-seeded series global, not a registered builtin).
 
 ### Deliberately absent, by group (not exhaustive of individual names)
 
 - **Drawing/object model**: `box.*` (32), `polyline.*` (14), `linefill.*` (6), `chart.point.*` (5), `array.new_box/line/label/table/polyline/chart.point/*new*`, `label.set_point`, `line.set_first/second_point` — the engine has no chart-point or box model. `line.fill`, `line.all`, `label.all`, `table.all`, `table.merge_cells`, `line.copy`, `label.copy`, `table.copy` also absent.
 - **Data-window/derived data**: `map.*` (11), `matrix.*` (74) — no map/matrix values exist.
-- **Request**: `request.currency_rate/dividends/earnings/economic/financial/footprint/quandl/security_lower_tf/seed/splits` — absent; `request.security` exists but is a stub returning an `na` series (`src/eval/plots.rs:634`). No network/IO of any kind.
+- **Request**: all 10 remaining members implemented in 29c (`security`, `security_lower_tf`, `dividends`, `earnings`, `splits`, `financial`, `quandl`, `economic`, `currency_rate`, `seed`) via a host `RequestProvider` contract (default: `NoopRequestProvider` → `na`). `request.footprint` stays absent (no footprint object model). No network/IO of any kind in the engine itself.
 - **Order flow**: `footprint.*` (9), `volume_row.*` (8) — absent.
 - **Tickers/symbols**: `ticker.*` (9: `heikinashi`, `kagi`, `linebreak`, `modify`, `pointfigure`, `renko`, `standard`) — absent; `syminfo.*` is static host defaults (`AAPL`), not a live symbol source.
 - **Logging/alerts**: `log.*` (incl. `log.error`), `alert()` and `alert.freq_*` — absent (host-dependent, Phase 6); `alertcondition` is recorded but never fires. `runtime.error` is implemented (raises a spanned `EvalError`).
@@ -136,7 +148,7 @@ Slices 29a–29b (2026-11-30) added 31 builtins. 29b (14): bare v6 time intrinsi
 
 ## Missing features (engine level, not builtin-by-builtin)
 
-1. **`request.*` data**: no HTTP, no secondary/lower timeframe, no symbol/timeframe resolution. `request.security(...)` validates args and returns a per-bar `na` series (stub) — scripts depending on it compute garbage rather than erroring in bar 0 and na afterwards.
+1. **`request.*` data**: implemented via `RequestProvider` (see module docs) — but there is no production provider in-tree (hosts wire one; tests use a mock). Without a provider every request is `na`. `security_lower_tf` is untested against real LTF data; HTF resampling of arbitrary expressions (PYNE's HTF re-eval) is not implemented (field strings and same-symbol passthrough only).
 2. **Strategy exits**: no stop/limit/trailing orders, no `qty_percent` entry sizing, no bracket OCA engine, no commission/slippage/margin application (declaration kwargs are recorded, never applied), no `strategy.risk.*`, no per-trade detail accessors. `max_bars_back` etc. not modeled.
 3. **Collections beyond arrays**: no maps, no matrices (Pine v6 has both; PYNE implements both).
 4. **Drawing objects**: no box/polyline/linefill/chart.point; drawing records are recorded but there is no renderer (by design — host concern), and no `max_*_count` GC.
@@ -164,20 +176,21 @@ Slices 29a–29b (2026-11-30) added 31 builtins. 29b (14): bare v6 time intrinsi
 - Golden seeds: library-import seeding shares the caller's `random_seed`; import-time definition pass uses a throwaway seeded session.
 - `input.price`/`input.enum` absent; unknown `input.*` names are hard errors (PYNE drops unknown kwargs silently — our spec tables are explicit).
 - `array.new*(na)` yields an empty array (PYNE parity); negative size is a hard error (PYNE soft-returns `[]`) — long-standing strict error.
-- `request.security` returns na series (stub) vs PYNE's actual cross-symbol evaluation.
+- `request.*` is provider-based: with `NoopRequestProvider` every request is `na` (PYNE bundles a mock feed; this engine ships none). `request.security` with a field-string expression matches PYNE's HTF alignment (`gaps`/`lookahead`); arbitrary expressions work same-TF / same-symbol only; foreign-symbol expressions are `na`; `lookahead_on` needs a field-string expression. HTF expression re-evaluation is not implemented. Times are epoch seconds (PYNE ms).
 - Time intrinsics (29b): engine bar time is epoch **seconds** (PYNE ms); `timenow` is host wall-clock seconds at run start (PYNE: host-seeded ms); `time_close` = next bar's open (last bar + 86400 s) instead of PYNE's host-dependent close; calendar parts are UTC (no tz database linked — PYNE falls back to UTC when `syminfo.timezone` is unset); `weekofyear` is ISO-8601; `dayofweek` uses the Pine convention (1=Sunday…7=Saturday); bare `timenow` et al. accept no arguments (PYNE also allows `year(time[, tz])` call forms — not ported yet); headless (bar-less) evaluation yields `Int(0)` placeholders.
 
 ## Deliberate limitations (file:line evidence)
 
 | Limitation | Evidence |
 |---|---|
-| `request.security` stub returns per-bar `na` series | `src/eval/plots.rs:632-634`; routed at `src/eval/mod.rs` (`request.security` tag) |
+| `request.footprint` — no footprint object model, always `na` | `src/eval/request.rs` (`call_footprint`); classified `host_dependent` in `parity/gaps.json` |
+| `request.security` complex expressions (non-OHLCV) on HTF: `na`; same-TF/same-symbol passthrough only | `src/eval/request.rs` (`call_security`) — documented, PYNE re-evaluates on HTF bars instead |
 | `strategy.order`, `strategy.cancel`, `strategy.cancel_all` registered but hard-error | `src/eval/strategy.rs:905-911` (`member`), `:852-857` (`member_known`), `:1305-1310` |
 | `strategy.exit` `trail_price`/`trail_points`/`trail_offset` rejected | `src/eval/strategy.rs:1409-1425` |
 | `strategy.entry` `limit`/`stop`/`qty_percent` rejected | `src/eval/strategy.rs:1470-1485` |
 | `strategy.{attr}` anything beyond the supported set → error listing supported set | `src/eval/strategy.rs:905-912` |
 | `input.price` / `input.enum` not implemented; unknown input kwargs hard-error | `src/eval/builtins.rs:2550-2575` (comment), `input_kwarg_order` |
-| `request.*` other than `security` → unknown-member error | `src/eval/builtins.rs:1328-1340` |
+| `request.*` beyond the 11 known members → unknown-member error listing the supported set | `src/eval/builtins.rs` (`namespace_member`, `request` arm) |
 | IR: `export type` unsupported | `src/ir/lower.rs:731-736` |
 | IR: `enum` declarations unsupported | `src/ir/lower.rs:790-795` |
 | IR: for-in destructuring unsupported | `src/ir/lower.rs:1812-1818`; non-array for-in errors `src/ir/vm.rs:1495` |
@@ -212,8 +225,8 @@ Slices 29a–29b (2026-11-30) added 31 builtins. 29b (14): bare v6 time intrinsi
 
 | Command | Result |
 |---|---|
-| `cargo test` (default features) | **2009 passed, 0 failed, 0 ignored** |
-| `cargo test --all-features` | **2080 passed, 0 failed, 3 ignored** (all 3 are `#[ignore]` timing gates: `parallel_scaling_100x10k`, `phase7b_probe_3x3_10k_bars`, `phase7c_probe_3x3_10k_bars`) |
+| `cargo test` (default features) | **2040 passed, 0 failed, 0 ignored** |
+| `cargo test --all-features` | **2111 passed, 0 failed, 3 ignored** (all 3 are `#[ignore]` timing gates: `parallel_scaling_100x10k`, `phase7b_probe_3x3_10k_bars`, `phase7c_probe_3x3_10k_bars`) |
 | `cargo test --all-features --test jit_strategy_parity` (×3 after fix) | 5 passed each |
 | `./scripts/verify.sh all` | exit 0 — 5 steps passed, 1 skipped (no typecheck command configured) |
 
@@ -222,7 +235,7 @@ Before the test-only mutex fix, one `--all-features` run observed `jit_strategy_
 ## Top follow-ups (suggested cards, not started)
 
 1. **Strategy remainder**: `strategy.order/cancel/cancel_all`, stop/limit/trailing exits, trade-detail accessors, risk sizing, commissions/slippage/margin.
-2. **`request.*`**: at minimum `request.security` with real secondary-series plumbing, or scope it explicitly out of the v6 contract.
+2. **`request.footprint`**: implement the footprint/`volume_row` object model (Phase 6) or scope it out explicitly; everything else in `request.*` shipped in slice 29h.
 3. **`ta.*` standard-indicator gap** (`adx`, `cci`, `dema`, `hma`, `kama`, `mfi`, `obv`, `tema`, `vwap`, `willr`, …) — pick the TradingView-documented v6 set. (`cum`/`roc` landed in slice 29a.)
 4. **`array.*` completion**: `sort/sort_indices/slice/range/indexof/lastindexof/binary_search/every/some/concat/reverse/percentile_*`, `abs`.
 5. ~~**`str.*` tail**~~ — done in slice 29a (`format_time`, `join`, `pos`, `repeat`, `trim`, `match` literal-only).

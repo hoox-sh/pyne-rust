@@ -177,7 +177,16 @@ plotbar	implemented
 plotcandle	implemented
 plotchar	implemented
 plotshape	implemented
-request.security	stub
+request.currency_rate	implemented
+request.dividends	implemented
+request.earnings	implemented
+request.economic	implemented
+request.financial	implemented
+request.quandl	implemented
+request.security	implemented
+request.security_lower_tf	implemented
+request.seed	implemented
+request.splits	implemented
 runtime.error	implemented
 second	implemented
 str.contains	implemented
@@ -301,7 +310,7 @@ table.set_border_width	implemented
 table.set_frame_color	implemented
 table.set_frame_width	implemented
 table.set_position	implemented
-time	implemented	provided as bar-seeded series global, not a registered builtin
+time	implemented
 time_close	implemented
 time_tradingday	implemented
 timeframe.change	implemented

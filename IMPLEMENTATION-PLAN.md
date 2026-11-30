@@ -16,13 +16,13 @@ Non-goals: bit-exact reproduction of PYNE internals (e.g. its Python object mode
 | Measure | Value |
 |---|---|
 | PYNE registered builtins (pynescript 0.7.6, `BuiltinEvaluator._build_builtin_map()`) | 942 |
-| Implemented | 315 (as of slice 29b; includes `time`, provided as a bar-seeded series global) |
-| Stub | 4 (`request.security`, `strategy.order`, `strategy.cancel`, `strategy.cancel_all`) |
+| Implemented | 325 (as of slice 29h; includes `time`, provided as a bar-seeded series global) |
+| Stub | 3 (`strategy.order`, `strategy.cancel`, `strategy.cancel_all`) |
 | Missing (phased 1–7) | 394 |
-| Host-dependent | 34 (`request.*` 10, `footprint.*` 9, `volume_row.*` 8, `log.*` 3, `alert`/`alert.freq_*` 4) |
+| Host-dependent | 25 (`footprint.*` 9, `volume_row.*` 8, `log.*` 3, `alert`/`alert.freq_*` 4, `request.footprint` 1) |
 | Out of scope | 195 (v3/v4-era bare aliases, e.g. `sma`, `abs` — engine is Pine-v6-namespaced) |
-| Check: 315 + 4 + 394 + 34 + 195 = 942 | machine-checked by `parity_manifest.py --check` |
-| Test suite | `cargo test` 2009 passed/0 failed; `--all-features` 2080/0/3 ignored (timing gates) |
+| Check: 325 + 3 + 394 + 25 + 195 = 942 | machine-checked by `parity_manifest.py --check` |
+| Test suite | `cargo test` 2040 passed/0 failed; `--all-features` 2111/0/3 ignored (timing gates) |
 | Smoke corpus | not runnable here (`/tmp/pyne-libs` absent); last recorded 19/20 |
 
 Verification gates that must stay green on every slice:
@@ -93,7 +93,7 @@ Acceptance: record-model parity with line/label/table discipline (records in `Ev
 - `ticker.*` (9): **pure string builders** (`ticker.new/modify/heikinashi/renko/kagi/linebreak/pointfigure/standard/inherit`) — implementable now; not actually host-dependent. Pulled first.
 - `runtime.error` — done in 29a.
 - `log.*` (3) and `alert` (+ `alert.freq_*`, 4): decide with owner — either (a) record into `EvalOutput` like `alertcondition` (implementable now, ~1 slice), or (b) leave `host_dependent`. **Recommendation: (a)** — record-only is consistent with the plotting model; `alert()` frequency gating stays a host concern and is documented.
-- `request.*` (10): needs a **data-provider contract** (trait on `EvalOptions`: `fn security(symbol, timeframe, expr_series) -> Series` + symbol/timezone metadata). Without an agreed contract, these stay stubbed. Draft the contract in `docs` (other seat) or a design note; do not fake data.
+- `request.*`: **delivered in slice 29h.** `RequestProvider` trait on `EvalOptions::request_provider` (default `NoopRequestProvider` → `na`); `request.security` implements HTF barmerge alignment (`gaps_on/off`, `lookahead_on/off`, same-TF passthrough, same-symbol chart resampling, foreign symbols via provider bars, bucket alignment); `request.security_lower_tf` returns per-bar arrays; fundamentals map to `FundamentalKind` scalars; `request.seed` reseeds the run PRNG; `request.footprint` stays `host_dependent` (no footprint object model). Divergences: no HTF expression re-evaluation (field strings + same-symbol passthrough only), seconds not milliseconds, `lookahead_on` requires a field string.
 - `footprint.*`, `volume_row.*` (17): require a footprint/bid-ask feed; without it, nothing honest to compute. Stay `host_dependent`.
 
 ### Phase 7 — IR/JIT, language residue, release
@@ -133,6 +133,7 @@ Acceptance: record-model parity with line/label/table discipline (records in `Ev
 | 5 | 29e | `ta.hma`, `ta.dema`, `ta.tema`, `ta.kama` | both engines; f64-vs-PYNE tolerance documented |
 | 6 | 29f | `ta.cci`, `ta.mfi`, `ta.roc` follow-ups: `ta.percentrank`, `ta.variance`, `ta.correlation` | both engines; corpus ranking |
 | 7 | 29g | bare `iff`, `string` (v6 bare), `offset` | golden rows; docs |
+| 7a | **29h (delivered 2026-11-30)** | `request.*` provider contract + full namespace (`security` with HTF barmerge (`gaps`/`lookahead`), `security_lower_tf`, `dividends`/`earnings`/`splits`/`financial`/`quandl`/`economic`/`currency_rate`, `seed`; `footprint` stays host_dependent) | both engines; mock provider; 10/11 implemented |
 | 8 | 30a | strategy Wave 3a: trade-record plumbing (entry/exit ids/times/prices/commission tracking, max_drawdown/runup state) | strategy scenario tests; IR unaffected |
 | 9 | 30b | strategy Wave 3b: `closedtrades.*`/`opentrades.*` accessors (~18 names) | both engines |
 | 10 | 30c | strategy Wave 3c: aggregates (`avg_trade*`, `grossprofit*`, `grossloss*`, `netprofit_percent`, `max_drawdown*`, `max_runup*`, `leverage`) | both engines |
@@ -143,4 +144,4 @@ Not met yet. Required: (1) Phases 1, 2, 4 complete, 3 complete or explicitly des
 
 ## Changelog
 
-- 2026-11-30: initial plan; Phase 0 delivered (manifest + gate, `verify.sh` integration). Slice 29b delivered (14 bare time intrinsics). Slice 29a delivered (17 names): math.tan/isfinite/round_to_mintick, str.trim/repeat/pos/join/format_time/match*, color.r/g/b/t/from_gradient, runtime.error, ta.cum, ta.roc. Accounting note: `time` counted as implemented; stubs split out of "implemented". `str.match` is literal-only (regex metacharacters are a spanned error) — no regex crate is vendored. `str.format_time` uses a single-pass tokenizer (PYNE's sequential `str.replace` corrupts text when a replacement contains a later trigger letter, e.g. "April" + token `a`); documented divergence.
+- 2026-11-30: initial plan; Phase 0 delivered (manifest + gate, `verify.sh` integration). Slice 29h delivered (request.* provider contract; 10 of 11 names; `request.security` barmerge alignment; 325/942 implemented, 3 stubs, 25 host_dependent). Slice 29b delivered (14 bare time intrinsics). Slice 29a delivered (17 names): math.tan/isfinite/round_to_mintick, str.trim/repeat/pos/join/format_time/match*, color.r/g/b/t/from_gradient, runtime.error, ta.cum, ta.roc. Accounting note: `time` counted as implemented; stubs split out of "implemented". `str.match` is literal-only (regex metacharacters are a spanned error) — no regex crate is vendored. `str.format_time` uses a single-pass tokenizer (PYNE's sequential `str.replace` corrupts text when a replacement contains a later trigger letter, e.g. "April" + token `a`); documented divergence.

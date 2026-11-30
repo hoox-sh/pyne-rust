@@ -3,9 +3,9 @@
  "pyne_version": "0.7.6",
  "registry": "parity/pyne-builtins-0.7.6.txt",
  "totals": {
-  "implemented": 315,
-  "stub": 4,
-  "host_dependent": 34,
+  "implemented": 325,
+  "stub": 3,
+  "host_dependent": 25,
   "out_of_scope": 195,
   "missing": 394,
   "total": 942
@@ -5224,52 +5224,52 @@
   {
    "name": "request.currency_rate",
    "namespace": "request",
-   "status": "host_dependent",
-   "phase": 6,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 15,
    "corpus_occurrences": 18,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "request.dividends",
    "namespace": "request",
-   "status": "host_dependent",
-   "phase": 6,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 28,
    "corpus_occurrences": 39,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "request.earnings",
    "namespace": "request",
-   "status": "host_dependent",
-   "phase": 6,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 32,
    "corpus_occurrences": 44,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "request.economic",
    "namespace": "request",
-   "status": "host_dependent",
-   "phase": 6,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 10,
    "corpus_occurrences": 11,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "request.financial",
    "namespace": "request",
-   "status": "host_dependent",
-   "phase": 6,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 39,
    "corpus_occurrences": 94,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "request.footprint",
@@ -5284,17 +5284,17 @@
   {
    "name": "request.quandl",
    "namespace": "request",
-   "status": "host_dependent",
-   "phase": 6,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 14,
    "corpus_occurrences": 19,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "request.security",
    "namespace": "request",
-   "status": "stub",
+   "status": "implemented",
    "phase": null,
    "priority": "P0",
    "corpus_files": 1516,
@@ -5304,32 +5304,32 @@
   {
    "name": "request.security_lower_tf",
    "namespace": "request",
-   "status": "host_dependent",
-   "phase": 6,
+   "status": "implemented",
+   "phase": null,
    "priority": "P1",
    "corpus_files": 118,
    "corpus_occurrences": 187,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "request.seed",
    "namespace": "request",
-   "status": "host_dependent",
-   "phase": 6,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 16,
    "corpus_occurrences": 31,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "request.splits",
    "namespace": "request",
-   "status": "host_dependent",
-   "phase": 6,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 25,
    "corpus_occurrences": 37,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "rising",
@@ -8879,7 +8879,7 @@
    "priority": "P0",
    "corpus_files": 3342,
    "corpus_occurrences": 15175,
-   "note": "provided as bar-seeded series global, not a registered builtin"
+   "note": ""
   },
   {
    "name": "time_close",

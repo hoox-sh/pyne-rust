@@ -366,7 +366,7 @@ fn calendar_id(ms: f64, tf: &str) -> Option<i64> {
 }
 
 /// `_period_id`: calendar id for bare D/W/M, else fixed-width bucket id.
-fn period_id(t_secs: f64, tf: &str) -> Option<i64> {
+pub(crate) fn period_id(t_secs: f64, tf: &str) -> Option<i64> {
     let ms = normalize_ms(t_secs)?;
     if is_calendar_tf(tf) {
         return calendar_id(ms, tf);

@@ -17,16 +17,7 @@ footprint.val	host_dependent	6	needs an external data provider / host alert deli
 log.error	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
 log.info	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
 log.warning	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
-request.currency_rate	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
-request.dividends	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
-request.earnings	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
-request.economic	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
-request.financial	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
 request.footprint	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
-request.quandl	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
-request.security_lower_tf	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
-request.seed	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
-request.splits	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
 volume_row.buy_volume	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
 volume_row.delta	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope
 volume_row.down_price	host_dependent	6	needs an external data provider / host alert delivery; no chart data in scope

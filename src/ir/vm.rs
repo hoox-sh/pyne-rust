@@ -487,8 +487,9 @@ impl<'m> Vm<'m> {
                                 stack.push(v);
                                 continue;
                             }
-                            if *tag == "request.security" {
-                                let v = crate::eval::request_security(
+                            if crate::eval::request::is_request_tag(tag) {
+                                let v = crate::eval::request::call_request(
+                                    tag,
                                     positional.into_owned(),
                                     named,
                                     span,
