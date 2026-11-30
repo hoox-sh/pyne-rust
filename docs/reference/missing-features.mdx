@@ -36,22 +36,22 @@ audit plus `src/`, `docs/port/PLAN.md`, and `okf/log.md`.
 
 ## Live parity snapshot
 
-Against PYNE 0.7.6's **942** registered builtins, **315** are implemented,
-**4** are registered-but-stubbed (`request.security`, `strategy.order`,
-`strategy.cancel`, `strategy.cancel_all`), **394** are missing, **34** are
-host-dependent, and **195** are out of scope. The full 394-name list lives in
+Against PYNE 0.7.6's **942** registered builtins, **325** are implemented,
+**3** are registered-but-stubbed (`strategy.order`, `strategy.cancel`,
+`strategy.cancel_all`), **394** are missing, **25** are host-dependent, and
+**195** are out of scope. The full 394-name list lives in
 [`PARITY.md`](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md); this
 table is the per-namespace headline.
 
 | Namespace | Supported / PYNE | Missing |
 | --- | ---: | ---: |
 | `ta` | 38 / 165 | 127 |
-| `strategy` | 35 / 94 | 59 |
+| `strategy` | 35 / 94 (32 implemented + 3 stubs) | 59 |
 | `matrix` | 0 / 74 | 74 |
 | `array` | 32 / 68 | 36 |
 | `box` | 0 / 31 | 31 |
 | `map` | 0 / 11 | 11 |
-| `request` | 1 stub / 11 | 10 |
+| `request` | 11 / 11 (10 implemented + `footprint` host-dependent) | 0 |
 | `label` | 25 / 28 | 3 |
 | `table` | 24 / 26 | 2 |
 

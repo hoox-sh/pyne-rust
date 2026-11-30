@@ -14,12 +14,12 @@ is the bug.
 - **0.1.0**, pre-1.0. The public API is not frozen. It is **not** full Pine v6
   and not drop-in compatible with PYNE for real scripts.
 - **Parity:** [`PARITY.md`](PARITY.md) is the authoritative audit. Against PYNE
-  0.7.6's **942** registered builtins: **315 implemented**, **4
-  registered-but-stubbed** (`request.security`, `strategy.order`,
-  `strategy.cancel`, `strategy.cancel_all`), **394 missing**, **34
-  host-dependent**, and **195 out of scope**.
-- **Tests:** **2,009 passed / 0 failed / 0 ignored** in the default feature set;
-  **2,080 passed / 0 failed / 3 ignored** with `--all-features` (the ignored
+  0.7.6's **942** registered builtins: **325 implemented**, **3
+  registered-but-stubbed** (`strategy.order`, `strategy.cancel`,
+  `strategy.cancel_all`), **394 missing**, **25 host-dependent**, and **195 out
+  of scope**.
+- **Tests:** **2,040 passed / 0 failed / 0 ignored** in the default feature set;
+  **2,111 passed / 0 failed / 3 ignored** with `--all-features` (the ignored
   tests are opt-in timing gates).
 - **Smoke corpus:** not runnable in the current environment (local library
   mirror absent); the last recorded run was **19/20** on 2026-11-30.

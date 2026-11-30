@@ -52,8 +52,8 @@ AUTHORITY
 
 NUMBERS (working tree 2026-11-30)
 - Crate pyne 0.1.0; Rust 1.95.0; edition 2021.
-- Builtin parity: 315 / 942 PYNE 0.7.6 registered builtins implemented; 4 registered-but-stubbed; 394 missing; 34 host-dependent; 195 out of scope.
-- Default tests: 2,009 passed / 0 failed / 0 ignored. --all-features: 2,080 passed / 0 failed / 3 ignored (opt-in timing gates).
+- Builtin parity: 325 / 942 PYNE 0.7.6 registered builtins implemented; 3 registered-but-stubbed; 394 missing; 25 host-dependent; 195 out of scope.
+- Default tests: 2,040 passed / 0 failed / 0 ignored. --all-features: 2,111 passed / 0 failed / 3 ignored (opt-in timing gates).
 - Goldens: 14 lexer fixtures (1,011 token rows), 30 AST fixtures, 169 scalar cases, 244 builtin cases.
 - Smoke corpus: not runnable in this environment (the local library mirror is absent); last recorded run 19/20 on 2026-11-30 (500 rows, 20 bench rows, 1 Markdown row excluded).
 - License: AGPL-3.0-or-later OR LicenseRef-Commercial.
