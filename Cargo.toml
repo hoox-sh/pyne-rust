@@ -10,15 +10,17 @@ rust-version = "1.95.0"
 parallel = ["dep:rayon"]
 # Phase 6b spike: JIT (Cranelift) backend. Default OFF; mirrors `parallel`.
 # Never enable for untrusted scripts (see .oo/perf/phase6a-compiled-backend.md §7.3).
-jit = ["dep:cranelift-codegen", "dep:cranelift-jit", "dep:cranelift-module", "dep:cranelift-frontend", "dep:cranelift-native"]
+jit = ["dep:cranelift-codegen", "dep:cranelift-jit", "dep:cranelift-module", "dep:cranelift-frontend", "dep:cranelift-native", "dep:target-lexicon"]
 
 [dependencies]
 rayon = { version = "1", optional = true }
-cranelift-codegen = { version = "=0.135.10", optional = true, default-features = false, features = ["std", "x86"] }
+cranelift-codegen = { version = "=0.135.10", optional = true, default-features = false, features = ["std", "x86", "arm64"] }
 cranelift-jit = { version = "=0.135.10", optional = true }
 cranelift-module = { version = "=0.135.10", optional = true }
 cranelift-frontend = { version = "=0.135.10", optional = true }
 cranelift-native = { version = "=0.135.10", optional = true }
+# Same version cranelift uses; used by the ISA unit tests.
+target-lexicon = { version = "=0.13.6", optional = true }
 
 [dev-dependencies]
 criterion = "0.8.2"

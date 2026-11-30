@@ -635,6 +635,7 @@ dependencies = [
  "cranelift-native",
  "criterion",
  "rayon",
+ "target-lexicon",
 ]
 
 [[package]]

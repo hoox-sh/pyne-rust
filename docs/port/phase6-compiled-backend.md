@@ -151,7 +151,18 @@ default-off; no 50M/s claim; the VM is the reference and the fallback for
 untrusted code.** aarch64 is not built or tested (see audit §5).
 
 `scripts/verify-features.sh` runs fmt + `clippy -D warnings` + tests for the
-four feature combos (default, `jit`, `parallel`, `jit,parallel`).
+four feature combos (default, `jit`, `parallel`, `jit,parallel`). A
+`scripts/check-aarch64.sh` companion runs the cross-compile check
+(`cargo check --target aarch64-unknown-linux-gnu [--features jit]`) when the
+aarch64 rustup target is installed and skips cleanly otherwise.
+
+**aarch64 (phase 8b):** the `arm64` cranelift backend is compiled in and the
+aarch64 cross-check passes. ISA selection is by compilation target
+(`Triple::host()` == `$TARGET`), so cross-built binaries get the aarch64
+backend; per-CPU features are detected at process start on the machine the
+binary runs on. The JIT has **never executed on aarch64** — no qemu, no
+cross-linker, no hardware here; compile-checked only until CI provides a
+runner. See `docs/port/phase8a-hardening.md` §5.
 
 ## Compiler flags (recorded)
 

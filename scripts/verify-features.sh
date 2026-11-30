@@ -27,6 +27,10 @@ for entry in "${combos[@]}"; do
         summary=1
     fi
 done
+# Phase 8b: aarch64 cross-check when the target is installed (clean skip otherwise)
+if [ -x "$(dirname "${BASH_SOURCE[0]}")/check-aarch64.sh" ]; then
+    "$(dirname "${BASH_SOURCE[0]}")/check-aarch64.sh" || summary=1
+fi
 echo "=========================================================="
 if [ $summary -eq 0 ]; then
     echo "[verify-features] fmt check"
