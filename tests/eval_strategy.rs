@@ -359,14 +359,15 @@ strategy.exit("X", "from", trail_offset=5)
 }
 
 #[test]
-fn strategy_order_is_not_implemented() {
+fn strategy_order_is_implemented() {
     let src = r#"
 strategy("t")
-strategy.order("X", strategy.long)
+if bar_index == 0
+    strategy.order("X", strategy.long)
 "#;
-    let msg = run_err(src);
-    assert!(msg.contains("strategy.order"), "{msg}");
-    assert!(msg.contains("not implemented"), "{msg}");
+    let out = run(src);
+    let st = out.strategy.expect("strategy result");
+    assert_eq!(st.open_trades, 1);
 }
 
 #[test]

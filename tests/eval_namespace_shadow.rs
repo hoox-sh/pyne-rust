@@ -194,15 +194,15 @@ fn member_values_are_the_real_namespace_values() {
     );
 }
 
-// ─────────────── strategy: known-but-unimplemented members ────────────────
+// ─────────────────── strategy: implemented calls under shadow ──────────────
 
 #[test]
-fn strategy_known_but_unimplemented_members_error_through_a_shadow() {
-    // order/cancel/cancel_all are registered builtins in PYNE (they resolve,
-    // then fail as "not implemented"); a shadowing local must not hide that.
-    let (a, b) = both_err("strategy = 42\nstrategy.order\n");
-    assert!(a.contains("not implemented"), "{a}");
-    assert!(b.contains("not implemented"), "{b}");
+fn strategy_implemented_call_resolves_through_a_shadow() {
+    // order is a registered builtin and now implemented (slice 30a); a
+    // shadowing local must not hide the qualified namespace member.
+    let (a, b) = both("strategy = 42\nstrategy.order\n");
+    assert_eq!(a, Value::Builtin("strategy.order"));
+    assert_eq!(b, Value::Builtin("strategy.order"));
 }
 
 #[test]

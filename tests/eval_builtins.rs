@@ -711,12 +711,18 @@ fn strategy_unknown_members_error() {
 }
 
 #[test]
-fn strategy_unsupported_calls_error_clearly() {
-    // exit/order/cancel: order/cancel are recognized but not implemented;
-    // exit *is* implemented (as a call), so only order/cancel error here.
-    for src in ["strategy.order\n", "strategy.cancel\n"] {
-        let err = run_err(src);
-        assert!(err.message.contains("not implemented"), "{src:?} -> {err}");
+fn strategy_calls_resolve_to_builtins() {
+    // order/cancel/cancel_all are implemented (slice 30a): bare member
+    // access resolves to the builtin tag instead of erroring.
+    for (src, tag) in [
+        ("strategy.order\n", "strategy.order"),
+        ("strategy.cancel\n", "strategy.cancel"),
+        ("strategy.cancel_all\n", "strategy.cancel_all"),
+    ] {
+        match run(src) {
+            Value::Builtin(t) => assert_eq!(t, tag),
+            other => panic!("{src:?} -> {other:?}"),
+        }
     }
 }
 

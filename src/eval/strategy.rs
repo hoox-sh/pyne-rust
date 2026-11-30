@@ -5,8 +5,16 @@
 //!
 //! Scope (deliberately narrow):
 //! - `strategy.entry` / `strategy.close` / `strategy.close_all` — **market**
-//!   orders only. `strategy.order`, `strategy.cancel`, `strategy.cancel_all`
-//!   and anything else answer with a clear "not implemented" [`EvalError`],
+//!   orders only.
+//! - `strategy.order` — raw market/limit/stop/stop-limit orders with optional
+//!   OCA (`cancel` / `reduce`) groups. Raw fills are **net** orders: an
+//!   opposite position is covered first and only the leftover opens (unlike
+//!   `strategy.entry`, which target-positions). A missing `qty` resolves from
+//!   the declaration's default order size; an invalid direction or qty is a
+//!   silent no-op (PYNE `invalid_direction` / `invalid_qty`).
+//! - `strategy.cancel(id)` / `strategy.cancel_all()` — drop resting orders by
+//!   exact id / wholesale. Unknown ids are a no-op (PYNE).
+//! - Anything else answers with a clear "not implemented" [`EvalError`],
 //!   never a panic and never a silent no-op.
 //! - `strategy.exit` — `stop` / `limit` absolute prices and/or
 //!   `loss` / `profit` in **ticks** (`ticks * MINTICK` = 0.01, the PYNE
@@ -67,8 +75,8 @@
 //! Out of scope (documented divergences from PYNE): commission (all fills are
 //! commission-free; the declaration kwargs `commission_type`/`commission_value`
 //! are recorded but not applied), slippage, margin, trailing stops,
-//! `qty_percent` on entries, cross-exit OCA groups, and
-//! pyramiding beyond PYNE's `pyramiding = 0` default
+//! `qty_percent` on entries, OCA groups spanning `strategy.exit` and raw
+//! orders, and pyramiding beyond PYNE's `pyramiding = 0` default
 //! (same-direction re-entry while in position is dropped at placement;
 //! same-bar entries placed while flat merge VWAP like PYNE's single-leg
 //! merge). `pyramiding > 0` appends legs up to the declared cap. Pine's
@@ -80,7 +88,6 @@
 //! [`strategy.position_avg_price`] reads `na` while flat. `position_size` is
 //! signed (+long / −short) and `0` while flat.
 
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::{Env, EvalError, Series, Slot, Value};
@@ -193,6 +200,9 @@ enum OrderKind {
     Limit,
     /// Fill when the bar's range crosses `stop_price` (stop exits).
     Stop,
+    /// Stop-limit: activate at `stop_price`, fill at `limit_price` only when
+    /// the bar still trades through it (PYNE `stop-limit`).
+    StopLimit,
 }
 
 #[derive(Debug)]
@@ -208,14 +218,21 @@ struct PendingOrder {
     /// `Long` = buy side, `Short` = sell side.
     direction: Direction,
     /// `true` for `strategy.entry` (closes an opposing position first),
-    /// `false` for exits/closes (reduce only).
+    /// `false` for exits/closes (reduce only) and raw orders.
     is_entry: bool,
+    /// `true` for `strategy.order`: cover an opposite position first, open
+    /// the leftover (a net order); same-direction fills merge like entries.
+    is_raw: bool,
     kind: OrderKind,
     limit_price: Option<f64>,
     stop_price: Option<f64>,
-    /// OCA-cancel group: when one order in the group fills, the rest are
-    /// dropped. The exit id for two-leg brackets; `None` otherwise.
+    /// OCA group: when one order in the group fills, siblings are cancelled
+    /// or reduced. Exit brackets share a cancel group; `strategy.order` may
+    /// name its own group.
     oca: Option<Rc<str>>,
+    /// `true` = `strategy.oca.reduce` (subtract the filled qty from
+    /// siblings); `false` = `strategy.oca.cancel` (drop siblings on fill).
+    oca_reduce: bool,
     /// Leg filter inherited from `strategy.exit(from_entry=…)`.
     from_entry: Option<Rc<str>>,
     qty: f64,
@@ -390,26 +407,20 @@ impl StrategyState {
         low: f64,
         close: f64,
     ) {
-        // OCA groups that produced a fill this bar; sibling legs are dropped.
-        let mut oca_hit: HashSet<Rc<str>> = HashSet::new();
         let mut orders = std::mem::take(&mut self.pending);
         let mut unfilled = std::mem::take(&mut self.pending_scratch);
         unfilled.clear();
-        for order in orders.drain(..) {
+        while !orders.is_empty() {
+            let order = orders.remove(0);
             // An order placed this bar must not fill this bar.
             if order.placed_bar == bar_index {
                 unfilled.push(order);
                 continue;
             }
-            // OCA sibling already filled earlier in this loop: cancelled.
-            if let Some(group) = &order.oca {
-                if oca_hit.contains(group) {
-                    continue;
-                }
-            }
             // Exit orders are reduce-only: they may only fill against a
-            // position they reduce. (Entries always get their own path.)
-            if !order.is_entry {
+            // position they reduce. (Entries and raw orders get their own
+            // path: both may open.)
+            if !order.is_entry && !order.is_raw {
                 let signed = self.signed_size();
                 let reduces = match order.direction {
                     Direction::Short => signed > 0.0,
@@ -423,7 +434,9 @@ impl StrategyState {
             }
             match self.trigger_fill(&order, open, high, low) {
                 Some(fill_price) => {
-                    let oca = order.oca.clone();
+                    let group = order.oca.clone();
+                    let reduce = order.oca_reduce;
+                    let filled_qty = order.qty;
                     self.fill_order(
                         order,
                         FillCtx {
@@ -432,17 +445,16 @@ impl StrategyState {
                             bar_time,
                         },
                     );
-                    if let Some(group) = oca {
-                        oca_hit.insert(group);
+                    if let Some(group) = group {
+                        if reduce {
+                            reduce_oca(&mut orders, &mut unfilled, &group, filled_qty);
+                        } else {
+                            cancel_oca(&mut orders, &mut unfilled, &group);
+                        }
                     }
                 }
                 None => unfilled.push(order),
             }
-        }
-        if !oca_hit.is_empty() {
-            // A sibling filled earlier this bar; drop still-resting siblings
-            // of that group (they were already pushed to `unfilled`).
-            unfilled.retain(|o| o.oca.as_ref().is_none_or(|g| !oca_hit.contains(g)));
         }
         self.pending_scratch = orders;
         self.pending = unfilled;
@@ -547,6 +559,15 @@ impl StrategyState {
                     Direction::Flat => None,
                 }
             }
+            OrderKind::StopLimit => {
+                let stop = order.stop_price?;
+                let limit = order.limit_price?;
+                match order.direction {
+                    Direction::Long => (high >= stop && low <= limit).then_some(limit),
+                    Direction::Short => (low <= stop && high >= limit).then_some(limit),
+                    Direction::Flat => None,
+                }
+            }
         }
     }
 
@@ -558,6 +579,8 @@ impl StrategyState {
             Direction::Long | Direction::Short => {
                 if order.is_entry {
                     self.fill_entry(order, ctx);
+                } else if order.is_raw {
+                    self.fill_raw(order, ctx);
                 } else {
                     let exit_id = match &order.exit_id {
                         Some(id) => id.clone(),
@@ -573,6 +596,27 @@ impl StrategyState {
                 }
             }
             Direction::Flat => {}
+        }
+    }
+
+    /// Raw `strategy.order` semantics (PYNE net order): cover an opposite
+    /// position up to the filled qty, then open only the leftover. Same
+    /// direction or flat behaves like an entry fill (VWAP merge / pyramid).
+    fn fill_raw(&mut self, order: PendingOrder, ctx: FillCtx) {
+        let want = order.direction;
+        if self.direction != Direction::Flat && self.direction != want {
+            let cover = order.qty.min(self.position_size());
+            if cover > 0.0 {
+                self.close_position(cover, ctx, &order.id, &order.comment, None);
+            }
+            let leftover = order.qty - cover;
+            if leftover > 1e-12 {
+                let mut rest = order;
+                rest.qty = leftover;
+                self.fill_entry(rest, ctx);
+            }
+        } else {
+            self.fill_entry(order, ctx);
         }
     }
 
@@ -755,6 +799,31 @@ fn push_slot(buf: &std::rc::Rc<std::cell::RefCell<Vec<Slot>>>, slot: Slot) {
     buf.borrow_mut().push(slot);
 }
 
+/// OCA-cancel: drop every resting sibling of `group` (both the orders still
+/// awaiting a trigger this bar and those already deferred to next bar).
+fn cancel_oca(orders: &mut Vec<PendingOrder>, unfilled: &mut Vec<PendingOrder>, group: &str) {
+    orders.retain(|o| o.oca.as_deref() != Some(group));
+    unfilled.retain(|o| o.oca.as_deref() != Some(group));
+}
+
+/// OCA-reduce: subtract the filled qty from every sibling of `group`; a
+/// sibling reduced to zero (or below) is dropped.
+fn reduce_oca(
+    orders: &mut Vec<PendingOrder>,
+    unfilled: &mut Vec<PendingOrder>,
+    group: &str,
+    filled_qty: f64,
+) {
+    for o in orders.iter_mut().chain(unfilled.iter_mut()) {
+        if o.oca.as_deref() == Some(group) {
+            o.qty = (o.qty - filled_qty).max(0.0);
+        }
+    }
+    let keep = |o: &PendingOrder| o.oca.as_deref() != Some(group) || o.qty > 1e-12;
+    orders.retain(keep);
+    unfilled.retain(keep);
+}
+
 // ────────────────────────────────────────────────── declaration handling
 
 /// Apply the `strategy(...)` declaration kwargs to the run's strategy state.
@@ -846,14 +915,11 @@ fn value_to_string(v: &Value) -> String {
 // ──────────────────────────────────────────────────────────── member reads
 
 const SUPPORTED_MEMBERS: &str = "position_size, position_avg_price, equity, netprofit, openprofit, closedtrades, opentrades, wintrades, losstrades, initial_capital, account_currency";
-const SUPPORTED_CALLS: &str = "entry, close, close_all, exit";
+const SUPPORTED_CALLS: &str = "entry, close, close_all, exit, order, cancel, cancel_all";
 
 /// Member probe for the PYNE qualified-path rule (`strategy.<attr>` known to
-/// the built-in namespace, regardless of any local shadowing). Includes the
-/// declared-but-unimplemented calls (`order`, `cancel`, `cancel_all`): they
-/// are registered builtins in PYNE, so they resolve (and error) as the
-/// namespace, never as the shadowing local. Must stay in sync with
-/// [`member`].
+/// the built-in namespace, regardless of any local shadowing). Must stay in
+/// sync with [`member`].
 pub(crate) fn member_known(attr: &str) -> bool {
     const KNOWN: &[&str] = &[
         "entry",
@@ -901,12 +967,9 @@ pub(crate) fn member(env: &Env, attr: &str, span: Span) -> Result<Value, EvalErr
         "close" => return Ok(Value::Builtin("strategy.close")),
         "close_all" => return Ok(Value::Builtin("strategy.close_all")),
         "exit" => return Ok(Value::Builtin("strategy.exit")),
-        "order" | "cancel" | "cancel_all" => {
-            return Err(EvalError::at(
-                span,
-                format!("`strategy.{attr}` is not implemented (slice 8b implements exit only)"),
-            ));
-        }
+        "order" => return Ok(Value::Builtin("strategy.order")),
+        "cancel" => return Ok(Value::Builtin("strategy.cancel")),
+        "cancel_all" => return Ok(Value::Builtin("strategy.cancel_all")),
         _ => {}
     }
     let Some(sess) = env.session_rc() else {
@@ -964,8 +1027,9 @@ fn unknown_member(attr: &str, span: Span) -> EvalError {
 // ──────────────────────────────────────────────────────────── call handling
 
 /// `strategy.entry` / `strategy.close` / `strategy.close_all` /
-/// `strategy.exit`. Returns `na` (Pine void). The caller has already resolved
-/// the tag; named arguments are supported (the Pine-idiomatic form).
+/// `strategy.exit` / `strategy.order` / `strategy.cancel` /
+/// `strategy.cancel_all`. Returns `na` (Pine void). The caller has already
+/// resolved the tag; named arguments are supported (the Pine-idiomatic form).
 pub(crate) fn call(
     tag: &str,
     args: &[Value],
@@ -1015,6 +1079,8 @@ pub(crate) fn call(
                 exit_id: None,
                 direction,
                 is_entry: true,
+                is_raw: false,
+                oca_reduce: false,
                 kind: OrderKind::Market,
                 limit_price: None,
                 stop_price: None,
@@ -1041,6 +1107,8 @@ pub(crate) fn call(
                 exit_id: None,
                 direction: side,
                 is_entry: false,
+                is_raw: false,
+                oca_reduce: false,
                 kind: OrderKind::Market,
                 limit_price: None,
                 stop_price: None,
@@ -1065,6 +1133,8 @@ pub(crate) fn call(
                 exit_id: None,
                 direction: side,
                 is_entry: false,
+                is_raw: false,
+                oca_reduce: false,
                 kind: OrderKind::Market,
                 limit_price: None,
                 stop_price: None,
@@ -1074,6 +1144,88 @@ pub(crate) fn call(
                 comment,
                 placed_bar: bar_index,
             });
+            Ok(Value::Na)
+        }
+        "strategy.order" => {
+            check_named(
+                &named,
+                &[
+                    "id",
+                    "direction",
+                    "qty",
+                    "limit",
+                    "stop",
+                    "oca_name",
+                    "oca_type",
+                    "comment",
+                    "disable_alert",
+                ],
+                span,
+            )?;
+            let id = string_arg(args, &named, 0, "id", "order");
+            let Some(direction) = order_direction(args, &named) else {
+                // PYNE emits `invalid_direction` and places no order.
+                return Ok(Value::Na);
+            };
+            let Some(qty) = order_qty(st, arg_or_named(args, &named, 2, "qty"), mark) else {
+                // PYNE `invalid_qty`, or an unresolvable default: no order.
+                return Ok(Value::Na);
+            };
+            let limit = arg_or_named(args, &named, 3, "limit").and_then(opt_price_value);
+            let stop = arg_or_named(args, &named, 4, "stop").and_then(opt_price_value);
+            let kind = match (limit, stop) {
+                (Some(_), Some(_)) => OrderKind::StopLimit,
+                (None, Some(_)) => OrderKind::Stop,
+                (Some(_), None) => OrderKind::Limit,
+                (None, None) => OrderKind::Market,
+            };
+            // OCA only acts when both a name and a cancel/reduce type are
+            // present; `strategy.oca.none` (the PYNE default) is inert.
+            let (oca, oca_reduce) = match (
+                opt_name_arg(arg_or_named(args, &named, 5, "oca_name")),
+                oca_type_arg(arg_or_named(args, &named, 6, "oca_type")),
+            ) {
+                (Some(name), Some(reduce)) => (Some(name), reduce),
+                _ => (None, false),
+            };
+            let comment = opt_comment(
+                named
+                    .iter()
+                    .find(|(k, _)| k == "comment")
+                    .map(|(_, v)| v)
+                    .or_else(|| args.get(7)),
+            );
+            // PYNE's pending book is keyed by id: a same-id order replaces
+            // the resting one.
+            st.pending.retain(|o| o.id.as_ref() != id.as_ref());
+            st.pending.push(PendingOrder {
+                id,
+                exit_id: None,
+                direction,
+                is_entry: false,
+                is_raw: true,
+                kind,
+                limit_price: limit,
+                stop_price: stop,
+                oca,
+                oca_reduce,
+                from_entry: None,
+                qty,
+                comment,
+                placed_bar: bar_index,
+            });
+            Ok(Value::Na)
+        }
+        "strategy.cancel" => {
+            check_named(&named, &["id"], span)?;
+            let id = string_arg(args, &named, 0, "id", "");
+            // Exact-id cancel (PYNE keyed book): unknown ids are a no-op.
+            st.pending.retain(|o| o.id.as_ref() != id.as_ref());
+            Ok(Value::Na)
+        }
+        "strategy.cancel_all" => {
+            check_named(&named, &[], span)?;
+            st.pending.clear();
             Ok(Value::Na)
         }
         "strategy.exit" => {
@@ -1259,6 +1411,8 @@ pub(crate) fn call(
                 exit_id: Some(base.clone()),
                 direction: side,
                 is_entry: false,
+                is_raw: false,
+                oca_reduce: false,
                 kind,
                 limit_price,
                 stop_price,
@@ -1304,9 +1458,7 @@ pub(crate) fn call(
         }
         other => Err(EvalError::at(
             span,
-            format!(
-                "`{other}` is not implemented (slice 8b covers entry/close/close_all/exit only)"
-            ),
+            format!("`{other}` is not implemented (supported: {SUPPORTED_CALLS})"),
         )),
     }
 }
@@ -1365,6 +1517,113 @@ fn opt_string(named: &[(String, Value)], key: &str, span: Span) -> Result<Rc<str
             span,
             format!("`{key}` must be a string, got {}", super::type_name(other)),
         )),
+    }
+}
+
+/// Named argument wins over the positional slot (PYNE call binding).
+fn arg_or_named<'a>(
+    args: &'a [Value],
+    named: &'a [(String, Value)],
+    pos: usize,
+    key: &str,
+) -> Option<&'a Value> {
+    named
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v)
+        .or_else(|| args.get(pos))
+}
+
+/// String-valued name (`id`, `oca_name`): `na` / empty → `None`, other
+/// scalars stringify (PYNE `str()`).
+fn opt_name_arg(v: Option<&Value>) -> Option<Rc<str>> {
+    let raw = match v? {
+        Value::Na => return None,
+        Value::Str(s) | Value::Color(s) => s.clone(),
+        other => Rc::from(value_to_string(other)),
+    };
+    let t = raw.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("na") {
+        None
+    } else {
+        Some(Rc::from(t))
+    }
+}
+
+/// Normalize `oca_type`: `Some(true)` = reduce, `Some(false)` = cancel,
+/// `None` = none/unknown (inert, PYNE).
+fn oca_type_arg(v: Option<&Value>) -> Option<bool> {
+    let s = value_to_string(v?);
+    let t = s.trim().to_ascii_lowercase();
+    let t = t.strip_prefix("strategy.").unwrap_or(&t);
+    match t {
+        "reduce" => Some(true),
+        "cancel" => Some(false),
+        _ => None,
+    }
+}
+
+/// Free-form comment: missing / `na` → empty string, scalars stringify.
+fn opt_comment(v: Option<&Value>) -> Rc<str> {
+    match v {
+        None | Some(Value::Na) => empty_rc_str(),
+        Some(Value::Str(s)) | Some(Value::Color(s)) => s.clone(),
+        Some(other) => Rc::from(value_to_string(other)),
+    }
+}
+
+/// `strategy.order` qty: missing / `na` / `""`/`"nan"`/`"none"` resolves the
+/// declaration default; a non-numeric, non-finite, or non-positive value is
+/// `None` (PYNE `invalid_qty`, order dropped).
+fn order_qty(st: &StrategyState, raw: Option<&Value>, mark: f64) -> Option<f64> {
+    let Some(v) = raw else {
+        return default_qty(st, mark);
+    };
+    match v {
+        Value::Na => return default_qty(st, mark),
+        Value::Str(s) => {
+            let t = s.trim().to_ascii_lowercase();
+            if matches!(t.as_str(), "" | "na" | "nan" | "none") {
+                return default_qty(st, mark);
+            }
+        }
+        _ => {}
+    }
+    match parse_number(v) {
+        Some(q) if q.is_finite() && q > 0.0 => Some(q.abs()),
+        _ => None,
+    }
+}
+
+/// `strategy.order` direction: same normalization as `strategy.entry`, but
+/// an unrecognized value is `None` (PYNE `invalid_direction`, order dropped).
+fn order_direction(args: &[Value], named: &[(String, Value)]) -> Option<Direction> {
+    parse_direction(arg_or_named(args, named, 1, "direction")?)
+}
+
+fn parse_direction(raw: &Value) -> Option<Direction> {
+    match raw {
+        Value::Series(s) => parse_direction(&s.current_value()),
+        Value::Str(s) => {
+            let t = s.trim();
+            let t = match t.get(..9) {
+                Some(p) if p.eq_ignore_ascii_case("strategy.") => &t[9..],
+                _ => t,
+            };
+            if t.eq_ignore_ascii_case("long") || t.eq_ignore_ascii_case("buy") || t == "1" {
+                Some(Direction::Long)
+            } else if t.eq_ignore_ascii_case("short") || t.eq_ignore_ascii_case("sell") || t == "-1"
+            {
+                Some(Direction::Short)
+            } else {
+                None
+            }
+        }
+        Value::Int(1) => Some(Direction::Long),
+        Value::Int(-1) => Some(Direction::Short),
+        Value::Float(f) if *f == 1.0 => Some(Direction::Long),
+        Value::Float(f) if *f == -1.0 => Some(Direction::Short),
+        _ => None,
     }
 }
 
@@ -1505,29 +1764,7 @@ fn entry_direction(
             "strategy.entry: missing `direction` (strategy.long or strategy.short)",
         )
     })?;
-    let direction = match &raw {
-        Value::Str(s) => {
-            let t = s.trim();
-            let t = match t.get(..9) {
-                Some(p) if p.eq_ignore_ascii_case("strategy.") => &t[9..],
-                _ => t,
-            };
-            if t.eq_ignore_ascii_case("long") || t.eq_ignore_ascii_case("buy") || t == "1" {
-                Some(Direction::Long)
-            } else if t.eq_ignore_ascii_case("short") || t.eq_ignore_ascii_case("sell") || t == "-1"
-            {
-                Some(Direction::Short)
-            } else {
-                None
-            }
-        }
-        Value::Int(1) => Some(Direction::Long),
-        Value::Int(-1) => Some(Direction::Short),
-        Value::Float(f) if *f == 1.0 => Some(Direction::Long),
-        Value::Float(f) if *f == -1.0 => Some(Direction::Short),
-        _ => None,
-    };
-    match direction {
+    match parse_direction(&raw) {
         Some(d) => Ok(d),
         None => Err(EvalError::at(
             span,
