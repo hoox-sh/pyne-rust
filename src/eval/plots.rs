@@ -128,6 +128,24 @@ pub struct ExportRecord {
     pub kind: ExportKind,
 }
 
+/// `plot.linestyle_*` constant members (PYNE `PlotStyle`). The value is the
+/// member name itself (`plot.linestyle_dashed` → `"linestyle_dashed"`), which
+/// is what PYNE's `_builtin_plot_linestyle_*` return and what the plot record
+/// stores verbatim. `hline.style_*` is a *different* set (plain
+/// `solid`/`dashed`/`dotted`).
+pub(crate) const LINESTYLE_CONSTANTS: &[&str] =
+    &["linestyle_solid", "linestyle_dashed", "linestyle_dotted"];
+
+/// Resolve a `plot.linestyle_*` member to its wire string, or `None`.
+pub(crate) fn linestyle_constant(member: &str) -> Option<&'static str> {
+    match member {
+        "linestyle_solid" => Some("linestyle_solid"),
+        "linestyle_dashed" => Some("linestyle_dashed"),
+        "linestyle_dotted" => Some("linestyle_dotted"),
+        _ => None,
+    }
+}
+
 /// Map a bare callee name to a plot-family tag, or `None`.
 pub fn plot_tag(name: &str) -> Option<&'static str> {
     match name {
@@ -382,6 +400,11 @@ const PLOT: &[ParamSpec] = &[
     p("offset", OptKind::Int, false),
     p("join", OptKind::Bool, false),
     p("step", OptKind::Int, false),
+    // Keyword-only in PYNE (`_kw(..., "linestyle", None, ...)`); appended here
+    // so `plot(close, linestyle=plot.linestyle_dashed)` is accepted and the
+    // constant is recorded verbatim. Pine's own `plot()` has no `linestyle`
+    // parameter — this mirrors the PYNE interpreter, not the Pine reference.
+    p("linestyle", OptKind::IntOrStr, false),
 ];
 // `text_size` is the canonical name for the size slot in PYNE's spec table
 // (`PLOT_PARAM_SPECS`, positional 7); `size` is the alias the PYNE

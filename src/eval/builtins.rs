@@ -322,6 +322,35 @@ fn cast_bool(v: &Value) -> Value {
     }
 }
 
+/// `string(x)` (Pine v6 bare cast). SoT: PYNE `numeric.py`
+/// `_builtin_string` and the compiler's `pine_string`:
+///
+/// - `na` / a NaN float → `"na"` (the compiler's `pine_string`; the
+///   interpreter's `str(nan)` would say `"nan"` — we follow the compiler,
+///   which is also Pine v6's documented `string(na) == "na"`).
+/// - `bool` → lowercase `"true"` / `"false"` (not Python's `True`).
+/// - `str` → itself; `color` → its hex text.
+/// - `int` → decimal; `float` → Python `repr` (so `1.0` stays `"1.0"`).
+///
+/// Distinct from `str.tostring`, which keeps Python's `str()` spelling
+/// (`"True"`, `"NaN"`).
+fn cast_string(v: &Value) -> Value {
+    match cast_scalar(v) {
+        Value::Na => Value::Str(std::rc::Rc::from("na")),
+        Value::Bool(b) => Value::Str(std::rc::Rc::from(if b { "true" } else { "false" })),
+        Value::Str(s) | Value::Color(s) => Value::Str(s),
+        Value::Int(i) => Value::Str(std::rc::Rc::from(i.to_string())),
+        Value::Float(f) => {
+            if f.is_nan() {
+                Value::Str(std::rc::Rc::from("na"))
+            } else {
+                Value::Str(std::rc::Rc::from(crate::ast::py_repr_float(f)))
+            }
+        }
+        other => Value::Str(std::rc::Rc::from(str_of_value(&other))),
+    }
+}
+
 /// Python `round(x, ndigits)` semantics: round-half-to-even applied to the
 /// *exact* binary value (implemented via Rust's correctly-rounded `{:.*}`
 /// formatter, which rounds half-to-even on the exact value). A multiply-then-
@@ -857,8 +886,13 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
     const INPUT_FNS: &[&str] = &[
         "int",
         "float",
+        "price",
         "bool",
         "string",
+        "symbol",
+        "session",
+        "text_area",
+        "enum",
         "color",
         "source",
         "time",
@@ -1046,7 +1080,8 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         }
         // PYNE `_plotting_builtin_map` (PlottingFunctionsMixin): the
         // plot.style_* constants resolve to the `style_*` wire tags the
-        // compiler's `_coerce_folded_attr` keeps as-is on the wire.
+        // compiler's `_coerce_folded_attr` keeps as-is on the wire, and
+        // plot.linestyle_* to the `linestyle_*` names (`PlotStyle`).
         "plot" => {
             const PLOT_STYLE: &[&str] = &[
                 "style_line",
@@ -1064,11 +1099,16 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             if PLOT_STYLE.contains(&member) {
                 return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
             }
+            if let Some(v) = crate::eval::plots::linestyle_constant(member) {
+                return Ok(Value::Str(std::rc::Rc::from(v)));
+            }
+            let mut supported: Vec<&str> = PLOT_STYLE.to_vec();
+            supported.extend_from_slice(crate::eval::plots::LINESTYLE_CONSTANTS);
             return Err(EvalError::at(
                 span,
                 format!(
                     "unknown member `plot.{member}` (supported: {})",
-                    PLOT_STYLE.join(", ")
+                    supported.join(", ")
                 ),
             ));
         }
@@ -1443,8 +1483,13 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("str", "match") => "str.match",
         ("input", "int") => "input.int",
         ("input", "float") => "input.float",
+        ("input", "price") => "input.price",
         ("input", "bool") => "input.bool",
         ("input", "string") => "input.string",
+        ("input", "symbol") => "input.symbol",
+        ("input", "session") => "input.session",
+        ("input", "text_area") => "input.text_area",
+        ("input", "enum") => "input.enum",
         ("input", "color") => "input.color",
         ("input", "source") => "input.source",
         ("input", "time") => "input.time",
@@ -1498,6 +1543,8 @@ pub fn global_builtin(name: &str) -> Option<&'static str> {
         "int" => Some("int"),
         "float" => Some("float"),
         "bool" => Some("bool"),
+        "string" => Some("string"),
+        "iff" => Some("iff"),
         "alertcondition" => Some("alertcondition"),
         "timestamp" => Some("timestamp"),
         _ => None,
@@ -1787,6 +1834,35 @@ pub fn call_builtin(
         "bool" => {
             arity("bool", args, 1, 1, span)?;
             Ok(cast_bool(&args[0]))
+        }
+        // Pine v6 bare casts (slice 29c/29g). `string(x)` is the v6 spelling
+        // of `str.tostring` with Pine's own na/bool spellings (see
+        // [`cast_string`]).
+        "string" => {
+            arity("string", args, 1, 1, span)?;
+            Ok(cast_string(&args[0]))
+        }
+        // Pine v4 `iff(condition, then, else)` (PYNE `numeric.py`
+        // `_builtin_iff` + compiler `pine_iff`). Both branches are evaluated
+        // by the caller before dispatch, exactly like PYNE. A `na` condition
+        // (including a series whose current slot is `na`/NaN) yields `na` —
+        // the compiler's `pine_iff` and the interpreter's explicit-None arm;
+        // the interpreter's truthiness on a na *series* differs, documented.
+        "iff" => {
+            arity("iff", args, 3, 3, span)?;
+            let cond = cast_scalar(&args[0]);
+            let cond_is_na = match &cond {
+                Value::Na => true,
+                Value::Float(f) => f.is_nan(),
+                _ => false,
+            };
+            if cond_is_na {
+                Ok(Value::Na)
+            } else if cond.truthy() {
+                Ok(args[1].clone())
+            } else {
+                Ok(args[2].clone())
+            }
         }
         // ──────────────── timestamp (slice 10a; module `timestamp.rs`)
         "timestamp" => super::timestamp::call(args, span),
@@ -2853,24 +2929,26 @@ fn input_typed(tag: &str, args: &[Value], span: Span) -> Result<Value, EvalError
                 other => Ok(other.clone()),
             },
         ),
-        "input.float" => input_default(
+        // `input.price` is `input.float` with a `"price"` UI type: PYNE's
+        // `_handle_input_price` is `float(defval)` with default `0.0`, and
+        // `minval`/`maxval`/`step` are metadata it never clamps against.
+        // Value semantics are therefore identical to `input.float`; only the
+        // recorded metadata type differs (not modelled headless).
+        "input.float" | "input.price" => input_default(
             args,
             span,
             || Value::Float(0.0),
             |v, span| match v {
-                Value::Na => Err(EvalError::at(span, "input.float default must not be na")),
+                Value::Na => Err(EvalError::at(span, format!("{tag} default must not be na"))),
                 Value::Int(i) => Ok(Value::Float(*i as f64)),
                 Value::Float(_) => Ok(v.clone()),
                 Value::Bool(b) => Ok(Value::Float(if *b { 1.0 } else { 0.0 })),
                 Value::Str(s) => s.trim().parse::<f64>().map(Value::Float).map_err(|_| {
-                    EvalError::at(span, format!("input.float: default {s:?} is not a float"))
+                    EvalError::at(span, format!("{tag}: default {s:?} is not a float"))
                 }),
                 other => Err(EvalError::at(
                     span,
-                    format!(
-                        "input.float: unsupported default {}",
-                        super::type_name(other)
-                    ),
+                    format!("{tag}: unsupported default {}", super::type_name(other)),
                 )),
             },
         ),
@@ -2880,7 +2958,9 @@ fn input_typed(tag: &str, args: &[Value], span: Span) -> Result<Value, EvalError
             || Value::Bool(false),
             |v, _| Ok(Value::Bool(v.truthy())),
         ),
-        "input.string" => input_default(
+        // `input.string` / `input.symbol` / `input.session` / `input.text_area`
+        // all return `str(defval)` (PYNE: default `""`, `None` → `"None"`).
+        "input.string" | "input.symbol" | "input.session" | "input.text_area" => input_default(
             args,
             span,
             || Value::Str(std::rc::Rc::from(String::new())),
@@ -2890,6 +2970,16 @@ fn input_typed(tag: &str, args: &[Value], span: Span) -> Result<Value, EvalError
                     other => str_of_value(other),
                 })))
             },
+        ),
+        // `input.enum` returns the `defval` unchanged (PYNE
+        // `_handle_input_enum`); `options` is UI metadata. Default `""`.
+        // Enum-member defvals still need enum declarations (out of scope,
+        // Phase 7) — the builtin itself matches PYNE.
+        "input.enum" => input_default(
+            args,
+            span,
+            || Value::Str(std::rc::Rc::from(String::new())),
+            |v, _| Ok(v.clone()),
         ),
         "input.color" => input_default(
             args,
@@ -2921,22 +3011,26 @@ fn input_typed(tag: &str, args: &[Value], span: Span) -> Result<Value, EvalError
     }
 }
 
-/// PYNE `_KWARG_ORDER` tables for the `input.*` family. `input.enum` and
-/// `input.price` are not implemented in this engine; for
-/// the ones we have, `step`/`options` slots are metadata we accept and drop
-/// (PYNE does not clamp or read them at runtime either). Unknown named args
-/// are dropped silently, mirroring PYNE's `_merge_via_kwarg_order`.
+/// PYNE `_KWARG_ORDER` tables for the `input.*` family. `step`/`options`
+/// slots are metadata we accept and drop (PYNE does not clamp or read them at
+/// runtime either). Unknown named args are dropped silently, mirroring
+/// PYNE's `_merge_via_kwarg_order`.
 fn input_kwarg_order(tag: &str) -> Option<&'static [&'static str]> {
     match tag {
-        "input" | "input.bool" | "input.string" | "input.color" | "input.source" => Some(&[
+        "input" | "input.bool" | "input.string" | "input.symbol" | "input.session"
+        | "input.text_area" | "input.color" | "input.source" => Some(&[
             "defval", "title", "tooltip", "inline", "group", "confirm", "active",
         ]),
-        "input.int" | "input.float" => Some(&[
+        "input.int" | "input.float" | "input.price" => Some(&[
             "defval", "title", "minval", "maxval", "step", "tooltip", "inline", "group", "confirm",
             "active",
         ]),
         "input.time" | "input.timeframe" => Some(&[
             "defval", "title", "tooltip", "inline", "group", "confirm", "active",
+        ]),
+        // PYNE `_handle_input_enum._KWARG_ORDER` (`options` sits at slot 2).
+        "input.enum" => Some(&[
+            "defval", "title", "options", "tooltip", "inline", "group", "confirm", "active",
         ]),
         _ => None,
     }

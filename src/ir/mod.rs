@@ -86,8 +86,8 @@ pub enum Op {
     /// Abort execution with the string in `strings[a]` as the error message.
     Trap,
     /// Push `Value::Builtin` for the bare global builtin named by string `a`
-    /// ("na" / "nz" / "int" / "float" / "bool"); anything else traps
-    /// (lowering never emits it).
+    /// ("na" / "nz" / "int" / "float" / "bool" / "string" / "iff"); anything
+    /// else traps (lowering never emits it).
     LoadBuiltin(u32),
     /// Push the result of resolving attribute `a` (string index) on the
     /// receiver (popped): namespace member lookup, `array.copy` bound
