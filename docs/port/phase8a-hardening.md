@@ -93,13 +93,13 @@ Alignment: every emitted access is 8-byte aligned except `kinds`/`slot_kinds`
   cross-built binary. What 8b changed: the `arm64` backend is compiled in
   (alongside `x86`), `cargo check --target aarch64-unknown-linux-gnu` and
   `--features jit` pass, and unit tests lock the triple→backend mapping for
-  both architectures. What is **not** done: the JIT has never executed a
-  single aarch64 instruction — no runner, no linker, no aarch64 hardware on
-  this host. Real support needs CI with an aarch64 runner (or qemu
-  user-mode) running the suite; that is the owner's call, not a silently
-  assumed step. `FloorCtx`/`RunState` contain only naturally aligned f64/i64
-  fields, so their layouts hold on aarch64 too (see P1-4 for the missing
-  static assertions).
+  both architectures. **Phase 8d: the JIT has now executed on aarch64** —
+  `qemu-aarch64` 8.2.2 + `aarch64-linux-gnu-gcc` 13.3.0 (user-approved
+  installs); the compiled-path suites pass bit-exact under emulation
+  (strategy 5/5, ema 12/12, cfg 8/8). Execution is emulation only — no
+  aarch64 hardware, no CI runner. `FloorCtx`/`RunState` contain only
+  naturally aligned f64/i64 fields, so their layouts hold on aarch64 too
+  (enforced now by the compile-time layout assertions of 8c/P1-4).
 - **Cranelift itself is TCB**, not audited here. Miscompilation risk is
   mitigated by: eligibility whitelist, NaN canonicalization, fuel, the
   diff/parity suites (incl. the new JIT fuzz target), and the VM as the
@@ -117,6 +117,9 @@ Alignment: every emitted access is 8-byte aligned except `kinds`/`slot_kinds`
   payloads; 0 mismatches at time of writing).
 - `cargo test --release --test alloc_count` — compiled path allocates
   0.0000/bar.
+- Phase 8d additions: ASan-instrumented jit suite green (6 binaries, 51
+  tests; `scripts/check-sanitizers.sh`); aarch64 JIT **executed** under
+  qemu-aarch64 (strategy 5/5, ema 12/12, cfg 8/8, bit-exact).
 
 ## 7. Findings
 
@@ -140,7 +143,7 @@ capacity-reserved up front (see table).
   per-run generation counter). Risk: a future refactor of `Env` ownership
   could silently invalidate it. *Fix:* tie the shim borrow to a token with a
   lifetime, or assert on a generation counter in debug builds.
-- **P1-3** (mitigated in 8c: `scripts/check-sanitizers.sh`; no coverage yet — needs nightly+rust-src in CI) The `JIT code is trusted` boundary means a cranelift miscompile
+- **P1-3** (8d: ASan run green on this host — 51/51 jit-suite tests pass; nightly 1.102 + rust-src, user-approved. CI wiring still open) The `JIT code is trusted` boundary means a cranelift miscompile
   is memory-unsafety, not just wrong numbers. The fuzz target covers values
   but not coverage of all `Op`s under `-Zsanitizer`. *Fix:* run the jit
   suite under ASan/TSan on x86_64 in CI (needs `-Z sanitizer` or nightly);

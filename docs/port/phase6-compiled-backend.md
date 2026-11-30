@@ -162,13 +162,15 @@ four feature combos (default, `jit`, `parallel`, `jit,parallel`). A
 (`cargo check --target aarch64-unknown-linux-gnu [--features jit]`) when the
 aarch64 rustup target is installed and skips cleanly otherwise.
 
-**aarch64 (phase 8b):** the `arm64` cranelift backend is compiled in and the
-aarch64 cross-check passes. ISA selection is by compilation target
-(`Triple::host()` == `$TARGET`), so cross-built binaries get the aarch64
-backend; per-CPU features are detected at process start on the machine the
-binary runs on. The JIT has **never executed on aarch64** — no qemu, no
-cross-linker, no hardware here; compile-checked only until CI provides a
-runner. See `docs/port/phase8a-hardening.md` §5.
+**aarch64 (phases 8b+8d):** the `arm64` cranelift backend is compiled in;
+`Triple::host()` == `$TARGET` picks the backend for the compilation target;
+per-CPU features are detected at process start on the running machine.
+Phase 8d installed qemu-aarch64 + `aarch64-linux-gnu-gcc` and **executed
+the key JIT suites under emulation — strategy 5/5, ema 12/12, cfg 8/8,
+bit-exact vs the VM** (see `docs/port/phase8a-hardening.md` §5). Still
+emulation; no hardware-backed aarch64 CI. Sanitizer status: ASan-green
+on this host (51/51 jit-suite tests) — see
+`docs/port/phase8c-security-review.md` §Sanitizer coverage.
 
 ## Compiler flags (recorded)
 

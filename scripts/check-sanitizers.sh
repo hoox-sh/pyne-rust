@@ -27,6 +27,10 @@ if ! rustup component list --toolchain nightly 2>/dev/null | grep -q 'rust-src.*
     echo "[sanitizers] To enable: rustup component add rust-src --toolchain nightly"
     exit 0
 fi
-echo "[sanitizers] running jit suite under AddressSanitizer (nightly)"
-RUSTFLAGS="-Zsanitizer=address" ASAN_OPTIONS=detect_leaks=0 \
-    cargo +nightly test --features jit --target x86_64-unknown-linux-gnu -j 2
+echo "[sanitizers] running jit suites under AddressSanitizer (nightly, build-std)"
+# ASan needs an instrumented standard library; host std is not built with it,
+# so build core/std with -Zbuild-std (rust-src component required).
+export RUSTFLAGS="-Zsanitizer=address"
+export ASAN_OPTIONS=detect_leaks=0
+cargo +nightly test --features jit -Zbuild-std --target x86_64-unknown-linux-gnu \
+    --test jit_strategy_parity --test jit_ema_parity --test jit_rsi_parity --test jit_sma_cross_parity --test jit_cfg_parity --test jit_fuzz

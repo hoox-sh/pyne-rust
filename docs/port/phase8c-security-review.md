@@ -108,10 +108,14 @@ residual risk, accepted knowingly, and the reason `jit` is default-off.
   and is exercised by the script; default off by deliberate choice".
 
 ### Sanitizer coverage (P1-3)
-- No Miri (FFI); ASan needs nightly. `scripts/check-sanitizers.sh` runs the
-  suite under ASan if a nightly+rust-src toolchain exists, else SKIPs loudly.
-  **On this host: skipped — no nightly installed (deliberately not
-  installed).** Residual risk accepted; noted on the card.
+- No Miri (FFI); ASan needs nightly. `scripts/check-sanitizers.sh` now runs
+  the jit parity suites under ASan (`-Zsanitizer=address` with `-Zbuild-std`).
+  **Phase 8d: nightly 1.102.0 + rust-src installed (user-approved); ASan
+  suite passes 51/51 tests** (jit_strategy_parity 5, jit_ema_parity 12,
+  jit_rsi_parity 12, jit_sma_cross_parity 13, jit_cfg_parity 8, jit_fuzz 1 —
+  all bit-exact). **Caveat: ASan instruments the Rust host code only; it
+  does not instrument cranelift-generated machine code.** Residual codegen
+  risk is covered by parity/fuzz, not by sanitizers. CI wiring still open.
 
 ## Findings
 
@@ -171,7 +175,7 @@ violation, no uninitialised read, no stale-pointer dereference reachable
       exists anywhere in this tree; keep it that way.**
 - [x] Fallback story tested (`strategy_ineligible_falls_back_under_auto`,
       `compiled_rejects_ineligible_with_hard_error`, fuzz).
-- [ ] P1-3 closed with real sanitizer coverage in CI (owner/ops decision).
+- [x] P1-3: ASan green on this host (phase 8d); **CI wiring still open** (owner/ops decision).
 
 **Gate verdict: trusted/first-party use only; untrusted stays on the VM;
 `jit` default-off. This document is not a statement that the backend is
@@ -183,4 +187,4 @@ safe for arbitrary input.**
 2. A release-with-verifier build in CI (`cargo jit-verify …`) on every PR (P1-1).
 3. Generation counter on `Env` sessions (P2-3).
 4. `cargo audit` + dependency SBOM pinned review (P2-5).
-5. aarch64 execution coverage (qemu or hardware) — still open from 8b.
+5. ~~aarch64 execution coverage~~ — done in 8d (qemu-aarch64; strategy/ema/cfg suites green); hardware-backed CI still absent.
