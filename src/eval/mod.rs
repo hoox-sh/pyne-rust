@@ -54,6 +54,7 @@ pub use request::{
 pub use rng::DEFAULT_RANDOM_SEED;
 mod alerts;
 mod labels;
+pub(crate) mod legacy;
 mod lines;
 mod plots;
 pub mod request;
@@ -597,6 +598,11 @@ pub(crate) struct BarSession {
     pub(crate) decl_cache: Option<DeclCache>,
     /// Per-call-site ta.* state, keyed by the call's span start.
     ta: std::collections::HashMap<u64, crate::eval::ta::TaState>,
+    /// Per-call-site state for the bare legacy indicators (`ao`, `apo`,
+    /// `aroon`, `bb_pct`, `cmo`, `dev`). They need composite state (two
+    /// SMAs / two EMAs / paired high-low windows) that one `TaState` cannot
+    /// hold, so they keep their own span-start-keyed map.
+    legacy: std::collections::HashMap<u64, crate::eval::legacy::LegacyState>,
     /// Per-bar memo: call-site → (bar index, result).
     ta_memo: std::collections::HashMap<u64, (u64, Value)>,
     /// Span-keyed buffers for derived series (expressions whose value or a
@@ -657,6 +663,7 @@ impl Default for BarSession {
             decl_cache: None,
             ta: std::collections::HashMap::new(),
             ta_memo: std::collections::HashMap::new(),
+            legacy: std::collections::HashMap::new(),
             series_sites: std::collections::HashMap::new(),
             tracked: std::collections::HashMap::new(),
             plots: Vec::new(),
@@ -1187,6 +1194,35 @@ impl Env {
                 tables.ta[slot as usize].get_or_insert_with(init)
             }
             SiteKey::Span(start, _) => s.ta.entry(start as u64).or_insert_with(init),
+        })
+    }
+
+    /// Fetch (or create) the legacy-indicator state for one call site.
+    ///
+    /// Mirrors [`Self::ta_state`], but the bare legacy indicators need
+    /// composite state (two SMAs / two EMAs / paired high-low windows) that a
+    /// single [`crate::eval::ta::TaState`] cannot represent, so they get their
+    /// own span-start-keyed map.
+    pub(crate) fn legacy_state(
+        &mut self,
+        key: SiteKey,
+        init: impl FnOnce() -> crate::eval::legacy::LegacyState,
+    ) -> std::cell::RefMut<'_, crate::eval::legacy::LegacyState> {
+        if self.session.is_none() {
+            self.install_session(std::rc::Rc::new(std::cell::RefCell::new(
+                BarSession::default(),
+            )));
+        }
+        let sess = self.session.as_ref().expect("session installed");
+        std::cell::RefMut::map(sess.borrow_mut(), |s| match key {
+            SiteKey::Span(start, _) => s.legacy.entry(start as u64).or_insert_with(init),
+            // Legacy indicators are interpreter-only (the IR lowerer does not
+            // know their tags), so a slot key is unreachable. Keep the API
+            // total by parking it in a reserved high range.
+            SiteKey::Slot(slot) => s
+                .legacy
+                .entry(u64::MAX - u64::from(slot))
+                .or_insert_with(init),
         })
     }
 
@@ -2008,8 +2044,9 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
             let callee_value = match callee_expr {
                 Expr::Name(n) => {
                     let binding = env.get(&n.id).cloned();
-                    let builtin =
-                        plots::plot_tag(&n.id).or_else(|| builtins::global_builtin(&n.id));
+                    let builtin = plots::plot_tag(&n.id)
+                        .or_else(|| builtins::global_builtin(&n.id))
+                        .or_else(|| legacy::builtin_tag(&n.id));
                     let user_fn = matches!(&binding, Some(Value::Function(_)));
                     match (user_fn, builtin) {
                         (true, _) | (false, None) => match binding {
@@ -2102,6 +2139,18 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                     let span_key = SiteKey::Span(call.span.start, call.span.end);
                     if let Some(rest) = tag.strip_prefix("timeframe.") {
                         let v = timeframe::call(rest, &positional, call.span, env)?;
+                        return Ok(Flow::Value(Some(maybe_wrap_series(
+                            env, span_key, any_series, v,
+                        ))));
+                    }
+                    if let Some(rest) = tag.strip_prefix("legacy.") {
+                        if !named.is_empty() {
+                            return Err(EvalError::at(
+                                call.span,
+                                format!("builtin `{tag}` does not accept named arguments"),
+                            ));
+                        }
+                        let v = legacy::call(rest, &positional, call.span, env)?;
                         return Ok(Flow::Value(Some(maybe_wrap_series(
                             env, span_key, any_series, v,
                         ))));
