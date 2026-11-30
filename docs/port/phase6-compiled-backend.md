@@ -148,7 +148,7 @@ invariant; cranelift is the TCB without sanitizer coverage on stable;
 `FloorCtx`/`RunState` alignment rests on convention, not static assertions) —
 none accepted as license to ship to untrusted scripts. **Trusted first-party scripts only; `jit` is
 default-off; no 50M/s claim; the VM is the reference and the fallback for
-untrusted code.** aarch64 is not built or tested (see audit §5).
+untrusted code.**
 
 `scripts/verify-features.sh` runs fmt + `clippy -D warnings` + tests for the
 four feature combos (default, `jit`, `parallel`, `jit,parallel`). A

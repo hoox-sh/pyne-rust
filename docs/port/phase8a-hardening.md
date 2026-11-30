@@ -49,7 +49,7 @@ Alignment: every emitted access is 8-byte aligned except `kinds`/`slot_kinds`
 | JIT code cannot be interrupted (no signals/watchdog inside generated code) | **By design.** The only bounded-execution guarantee is **fuel**: 1 unit per bar, checked every bar (`src/jit/compile.rs:1616`); exhaustion → exit code 2 → `EvalError` ("fuel exhausted", mapped at `src/jit/compile.rs:1428`). Note fuel is `n` by construction, so it cannot exhaust on a correct loop — it is a miscompile tripwire, not a user-facing limit. |
 | Unwinding across a JIT frame | **Contained.** All three shims (`pyne_rt_begin_bar`/`end_bar`/`strategy`, `src/jit/strategy.rs:96–190`) wrap bodies in `catch_unwind` and return error codes; nothing unwinds into JIT code. Shim internals have no intended panic paths (see §4); a panic → caught → exit 4 → `EvalError`, never UB. |
 | W^X (write XOR execute) | **Holds.** cranelift-jit 0.135.10 allocates code pages RW, finalizes them to `READ\|EXECUTE` (`memory/system.rs: set_readable_and_executable` in the vendored crate), flushes the i-cache; `BTI` flag honored on aarch64-linux. Pages are never RWX at once. |
-| Calling convention / ABI | JIT calls shims via cranelift `CallConv::SystemV` on x86-64 only; target gated to `x86_64-unknown-linux-gnu` in practice (see §5 aarch64 gap). |
+| Calling convention / ABI | JIT calls shims via cranelift `CallConv::SystemV` unconditionally (`src/jit/compile.rs:1145,1155,1169`; `src/jit/floor.rs:91`). There is no target gate in the code, and SystemV is also the aarch64-linux default CC in cranelift — nothing x86-specific is assumed. (An earlier revision of this row claimed an x86-only gate that does not exist; corrected after checker review.) |
 | Non-Sync `CompiledModule` shared across threads | **Contained**: `Cranelift` internals are not `Sync`/`Send`; sweeps compile per rayon worker (`map_init`), never share a module. |
 | Silent mid-run fallback VM↔JIT | **Impossible by construction** — `Auto` picks once before bar 0; `Compiled` hard-errors; `Vm` never touches JIT code. `vm_fallbacks` counter proves it. |
 | Unwind inside `begin_bar`/`end_bar` leaving half-updated state | Shims mirror the VM exactly; a caught panic leaves `StrategyState` possibly mid-write, but the whole run is then discarded with an `Err` — never observed. |
@@ -78,16 +78,28 @@ Alignment: every emitted access is 8-byte aligned except `kinds`/`slot_kinds`
 - `opt_level=speed`; `enable_verifier=false` in release (debug/tests keep it);
   `enable_alias_analysis=true` (cranelift 0.135 default);
   `enable_nan_canonicalization=true` (required for VM parity).
-- **aarch64: NOT supported and not tested.** Only `x86_64-unknown-linux-gnu`
-  is exercised; `x86_64` is assumed by `FloorCtx`/`RunState` padding
-  assumptions (natural alignment does hold for all fields on aarch64 too, and
-  cranelift would target aarch64 fine, but none of this is tested, and
-  `cranelift_native::builder()` reports the **build host's** features when
-  cross-compiled, which would tailor code to the build CPU — wrong for the
-  target). To add aarch64: `rustup target add aarch64-unknown-linux-gnu`,
-  `apt install gcc-aarch64-linux-gnu`, set the linker/runner in
-  `.cargo/config.toml`, and ISA flags must come from the target, not the
-  host. Neither was done — it needs CI hardware and the owner's call.
+- **aarch64: backend compiled in and cross-check green; never executed.**
+  Mechanics, verified in the vendored sources: `target-lexicon-0.13.6/build.rs:50-52`
+  builds `Triple::host()` from `env::var("TARGET")`, so `cranelift_native::builder()`
+  (`cranelift-native-0.135.10/src/lib.rs:28`) selects the backend for the
+  **compilation target**, not the build host. A cross-built aarch64 binary
+  therefore selects the aarch64 backend automatically. Before phase 8b the
+  blocker was `cranelift-codegen` being built with the `x86` backend only,
+  so `isa::lookup` for an aarch64 triple failed cleanly with
+  `SupportDisabled` — the JIT was unavailable on aarch64, never
+  wrong-ISA. Per-CPU feature flags are detected at process start on the
+  executing machine (`is_aarch64_feature_detected!` at
+  `cranelift-native-0.135.10/src/lib.rs:113-129`), which is correct for a
+  cross-built binary. What 8b changed: the `arm64` backend is compiled in
+  (alongside `x86`), `cargo check --target aarch64-unknown-linux-gnu` and
+  `--features jit` pass, and unit tests lock the triple→backend mapping for
+  both architectures. What is **not** done: the JIT has never executed a
+  single aarch64 instruction — no runner, no linker, no aarch64 hardware on
+  this host. Real support needs CI with an aarch64 runner (or qemu
+  user-mode) running the suite; that is the owner's call, not a silently
+  assumed step. `FloorCtx`/`RunState` contain only naturally aligned f64/i64
+  fields, so their layouts hold on aarch64 too (see P1-4 for the missing
+  static assertions).
 - **Cranelift itself is TCB**, not audited here. Miscompilation risk is
   mitigated by: eligibility whitelist, NaN canonicalization, fuel, the
   diff/parity suites (incl. the new JIT fuzz target), and the VM as the

@@ -65,8 +65,9 @@ pub(crate) fn native_isa() -> Result<OwnedTargetIsa, String> {
 /// aarch64 selects the aarch64 backend even when cross-compiled from x86_64.
 /// Feature flags (`lse`, `fp16`, … on aarch64; `avx2`, … on x86_64) are
 /// detected at process start via `is_*_feature_detected!`, i.e. for the CPU
-/// the binary actually runs on. Verified by the `isa_report_is_explicit`
-/// unit test; both backends are compiled in (`x86` + `arm64` features).
+/// the binary actually runs on. Verified by the `isa_lookup_x86_64`,
+/// `isa_lookup_aarch64` and `isa_report_mentions_target_triple` unit tests;
+/// both backends are compiled in (`x86` + `arm64` features).
 pub fn isa_report() -> String {
     match native_isa() {
         Ok(isa) => format!(
