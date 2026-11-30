@@ -1535,6 +1535,93 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
     }
 }
 
+/// Bare v3/v4 spellings whose Pine v6 target already exists in this engine.
+///
+/// Source: `parity/bare-aliases.tsv` (`bucket == alias`, `engine: supported`);
+/// 67 of the 100 alias rows. The other 33 point at `ta.*` targets this engine
+/// does not implement yet — they are deliberately absent so a bare call still
+/// fails loudly instead of resolving to a missing function.
+///
+/// Resolution order (both engines): a user-defined function binding wins over
+/// this table; a non-function binding loses to it. Namespaced calls are
+/// unaffected — this only maps a bare callee to its `ns.member` tag.
+pub fn bare_alias(name: &str) -> Option<&'static str> {
+    match name {
+        // math.* (22)
+        "abs" => Some("math.abs"),
+        "acos" => Some("math.acos"),
+        "asin" => Some("math.asin"),
+        "atan" => Some("math.atan"),
+        "avg" => Some("math.avg"),
+        "ceil" => Some("math.ceil"),
+        "cos" => Some("math.cos"),
+        "exp" => Some("math.exp"),
+        "floor" => Some("math.floor"),
+        "log" => Some("math.log"),
+        "log10" => Some("math.log10"),
+        "max" => Some("math.max"),
+        "min" => Some("math.min"),
+        "pow" => Some("math.pow"),
+        "random" => Some("math.random"),
+        "round" => Some("math.round"),
+        "round_to_mintick" => Some("math.round_to_mintick"),
+        "sign" => Some("math.sign"),
+        "sin" => Some("math.sin"),
+        "sqrt" => Some("math.sqrt"),
+        "sum" => Some("math.sum"),
+        "tan" => Some("math.tan"),
+        // str.* (2)
+        "tonumber" => Some("str.tonumber"),
+        "tostring" => Some("str.tostring"),
+        // request.* (2)
+        "security" => Some("request.security"),
+        "security_lower_tf" => Some("request.security_lower_tf"),
+        // ta.* (41)
+        "alma" => Some("ta.alma"),
+        "atr" => Some("ta.atr"),
+        "barssince" => Some("ta.barssince"),
+        "bb" => Some("ta.bb"),
+        "bbw" => Some("ta.bbw"),
+        "cci" => Some("ta.cci"),
+        "change" => Some("ta.change"),
+        "cross" => Some("ta.cross"),
+        "crossover" => Some("ta.crossover"),
+        "crossunder" => Some("ta.crossunder"),
+        "cum" => Some("ta.cum"),
+        "dema" => Some("ta.dema"),
+        "dmi" => Some("ta.dmi"),
+        "ema" => Some("ta.ema"),
+        "falling" => Some("ta.falling"),
+        "highest" => Some("ta.highest"),
+        "highestbars" => Some("ta.highestbars"),
+        "hma" => Some("ta.hma"),
+        "kc" => Some("ta.kc"),
+        "kcw" => Some("ta.kcw"),
+        "linreg" => Some("ta.linreg"),
+        "lowest" => Some("ta.lowest"),
+        "lowestbars" => Some("ta.lowestbars"),
+        "macd" => Some("ta.macd"),
+        "mom" => Some("ta.mom"),
+        "pivothigh" => Some("ta.pivothigh"),
+        "pivotlow" => Some("ta.pivotlow"),
+        "rising" => Some("ta.rising"),
+        "rma" => Some("ta.rma"),
+        "roc" => Some("ta.roc"),
+        "rsi" => Some("ta.rsi"),
+        "sar" => Some("ta.sar"),
+        "sma" => Some("ta.sma"),
+        "stdev" => Some("ta.stdev"),
+        "stoch" => Some("ta.stoch"),
+        "supertrend" => Some("ta.supertrend"),
+        "swma" => Some("ta.swma"),
+        "tema" => Some("ta.tema"),
+        "valuewhen" => Some("ta.valuewhen"),
+        "vwma" => Some("ta.vwma"),
+        "wma" => Some("ta.wma"),
+        _ => None,
+    }
+}
+
 /// Bare-name builtins callable without a namespace qualifier.
 pub fn global_builtin(name: &str) -> Option<&'static str> {
     match name {
@@ -1547,7 +1634,7 @@ pub fn global_builtin(name: &str) -> Option<&'static str> {
         "iff" => Some("iff"),
         "alertcondition" => Some("alertcondition"),
         "timestamp" => Some("timestamp"),
-        _ => None,
+        _ => bare_alias(name),
     }
 }
 
@@ -3779,5 +3866,145 @@ fn utf8_len(first: u8) -> usize {
         3
     } else {
         4
+    }
+}
+
+#[cfg(test)]
+mod bare_alias_tests {
+    use super::{bare_alias, global_builtin};
+
+    /// The 67 `alias` rows from `parity/bare-aliases.tsv` whose target exists.
+    const SUPPORTED: &[(&str, &str)] = &[
+        ("abs", "math.abs"),
+        ("acos", "math.acos"),
+        ("alma", "ta.alma"),
+        ("asin", "math.asin"),
+        ("atan", "math.atan"),
+        ("atr", "ta.atr"),
+        ("avg", "math.avg"),
+        ("barssince", "ta.barssince"),
+        ("bb", "ta.bb"),
+        ("bbw", "ta.bbw"),
+        ("cci", "ta.cci"),
+        ("ceil", "math.ceil"),
+        ("change", "ta.change"),
+        ("cos", "math.cos"),
+        ("cross", "ta.cross"),
+        ("crossover", "ta.crossover"),
+        ("crossunder", "ta.crossunder"),
+        ("cum", "ta.cum"),
+        ("dema", "ta.dema"),
+        ("dmi", "ta.dmi"),
+        ("ema", "ta.ema"),
+        ("exp", "math.exp"),
+        ("falling", "ta.falling"),
+        ("floor", "math.floor"),
+        ("highest", "ta.highest"),
+        ("highestbars", "ta.highestbars"),
+        ("hma", "ta.hma"),
+        ("kc", "ta.kc"),
+        ("kcw", "ta.kcw"),
+        ("linreg", "ta.linreg"),
+        ("log", "math.log"),
+        ("log10", "math.log10"),
+        ("lowest", "ta.lowest"),
+        ("lowestbars", "ta.lowestbars"),
+        ("macd", "ta.macd"),
+        ("max", "math.max"),
+        ("min", "math.min"),
+        ("mom", "ta.mom"),
+        ("pivothigh", "ta.pivothigh"),
+        ("pivotlow", "ta.pivotlow"),
+        ("pow", "math.pow"),
+        ("random", "math.random"),
+        ("rising", "ta.rising"),
+        ("rma", "ta.rma"),
+        ("roc", "ta.roc"),
+        ("round", "math.round"),
+        ("round_to_mintick", "math.round_to_mintick"),
+        ("rsi", "ta.rsi"),
+        ("sar", "ta.sar"),
+        ("security", "request.security"),
+        ("security_lower_tf", "request.security_lower_tf"),
+        ("sign", "math.sign"),
+        ("sin", "math.sin"),
+        ("sma", "ta.sma"),
+        ("sqrt", "math.sqrt"),
+        ("stdev", "ta.stdev"),
+        ("stoch", "ta.stoch"),
+        ("sum", "math.sum"),
+        ("supertrend", "ta.supertrend"),
+        ("swma", "ta.swma"),
+        ("tan", "math.tan"),
+        ("tema", "ta.tema"),
+        ("tonumber", "str.tonumber"),
+        ("tostring", "str.tostring"),
+        ("valuewhen", "ta.valuewhen"),
+        ("vwma", "ta.vwma"),
+        ("wma", "ta.wma"),
+    ];
+
+    #[test]
+    fn table_is_exactly_the_67_supported_rows() {
+        assert_eq!(SUPPORTED.len(), 67);
+        for (bare, target) in SUPPORTED {
+            assert_eq!(
+                bare_alias(bare),
+                Some(*target),
+                "alias {bare} should map to {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_targets_stay_unresolved() {
+        // The 33 alias rows whose `ta.*` / `ticker.*` target is not
+        // implemented yet. They must stay unresolved so a bare call errors.
+        for name in [
+            "accdist",
+            "ad",
+            "cmo",
+            "cog",
+            "correlation",
+            "dev",
+            "heikinashi",
+            "iii",
+            "kagi",
+            "kama",
+            "linebreak",
+            "median",
+            "mfi",
+            "mode",
+            "nvi",
+            "obv",
+            "percentile_linear_interpolation",
+            "percentile_nearest_rank",
+            "percentrank",
+            "pivot_point_levels",
+            "pointfigure",
+            "pvi",
+            "pvt",
+            "rci",
+            "renko",
+            "tsi",
+            "variance",
+            "vpt",
+            "vwap",
+            "wad",
+            "willr",
+            "wpr",
+            "wvad",
+        ] {
+            assert_eq!(bare_alias(name), None, "{name} must not resolve yet");
+        }
+    }
+
+    #[test]
+    fn global_builtin_keeps_its_own_names_first() {
+        assert_eq!(global_builtin("na"), Some("na"));
+        assert_eq!(global_builtin("nz"), Some("nz"));
+        assert_eq!(global_builtin("sma"), Some("ta.sma"));
+        assert_eq!(global_builtin("abs"), Some("math.abs"));
+        assert_eq!(global_builtin("nope"), None);
     }
 }

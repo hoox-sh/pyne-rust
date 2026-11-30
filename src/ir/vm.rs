@@ -1762,7 +1762,17 @@ impl<'m> Vm<'m> {
                         "strategy" => Some(Value::Builtin("strategy")),
                         "alertcondition" => Some(Value::Builtin("alertcondition")),
                         "timestamp" => Some(Value::Builtin("timestamp")),
-                        _ => None,
+                        // Bare v3/v4 alias targets (`sma` → `ta.sma`, `abs`
+                        // → `math.abs`, `security` → `request.security`, …):
+                        // resolve the namespaced tag through the same table as
+                        // `ns.member` attribute access. The interpreter uses
+                        // the tag directly; this keeps the IR in step.
+                        _ => match tag.split_once('.') {
+                            Some((ns, attr)) => {
+                                Some(crate::eval::namespace_member(ns, attr, span)?)
+                            }
+                            None => None,
+                        },
                     };
                     match v {
                         Some(v) => stack.push(v),
