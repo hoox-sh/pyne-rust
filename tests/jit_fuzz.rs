@@ -3,10 +3,12 @@
 //!
 //! Generates random tier-1-shaped scripts (deterministic xorshift, fixed
 //! seed), and for every script that is tier-1 eligible asserts the compiled
-//! backend is bit-identical to the VM (values; bit patterns compared).
-//! Ineligible modules are skipped and counted, not failed: eligibility is a
-//! reject, not a bug. The test fails on any divergence — that IS the bug
-//! class this exists for.
+//! backend is bit-identical to the VM (values; bit patterns compared, plus
+//! the strategy ledger on strategy templates). Scenarios: plain indicator
+//! templates, NaN-gap market data, and a `strategy.*` template. Ineligible
+//! modules are skipped and counted, not failed: eligibility is a reject,
+//! not a bug. The test fails on any divergence — that IS the bug class this
+//! exists for.
 //!
 //! Run: cargo test --features jit --test jit_fuzz -- --nocapture
 
@@ -37,10 +39,21 @@ impl Rng {
     }
 }
 
-/// Generate a random tier-1-ish script. Shape is deliberately narrow:
-/// `var = 0.0` prologue, ta.* series bindings, up to two if/else arms with
-/// float-typed branches, final expression `x`.
+/// Pick one of three tier-1 script shapes: indicator if/else (predominant),
+/// a strategy with entry/close, or a nested `ta.*` chain.
 fn gen_script(rng: &mut Rng) -> String {
+    let roll = rng.below(100);
+    if roll < 20 {
+        return gen_strategy_script(rng);
+    }
+    if roll < 30 {
+        return gen_chain_script(rng);
+    }
+    gen_indicator_script(rng)
+}
+
+/// Classic indicator if/else shape.
+fn gen_indicator_script(rng: &mut Rng) -> String {
     let f = 2 + rng.below(8);
     let s = f + 1 + rng.below(20);
     let g = 2 + rng.below(30);
@@ -87,28 +100,89 @@ fn gen_script(rng: &mut Rng) -> String {
     src
 }
 
+/// `strategy(...)` with entry/close — the tier-1 strategy path, including
+/// the cross-entry/close ledger (trades fill at next bar's open).
+fn gen_strategy_script(rng: &mut Rng) -> String {
+    let f = 2 + rng.below(8);
+    let s = f + 2 + rng.below(20);
+    let init = 10_000 * (1 + rng.below(5));
+    format!(
+        r#"strategy("fz{f}-{s}", initial_capital={init})
+fast = ta.sma(close, {f})
+slow = ta.sma(close, {s})
+if ta.crossover(fast, slow)
+    strategy.entry("L", strategy.long)
+if ta.crossunder(fast, slow)
+    strategy.close("L")
+fast
+"#
+    )
+}
+
+/// Nested ta.* chains — nested fused ops in one expression.
+fn gen_chain_script(rng: &mut Rng) -> String {
+    let f = 2 + rng.below(8);
+    let s = 2 + rng.below(8);
+    let g = 2 + rng.below(30);
+    let slow = s + 3;
+    format!(
+        r#"osc = ta.rsi(close, {g})
+fast = ta.ema(ta.sma(close, {f}), {s})
+if ta.crossover(fast, ta.sma(close, {slow}))
+    osc
+else
+    ta.sma(fast, 2)
+"#
+    )
+}
+
 impl Rng {
     fn chance_like(&mut self, num: u64, den: u64) -> bool {
         self.below(den) < num
     }
 }
 
-fn bars(n: usize) -> Vec<Bar> {
+fn bars(n: usize, nan_gaps: bool) -> Vec<Bar> {
     (0..n)
         .map(|i| {
-            let i = i as f64;
-            let close = 100.0 + 20.0 * (i * 0.05).sin() + (i % 7.0) - 3.0;
-            let open = close - 0.5 + (i % 3.0) * 0.25;
+            let fi = i as f64;
+            let base = 100.0 + 20.0 * (fi * 0.05).sin() + (fi % 7.0) - 3.0;
+            let (open, close) = if nan_gaps && i % 7 == 3 {
+                (f64::NAN, f64::NAN)
+            } else {
+                (base - 0.5 + (fi % 3.0) * 0.25, base)
+            };
+            let high = if close.is_nan() {
+                f64::NAN
+            } else {
+                close.max(open) + 1.5
+            };
+            let low = if close.is_nan() {
+                f64::NAN
+            } else {
+                close.min(open) - 1.5
+            };
             Bar::new(
                 open,
-                close.max(open) + 1.5,
-                close.min(open) - 1.5,
+                high,
+                low,
                 close,
-                1000.0 + (i % 50.0),
+                1000.0 + (i % 50) as f64,
                 (i as i64 + 1) * 86_400_000,
             )
         })
         .collect()
+}
+
+fn strategy_ledger_bits(o: &pyne::eval::EvalOutput) -> Option<(usize, u64, u64, Vec<u64>)> {
+    o.strategy.as_ref().map(|s| {
+        (
+            s.closed_trades,
+            s.final_equity.to_bits(),
+            s.net_profit.to_bits(),
+            s.equity_curve.iter().map(|x| x.to_bits()).collect(),
+        )
+    })
 }
 
 fn bits(v: &Value) -> u64 {
@@ -123,11 +197,14 @@ fn bits(v: &Value) -> u64 {
 
 #[test]
 fn compiled_matches_vm_on_fuzzed_tier1_scripts() {
-    let bars = bars(256);
+    let bars_clean = bars(256, false);
+    let bars_nan = bars(256, true);
     let mut eligible = 0usize;
     let mut ineligible = 0usize;
     let mut checked = 0usize;
-    for seed in 0..400u64 {
+    for seed in 0..600u64 {
+        let nan_gaps = seed % 2 == 1;
+        let bars = if nan_gaps { &bars_nan } else { &bars_clean };
         let src = gen_script(&mut Rng(seed ^ 0x5EED_5EED_5EED_5EED));
         let script = match parse(&src) {
             Ok(s) => s,
@@ -157,7 +234,7 @@ fn compiled_matches_vm_on_fuzzed_tier1_scripts() {
         eligible += 1;
         let vm = eval_bars_ir_with_options(
             &script,
-            &bars,
+            bars,
             &EvalOptions {
                 backend: Backend::Vm,
                 ..Default::default()
@@ -165,13 +242,26 @@ fn compiled_matches_vm_on_fuzzed_tier1_scripts() {
         )
         .expect("vm run failed");
         let jit = compiled
-            .run(&bars, "D", &EvalOptions::default())
+            .run(bars, "D", &EvalOptions::default())
             .expect("compiled run failed");
         assert_eq!(
             vm.values.len(),
             jit.values.len(),
             "seed {seed}: value count"
         );
+        // Strategy ledger, when both engines produced one, must match too.
+        let (a_ledger, b_ledger) = (strategy_ledger_bits(&vm), strategy_ledger_bits(&jit));
+        assert_eq!(
+            a_ledger.is_some(),
+            b_ledger.is_some(),
+            "seed {seed}: strategy presence mismatch\nscript:\n{src}"
+        );
+        if let (Some(a), Some(b)) = (a_ledger, b_ledger) {
+            assert_eq!(
+                a, b,
+                "seed {seed}: strategy ledger diverges (trades, final equity, net profit, equity curve)\nscript:\n{src}"
+            );
+        }
         for (i, (a, b)) in vm.values.iter().zip(&jit.values).enumerate() {
             assert_eq!(
                 bits(a),

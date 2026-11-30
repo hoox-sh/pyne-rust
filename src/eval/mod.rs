@@ -437,6 +437,12 @@ pub struct Env {
     bar_meta: Option<BarMeta>,
     /// Cross-bar persistence for `var`/`varip` (None outside `eval_bars`).
     session: Option<std::rc::Rc<std::cell::RefCell<BarSession>>>,
+    /// Monotonic id bumped on every session install. Lets the compiled
+    /// backend detect a stale session pointer even if the old `Rc` was
+    /// freed and a new one landed at the same address (RunState carries
+    /// the generation captured at run start; the shims compare it in
+    /// debug builds).
+    session_generation: u64,
     /// Shared import-resolution state for this run (search paths, resolution
     /// cache, loading stack). Cloned into every library environment created
     /// while resolving imports. `None` outside runs created via `eval_*`
@@ -778,6 +784,7 @@ impl Env {
             methods: Vec::new(),
             bar_meta: Some(BarMeta::default()),
             session: None,
+            session_generation: 0,
             import_state: None,
             import_aliases: std::collections::HashMap::new(),
             random_seed: DEFAULT_RANDOM_SEED,
@@ -829,14 +836,44 @@ impl Env {
     /// created on demand with this environment's seed.
     pub(crate) fn next_random_open01(&mut self) -> f64 {
         let seed = self.random_seed;
-        let sess = self.session.get_or_insert_with(|| {
-            std::rc::Rc::new(std::cell::RefCell::new(BarSession::with_seed(seed)))
-        });
-        sess.borrow_mut().next_random_open01()
+        let sess = match &self.session {
+            Some(s) => std::rc::Rc::clone(s),
+            None => self.install_session(std::rc::Rc::new(std::cell::RefCell::new(
+                BarSession::with_seed(seed),
+            ))),
+        };
+        let v = sess.borrow_mut().next_random_open01();
+        v
+    }
+
+    /// Install a session and bump the generation counter. Every path that
+    /// installs a session goes through this.
+    fn install_session(
+        &mut self,
+        session: std::rc::Rc<std::cell::RefCell<BarSession>>,
+    ) -> std::rc::Rc<std::cell::RefCell<BarSession>> {
+        self.session = Some(session);
+        self.session_generation = self.session_generation.wrapping_add(1);
+        self.session.clone().expect("just installed")
     }
 
     pub(crate) fn set_session(&mut self, session: std::rc::Rc<std::cell::RefCell<BarSession>>) {
-        self.session = Some(session);
+        self.install_session(session);
+    }
+
+    /// Session-or-create-default, generation-bumping like `install_session`.
+    pub(crate) fn ensure_session_default(&mut self) -> std::rc::Rc<std::cell::RefCell<BarSession>> {
+        match &self.session {
+            Some(s) => std::rc::Rc::clone(s),
+            None => self.install_session(std::rc::Rc::new(std::cell::RefCell::new(
+                BarSession::default(),
+            ))),
+        }
+    }
+
+    #[cfg(feature = "jit")]
+    pub(crate) fn session_generation(&self) -> u64 {
+        self.session_generation
     }
 
     pub(crate) fn session_rc(&self) -> Option<std::rc::Rc<std::cell::RefCell<BarSession>>> {
@@ -1079,9 +1116,12 @@ impl Env {
         key: SiteKey,
         init: impl FnOnce() -> crate::eval::ta::TaState,
     ) -> std::cell::RefMut<'_, crate::eval::ta::TaState> {
-        let sess = self.session.get_or_insert_with(|| {
-            std::rc::Rc::new(std::cell::RefCell::new(BarSession::default()))
-        });
+        if self.session.is_none() {
+            self.install_session(std::rc::Rc::new(std::cell::RefCell::new(
+                BarSession::default(),
+            )));
+        }
+        let sess = self.session.as_ref().expect("session installed");
         std::cell::RefMut::map(sess.borrow_mut(), |s| match key {
             SiteKey::Slot(slot) => {
                 let tables = &mut s.site_tables;
@@ -1105,9 +1145,7 @@ impl Env {
     }
 
     pub(crate) fn ta_memo_set(&mut self, key: SiteKey, bar: u64, value: Value) {
-        let sess = self.session.get_or_insert_with(|| {
-            std::rc::Rc::new(std::cell::RefCell::new(BarSession::default()))
-        });
+        let sess = self.ensure_session_default();
         let mut s = sess.borrow_mut();
         match key {
             SiteKey::Slot(slot) => {
@@ -1140,9 +1178,7 @@ impl Env {
         step: impl FnOnce(&mut crate::eval::ta::TaState) -> Value,
     ) -> Value {
         let total = self.bar_total();
-        let sess = self.session.get_or_insert_with(|| {
-            std::rc::Rc::new(std::cell::RefCell::new(BarSession::default()))
-        });
+        let sess = self.ensure_session_default();
         let mut session = sess.borrow_mut();
         let s = &mut *session;
 
@@ -4152,7 +4188,7 @@ pub fn eval_bars_full_with_timeframe_and_options(
         let mut env = Env::new();
         env.set_random_seed(options.random_seed);
         env.set_input_overrides(std::rc::Rc::clone(&input_overrides));
-        env.session = Some(std::rc::Rc::clone(&session));
+        env.set_session(std::rc::Rc::clone(&session));
         env.set_import_state(std::rc::Rc::clone(&import_state));
         env.bar_meta = Some(BarMeta::new(
             i,

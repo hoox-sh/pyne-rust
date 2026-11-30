@@ -20,6 +20,61 @@ mod strategy;
 pub(crate) use compile::run_compiled;
 pub use compile::{CompileError, CompiledModule};
 
+/// Exit codes produced by the generated bar loop and the FFI shims. Values
+/// are part of the *internal* ABI between generated code and this crate and
+/// are never exposed to callers — [`CompiledModule::run`] maps them to
+/// [`crate::eval::EvalError`] at the boundary. `floor`'s fuel check uses the
+/// same `FuelExhausted` value by design (it mirrors the real loop).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(i64)]
+pub enum JitExit {
+    /// Bar loop completed; the sticky error word (`RunState::error`) is clear.
+    Ok = 0,
+    /// Per-bar fuel spent (1 unit/bar). Since fuel == bar count, this is a
+    /// miscompile tripwire, not an API contract.
+    FuelExhausted = 2,
+    /// A script-global was read while unbound (the VM raises the same class
+    /// of error); recorded in `RunState::error` by the load.
+    UnboundSlot = 3,
+    /// A strategy shim failed (error stashed in `SHIM_ERROR`, with the bar
+    /// index and span).
+    StrategyShim = 4,
+}
+
+impl JitExit {
+    pub(crate) const fn code(self) -> i64 {
+        self as i64
+    }
+
+    /// Inverse map for the exit path; anything unrecognised is a compiler bug.
+    pub(crate) fn from_code(code: i64) -> Option<Self> {
+        match code {
+            0 => Some(Self::Ok),
+            2 => Some(Self::FuelExhausted),
+            3 => Some(Self::UnboundSlot),
+            4 => Some(Self::StrategyShim),
+            _ => None,
+        }
+    }
+}
+
+/// Per-bar output-channel `kinds` byte: bits 0-1 = the lane that produced
+/// the value, bit 2 = "series" (the value flows through a tracked series
+/// binding; materializes as `Value::Float`, not `Value::Bool`).
+pub(crate) mod value_kind {
+    /// f64 lane (also bools that are series-flagged, via `SERIES`).
+    pub(crate) const F64: u8 = 0;
+    /// i64 lane; bits are stored raw in the f64 slot.
+    pub(crate) const I64: u8 = 1;
+    /// i8 lane, zero-extended into the low bit; non-series bool materializes
+    /// as `Value::Bool`.
+    pub(crate) const BOOL_I8: u8 = 2;
+    /// Series-flow bit; see module doc.
+    pub(crate) const SERIES: u8 = 0b100;
+    /// Low two bits are the kind; `SERIES` lives in bit 2.
+    pub(crate) const KIND_MASK: u8 = 0b011;
+}
+
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
 

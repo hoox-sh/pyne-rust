@@ -74,7 +74,7 @@ fn panic_msg(bar: i64) -> i32 {
             span: None,
         })
     });
-    4
+    crate::jit::JitExit::StrategyShim as i32
 }
 
 /// Apply the hoisted declaration exactly as the VM's per-bar path would on
@@ -88,17 +88,18 @@ pub(crate) fn apply_decl(env: &mut Env, site: &StrategySite, bars: usize) -> Res
     crate::eval::plots_call("strategy", args.clone(), named.clone(), *span, env).map(|_| ())
 }
 
-/// P1-2 (phase 8c): verify that the session pointer baked into the
-/// `RunState` still designates the environment's installed session.
-/// Returns `false` on a stale/mismatched pointer. Checked under
+/// P1-2 (phase 8c) / P2-3 (phase 8e): the `RunState` session pointer and
+/// the environment's session generation must both still match. Returns
+/// `false` on a stale/mismatched session. Checked under
 /// `cfg(debug_assertions)` at every shim boundary; a failure panics inside
 /// the shim's `catch_unwind`, surfacing as an `EvalError` instead of UB.
 #[inline]
 fn session_matches(
     env: &crate::eval::Env,
     stored: *const std::cell::RefCell<crate::eval::BarSession>,
+    stored_gen: u64,
 ) -> bool {
-    env.session_ptr() == Some(stored)
+    env.session_ptr() == Some(stored) && env.session_generation() == stored_gen
 }
 
 /// `rt_begin_bar(ctx, bar_index) -> i32`
@@ -116,7 +117,7 @@ pub unsafe extern "C" fn pyne_rt_begin_bar(
         {
             let env = unsafe { &*(*ctx).env };
             assert!(
-                session_matches(env, (*ctx).session),
+                session_matches(env, (*ctx).session, (*ctx).session_gen),
                 "compiled shim: stale session pointer in RunState (P1-2)"
             );
         }
@@ -136,7 +137,7 @@ pub unsafe extern "C" fn pyne_rt_begin_bar(
         };
         let env = unsafe { &mut *(*ctx).env };
         env.set_bar_position(bar, prev_time);
-        0i32
+        crate::jit::JitExit::Ok as i32
     }));
     result.unwrap_or_else(|_| panic_msg(bar_index))
 }
@@ -156,14 +157,14 @@ pub unsafe extern "C" fn pyne_rt_end_bar(
         {
             let env = unsafe { &*(*ctx).env };
             assert!(
-                session_matches(env, (*ctx).session),
+                session_matches(env, (*ctx).session, (*ctx).session_gen),
                 "compiled shim: stale session pointer in RunState (P1-2)"
             );
         }
         let close = unsafe { *(*ctx).close.add(bar) };
         let sess = unsafe { &*(*ctx).session };
         sess.borrow_mut().strategy.end_bar(close);
-        0i32
+        crate::jit::JitExit::Ok as i32
     }));
     result.unwrap_or_else(|_| panic_msg(bar_index))
 }
@@ -188,7 +189,7 @@ pub unsafe extern "C" fn pyne_rt_strategy(
         {
             let env = unsafe { &*(*ctx).env };
             assert!(
-                session_matches(env, (*ctx).session),
+                session_matches(env, (*ctx).session, (*ctx).session_gen),
                 "compiled shim: stale session pointer in RunState (P1-2)"
             );
         }
@@ -212,10 +213,10 @@ pub unsafe extern "C" fn pyne_rt_strategy(
         }
     }));
     match result {
-        Ok(Ok(_)) => 0,
+        Ok(Ok(_)) => crate::jit::JitExit::Ok as i32,
         Ok(Err(e)) => {
             store_shim_error(bar_index, e);
-            4
+            crate::jit::JitExit::StrategyShim as i32
         }
         Err(_) => panic_msg(bar_index),
     }
@@ -233,7 +234,8 @@ mod tests {
             BarSession::with_seed(7),
         )));
         let live = env_a.session_ptr().expect("session installed");
-        assert!(session_matches(&env_a, live));
+        let gen_a = env_a.session_generation();
+        assert!(session_matches(&env_a, live, gen_a));
 
         // A session from a *different* environment must not match.
         let mut env_b = Env::new();
@@ -241,6 +243,15 @@ mod tests {
             BarSession::with_seed(7),
         )));
         let stale = env_b.session_ptr().expect("session installed");
-        assert!(!session_matches(&env_a, stale));
+        assert!(!session_matches(&env_a, stale, env_b.session_generation()));
+
+        // Same env, new session: generation bumps, so a stale generation is
+        // rejected even if the new session lands on the same address.
+        let gen_before = env_a.session_generation();
+        env_a.set_session(std::rc::Rc::new(std::cell::RefCell::new(
+            BarSession::with_seed(8),
+        )));
+        assert!(env_a.session_generation() > gen_before);
+        assert!(!session_matches(&env_a, live, gen_before));
     }
 }

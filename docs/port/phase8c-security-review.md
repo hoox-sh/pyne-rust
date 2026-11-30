@@ -146,20 +146,30 @@ violation, no uninitialised read, no stale-pointer dereference reachable
   field offset % 8 == 0, all four site-state structs aligned/sized ×8; same
   for `FloorCtx`. CI compilation fails if the invariants break.
 
-### P2 (new, honest list — not fixed in this slice)
+### P2 — status after phase 8e
 
-- **P2-1** Exit-code enum is hand-maintained across `compile.rs` (emitter)
-  and the `match` in `run()`; no shared `enum ExitCode`. Cheap to fix later.
-- **P2-2** The `kinds` byte's series tag (`0x4`) and the NaN-is-Float
-  convention are documented in comments but not in one canonical table.
-- **P2-3** `session_ptr` identity check is pointer- (not generation-) based;
-  a dropped-and-reallocated `RefCell<BarSession>` at the same address would
-  pass. Practically unreachable within one `run()` (Env is exclusively
-  borrowed); a generation counter would close it fully.
-- **P2-4** Fuzz corpus is template-based (400 programs over a few shapes);
-  not a coverage-guided fuzzer; eligible-only testing by construction.
-- **P2-5** `cargo-audit`/advisory review of the dependency tree (cranelift
-  0.135.10 pin) not run in this slice.
+- **P2-1 (closed in 8e)** Single `JitExit` enum (`src/jit/mod.rs`) is the one
+  source of truth for exit codes (`Ok`/`FuelExhausted`/`UnboundSlot`/
+  `StrategyShim`); emission, the shims, `floor`, and the `run()` mapping all
+  reference it. No more magic numbers; unknown codes still surface as
+  `EvalError` via `JitExit::from_code`.
+- **P2-2 (closed in 8e)** The `kinds` byte is now documented as a named
+  module (`jit::value_kind`): `F64`/`I64`/`BOOL_I8`/`SERIES`, with the
+  materialization rule stated in one place. No behavior change.
+- **P2-3 (closed in 8e)** `Env` carries a `session_generation: u64` (bumped
+  on every install); `RunState` captures it at `run()` entry; the debug-only
+  shim check now requires **both** pointer identity and generation equality,
+  so same-address reincarnation of a `RefCell<BarSession>` is caught in
+  debug builds. Unit-tested (`stale_session_pointer_is_detected`).
+- **P2-4 (widened in 8e)** The fuzz target now covers NaN-gapped bars, a
+  `strategy.*` template (with ledger comparison: trades, equity bits, final
+  equity), and nested `ta.*` chains (600 eligible modules compared, 0
+  mismatches at time of writing). Still template-based, still not
+  coverage-guided.
+- **P2-5 (tooling added in 8e)** `scripts/check-sanitizers.sh`-style loud
+  skip: `scripts/check-audit.sh` runs `cargo audit` when installed, else
+  SKIPs. Not run here (cargo-audit not installed); CI workflow carries an
+  `audit` job (rustsec/audit-check).
 
 ## Trust-model gate (checklist — all required, all current)
 

@@ -67,9 +67,9 @@ pub struct FloorCtx {
 }
 
 /// Result code returned by the compiled kernel: normal completion.
-pub const FLOOR_OK: i32 = 0;
+pub const FLOOR_OK: i32 = crate::jit::JitExit::Ok as i32;
 /// Result code returned by the compiled kernel: fuel ran out mid-loop.
-pub const FLOOR_FUEL_EXHAUSTED: i32 = 2;
+pub const FLOOR_FUEL_EXHAUSTED: i32 = crate::jit::JitExit::FuelExhausted as i32;
 
 /// Outcome of one floor run.
 #[derive(Debug, Clone, Copy, PartialEq)]

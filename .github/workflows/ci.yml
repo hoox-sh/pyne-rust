@@ -1,0 +1,94 @@
+# CI for pyne-rust — phase 8e.
+# The repo has no git remote *yet*; this file is the checked-in definition
+# for whenever it gets one. Local equivalent: scripts/verify-features.sh
+# (plus check-sanitizers.sh and check-aarch64.sh --run-tests).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # Always-on: format, then each gate-able feature combination.
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          components: rustfmt
+      - run: cargo fmt --check
+
+  test-matrix:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        combo: ["", "jit", "parallel", "jit,parallel"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - name: clippy -D warnings
+        run: cargo clippy --all-targets ${{ matrix.combo && format('--features {0}', matrix.combo) || '' }} -- -D warnings
+      - name: test
+        run: cargo test ${{ matrix.combo && format('--features {0}', matrix.combo) || '' }} -j 2
+
+  alloc-count:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - run: cargo test --release --test alloc_count -- --nocapture
+
+  # Compiled-backend hardening: release build with the verifier forced on.
+  jit-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - run: ./scripts/check-jit-verify.sh
+
+  # AddressSanitizer over the jit parity suite (nightly, build-std).
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - run: ./scripts/check-sanitizers.sh
+
+  # aarch64: compile AND run the JIT suites under qemu-user emulation.
+  aarch64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross toolchain + qemu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user gcc-aarch64-linux-gnu
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+          targets: aarch64-unknown-linux-gnu
+      - run: ./scripts/check-aarch64.sh --run-tests
+
+  # Advisory DB scan; only runs when it can (action resolves the DB itself).
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

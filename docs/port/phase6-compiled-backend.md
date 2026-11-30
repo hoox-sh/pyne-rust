@@ -162,6 +162,13 @@ four feature combos (default, `jit`, `parallel`, `jit,parallel`). A
 (`cargo check --target aarch64-unknown-linux-gnu [--features jit]`) when the
 aarch64 rustup target is installed and skips cleanly otherwise.
 
+**P2 hygiene (phase 8e):** `JitExit` enum replaces magic exit codes;
+`value_kind` documents the per-bar `kinds` byte; `session_generation` in
+`Env`/`RunState` closes the same-address-reincarnation hole in the debug
+session check; fuzz widened (NaN gaps, strategy template, nested `ta.*`;
+600 modules, 0 mismatches); `scripts/check-audit.sh` + `.github/workflows/ci.yml`
+(fmt/clippy/test ×4 combos, jit-verify, ASan, aarch64, audit-if-available).
+
 **aarch64 (phases 8b+8d):** the `arm64` cranelift backend is compiled in;
 `Triple::host()` == `$TARGET` picks the backend for the compilation target;
 per-CPU features are detected at process start on the running machine.

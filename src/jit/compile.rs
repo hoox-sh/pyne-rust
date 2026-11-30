@@ -234,6 +234,10 @@ pub struct RunState {
     /// Per-run sweep parameters (f64 slots; ints are exact up to 2^53).
     /// Filled by `run_with_params`; NaN elsewhere. Read by `LoadParam`.
     pub params: [f64; crate::ir::MAX_PARAMS as usize],
+    /// Generation of the `Env`'s session at the time `run()` was entered
+    /// (`Env::session_generation`). The shims re-check it under
+    /// `debug_assertions`; a mismatch means the `RunState` is stale.
+    pub session_gen: u64,
 }
 
 const OFF_OPEN: i32 = std::mem::offset_of!(RunState, open) as i32;
@@ -260,6 +264,7 @@ const OFF_LANES: i32 = std::mem::offset_of!(RunState, lanes) as i32;
 const OFF_SITES: i32 = std::mem::offset_of!(RunState, sites) as i32;
 const OFF_RSI_SITES: i32 = std::mem::offset_of!(RunState, rsi_sites) as i32;
 const OFF_PARAMS: i32 = std::mem::offset_of!(RunState, params) as i32;
+const _: () = assert!(std::mem::offset_of!(RunState, session_gen) % 8 == 0);
 
 /// Errors from the compiled path. Surfaced as [`crate::eval::EvalError`] at
 /// the API boundary; `Display` carries a human reason.
@@ -1125,17 +1130,22 @@ fn materialize_values(values: Vec<f64>, kinds: Vec<u8>) -> Vec<crate::eval::Valu
     values
         .into_iter()
         .zip(kinds)
-        .map(|(v, k)| match k & 0b011 {
-            // I64 lane: bits were stored raw in the f64.
-            1 => crate::eval::Value::Int(v.to_bits() as i64),
-            // I8 lane, scalar (non-series): zero-extended bit lives in the low bit.
-            2 if k & 0b100 == 0 => crate::eval::Value::Bool(v.to_bits() != 0),
-            // everything else (incl. series bools, stored as real 0.0/1.0 f64)
-            _ => {
-                if v.is_nan() {
-                    crate::eval::Value::Na
-                } else {
-                    crate::eval::Value::Float(v)
+        .map(|(v, k)| {
+            use crate::jit::value_kind::{BOOL_I8, I64, KIND_MASK, SERIES};
+            match k & KIND_MASK {
+                // I64 lane: bits were stored raw in the f64.
+                I64 => crate::eval::Value::Int(v.to_bits() as i64),
+                // I8 lane, scalar (non-series): zero-extended bit in the low bit.
+                _ if k & KIND_MASK == BOOL_I8 && (k & SERIES) == 0 => {
+                    crate::eval::Value::Bool(v.to_bits() != 0)
+                }
+                // everything else (incl. series bools, stored as real 0.0/1.0 f64)
+                _ => {
+                    if v.is_nan() {
+                        crate::eval::Value::Na
+                    } else {
+                        crate::eval::Value::Float(v)
+                    }
                 }
             }
         })
@@ -1414,11 +1424,13 @@ impl CompiledModule {
         if let Some(p) = params {
             param_block[..p.len()].copy_from_slice(p);
         }
+        let session_gen = env.session_generation();
         let mut state = RunState {
             env: &mut env as *mut crate::eval::Env,
             strategy_sites: self.strategy_sites.as_slice() as *const [StrategySite],
             session: session_ptr,
             params: param_block,
+            session_gen,
             open: cols.open.as_ptr(),
             high: cols.high.as_ptr(),
             low: cols.low.as_ptr(),
@@ -1472,26 +1484,26 @@ impl CompiledModule {
         // per column and at most `self.sites` lanes; `env` outlives the call.
         let code = unsafe { (self.func)(&mut state) };
         let values = materialize_values(values, kinds);
-        match code {
-            0 => Ok(crate::eval::finish_session(session, values)),
-            4 => Err({
+        match crate::jit::JitExit::from_code(code as i64) {
+            Some(crate::jit::JitExit::Ok) => Ok(crate::eval::finish_session(session, values)),
+            Some(crate::jit::JitExit::StrategyShim) => Err({
                 super::strategy::take_shim_error().unwrap_or(crate::eval::EvalError {
                     message: "bar ?".to_string(),
                     span: None,
                 })
             }),
-            2 => Err(crate::eval::EvalError {
+            Some(crate::jit::JitExit::FuelExhausted) => Err(crate::eval::EvalError {
                 message: "compiled backend: fuel exhausted (this indicates a miscompile; the VM is unaffected)"
                     .to_string(),
                 span: None,
             }),
-            3 => Err(crate::eval::EvalError {
+            Some(crate::jit::JitExit::UnboundSlot) => Err(crate::eval::EvalError {
                 message: "compiled backend: read of unbound script-global slot (the VM raises the same class of error)"
                     .to_string(),
                 span: None,
             }),
-            other => Err(crate::eval::EvalError {
-                message: format!("compiled backend: unexpected exit code {other}"),
+            None => Err(crate::eval::EvalError {
+                message: format!("compiled backend: unexpected exit code {code}"),
                 span: None,
             }),
         }
@@ -1858,8 +1870,10 @@ fn emit_body(
                             let v = fb.ins().select(unbound, nan_v, raw);
                             // Sticky error: error := unbound ? 3 : error
                             let prev_err = fb.ins().load(types::I64, flags, ctx, OFF_ERROR);
-                            let err3 = fb.ins().iconst(types::I64, 3);
-                            let new_err = fb.ins().select(unbound, err3, prev_err);
+                            let unbound_code = fb
+                                .ins()
+                                .iconst(types::I64, crate::jit::JitExit::UnboundSlot.code());
+                            let new_err = fb.ins().select(unbound, unbound_code, prev_err);
                             fb.ins().store(flags, new_err, ctx, OFF_ERROR);
                             let series = tracked.contains(&slot16);
                             push_slot(fb, &mut slots, &mut stack, Lane::F64, series, v, None);
@@ -2301,16 +2315,20 @@ fn emit_body(
                     let b = fb.ins().imul_imm_s(i0, 8);
                     let addr = fb.ins().iadd(values_ptr, b);
                     let kind_tag = match top.lane {
-                        Lane::F64 => 0i64,
-                        Lane::I64 => 1,
-                        Lane::I8 => 2,
+                        Lane::F64 => crate::jit::value_kind::F64 as i64,
+                        Lane::I64 => crate::jit::value_kind::I64 as i64,
+                        Lane::I8 => crate::jit::value_kind::BOOL_I8 as i64,
                         Lane::Marker => {
                             return Err(CompileError::Ineligible(
                                 "op #Halt: a compile-time marker reached the output sink"
                                     .to_string(),
                             ));
                         }
-                    } | if top.series { 4 } else { 0 };
+                    } | if top.series {
+                        crate::jit::value_kind::SERIES as i64
+                    } else {
+                        0
+                    };
                     let bits = match (top.lane, top.series) {
                         (Lane::F64, _) => top.val,
                         (Lane::I64, _) => {
@@ -2372,12 +2390,16 @@ fn emit_body(
     fb.ins().jump(loop_head, &[]);
 
     fb.switch_to_block(fuel_fail);
-    let err2 = fb.ins().iconst(types::I64, 2);
+    let err2 = fb
+        .ins()
+        .iconst(types::I64, crate::jit::JitExit::FuelExhausted.code());
     fb.ins().store(flags, err2, ctx, OFF_ERROR);
     fb.ins().jump(exit_ok, &[]);
 
     fb.switch_to_block(strategy_fail);
-    let err4 = fb.ins().iconst(types::I64, 4);
+    let err4 = fb
+        .ins()
+        .iconst(types::I64, crate::jit::JitExit::StrategyShim.code());
     fb.ins().store(flags, err4, ctx, OFF_ERROR);
     fb.ins().jump(exit_ok, &[]);
 
