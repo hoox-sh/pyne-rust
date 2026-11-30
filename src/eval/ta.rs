@@ -168,6 +168,32 @@ pub(crate) enum TaState {
     Cum {
         sum: f64,
     },
+    /// `ta.dema` — two cascaded EMAs; output `2*e1 - e2`.
+    Dema {
+        e1: EmaSeed,
+        e2: EmaSeed,
+    },
+    /// `ta.tema` — three cascaded EMAs; output `3*e1 - 3*e2 + e3`.
+    Tema {
+        e1: EmaSeed,
+        e2: EmaSeed,
+        e3: EmaSeed,
+    },
+    /// `ta.hma` — half/full WMAs plus an outer WMA over `sqrt(length)`.
+    Hma {
+        half: VecDeque<f64>,
+        full: VecDeque<f64>,
+        outer: VecDeque<f64>,
+    },
+    /// `ta.cci` — typical-price window; needs `length` valid samples.
+    Cci {
+        buf: VecDeque<f64>,
+    },
+    /// `ta.willr` — highest-high / lowest-low windows over `length`.
+    Willr {
+        hh: VecDeque<f64>,
+        ll: VecDeque<f64>,
+    },
 }
 
 /// PYNE `_rma_state_step` kernel: SMA-seeded RMA where an `na` sample before
@@ -294,6 +320,11 @@ pub(crate) const TA_MEMBERS: &[&str] = &[
     "pivothigh",
     "cum",
     "roc",
+    "dema",
+    "tema",
+    "hma",
+    "cci",
+    "willr",
 ];
 
 /// Entry point. `tag` is the member name without the `ta.` prefix.
@@ -662,16 +693,7 @@ fn dispatch(
             });
             if let TaState::Wma { buf } = &mut *st {
                 push_window(buf, src, len);
-                if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
-                    return Ok(Value::Na);
-                }
-                let denom = (len * (len + 1) / 2) as f64;
-                let wsum: f64 = buf
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| v * (i + 1) as f64)
-                    .sum();
-                return Ok(Value::Float(wsum / denom));
+                return Ok(to_value(wma_of(buf, len)));
             }
             unreachable!()
         }
@@ -1244,6 +1266,248 @@ fn dispatch(
             drop(st);
             Ok(to_value(out))
         }
+        "dema" => {
+            if args.len() != 2 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "ta.dema takes (source, length), got {} arguments",
+                        args.len()
+                    ),
+                ));
+            }
+            let src = src_val(&args[0]);
+            let len = match period_len(&args[1], "ta.dema", span)? {
+                Some(l) => l,
+                None => return Ok(Value::Na),
+            };
+            let alpha = 2.0 / (len as f64 + 1.0);
+            let mut st = env.ta_state(key, || TaState::Dema {
+                e1: EmaSeed::default(),
+                e2: EmaSeed::default(),
+            });
+            let out = {
+                let TaState::Dema { e1, e2 } = &mut *st else {
+                    unreachable!()
+                };
+                let e1v = ema_seed_update(e1, src, len, alpha);
+                let e2v = ema_seed_update(e2, e1v, len, alpha);
+                if e1v.is_nan() || e2v.is_nan() {
+                    f64::NAN
+                } else {
+                    2.0 * e1v - e2v
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "tema" => {
+            if args.len() != 2 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "ta.tema takes (source, length), got {} arguments",
+                        args.len()
+                    ),
+                ));
+            }
+            let src = src_val(&args[0]);
+            let len = match period_len(&args[1], "ta.tema", span)? {
+                Some(l) => l,
+                None => return Ok(Value::Na),
+            };
+            let alpha = 2.0 / (len as f64 + 1.0);
+            let mut st = env.ta_state(key, || TaState::Tema {
+                e1: EmaSeed::default(),
+                e2: EmaSeed::default(),
+                e3: EmaSeed::default(),
+            });
+            let out = {
+                let TaState::Tema { e1, e2, e3 } = &mut *st else {
+                    unreachable!()
+                };
+                let e1v = ema_seed_update(e1, src, len, alpha);
+                let e2v = ema_seed_update(e2, e1v, len, alpha);
+                let e3v = ema_seed_update(e3, e2v, len, alpha);
+                if e1v.is_nan() || e2v.is_nan() || e3v.is_nan() {
+                    f64::NAN
+                } else {
+                    3.0 * e1v - 3.0 * e2v + e3v
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "hma" => {
+            if args.len() != 2 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "ta.hma takes (source, length), got {} arguments",
+                        args.len()
+                    ),
+                ));
+            }
+            let src = src_val(&args[0]);
+            let len = match period_len(&args[1], "ta.hma", span)? {
+                Some(l) => l,
+                None => return Ok(Value::Na),
+            };
+            // PYNE: half = max(1, floor(len / 2)), sqrt_n = max(1, int(sqrt(len))).
+            let half = (len / 2).max(1);
+            let sqrt_n = ((len as f64).sqrt() as usize).max(1);
+            let mut st = env.ta_state(key, || TaState::Hma {
+                half: VecDeque::with_capacity(half),
+                full: VecDeque::with_capacity(len),
+                outer: VecDeque::with_capacity(sqrt_n),
+            });
+            let out = {
+                let TaState::Hma {
+                    half: hwin,
+                    full,
+                    outer,
+                } = &mut *st
+                else {
+                    unreachable!()
+                };
+                push_window(hwin, src, half);
+                push_window(full, src, len);
+                let wh = wma_of(hwin, half);
+                let wf = wma_of(full, len);
+                let raw = if wh.is_nan() || wf.is_nan() {
+                    f64::NAN
+                } else {
+                    2.0 * wh - wf
+                };
+                push_window(outer, raw, sqrt_n);
+                wma_of(outer, sqrt_n)
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "cci" => {
+            let name = "ta.cci";
+            let (tp, len) = match args.len() {
+                1 => {
+                    let len = match period_len(&args[0], name, span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    let h = context_series_value(env, "high", name, span)?;
+                    let l = context_series_value(env, "low", name, span)?;
+                    let c = context_series_value(env, "close", name, span)?;
+                    ((h + l + c) / 3.0, len)
+                }
+                2 => {
+                    let len = match period_len(&args[1], name, span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    (src_val(&args[0]), len)
+                }
+                4 => {
+                    let h = src_val(&args[0]);
+                    let l = src_val(&args[1]);
+                    let c = src_val(&args[2]);
+                    let len = match period_len(&args[3], name, span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    ((h + l + c) / 3.0, len)
+                }
+                n => {
+                    return Err(EvalError::at(
+                        span,
+                        format!(
+                            "ta.cci takes (length), (source, length) or (high, low, close, length), got {n} arguments"
+                        ),
+                    ))
+                }
+            };
+            let mut st = env.ta_state(key, || TaState::Cci {
+                buf: VecDeque::with_capacity(len),
+            });
+            let out = {
+                let TaState::Cci { buf } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(buf, tp, len);
+                let count = buf.iter().filter(|v| !v.is_nan()).count();
+                if buf.len() < len || count != len {
+                    f64::NAN
+                } else {
+                    let sma = buf.iter().sum::<f64>() / len as f64;
+                    let mean_dev = buf.iter().map(|v| (v - sma).abs()).sum::<f64>() / len as f64;
+                    if mean_dev == 0.0 {
+                        0.0
+                    } else {
+                        (tp - sma) / (0.015 * mean_dev)
+                    }
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "willr" => {
+            let name = "ta.willr";
+            let (h, l, c, len) = match args.len() {
+                1 => {
+                    let len = match period_len(&args[0], name, span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    let h = context_series_value(env, "high", name, span)?;
+                    let l = context_series_value(env, "low", name, span)?;
+                    let c = context_series_value(env, "close", name, span)?;
+                    (h, l, c, len)
+                }
+                4 => {
+                    let h = src_val(&args[0]);
+                    let l = src_val(&args[1]);
+                    let c = src_val(&args[2]);
+                    let len = match period_len(&args[3], name, span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    (h, l, c, len)
+                }
+                n => {
+                    return Err(EvalError::at(
+                        span,
+                        format!(
+                        "ta.willr takes (length) or (high, low, close, length), got {n} arguments"
+                    ),
+                    ))
+                }
+            };
+            let mut st = env.ta_state(key, || TaState::Willr {
+                hh: VecDeque::with_capacity(len),
+                ll: VecDeque::with_capacity(len),
+            });
+            let out = {
+                let TaState::Willr { hh, ll } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(hh, h, len);
+                push_window(ll, l, len);
+                let poisoned = hh.iter().chain(ll.iter()).any(|v| v.is_nan());
+                if hh.len() < len || poisoned {
+                    f64::NAN
+                } else {
+                    let hh_v = hh.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    let ll_v = ll.iter().copied().fold(f64::INFINITY, f64::min);
+                    if hh_v == ll_v {
+                        0.0
+                    } else if c.is_nan() {
+                        f64::NAN
+                    } else {
+                        -100.0 * (hh_v - c) / (hh_v - ll_v)
+                    }
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
         "sar" => {
             let (high, low, start, increment, maximum) = sar_args(args, env, span)?;
             let mut st = env.ta_state(key, || TaState::Sar {
@@ -1338,6 +1602,34 @@ fn push_window(buf: &mut VecDeque<f64>, v: f64, cap: usize) -> Option<f64> {
         buf.pop_front()
     } else {
         None
+    }
+}
+
+/// Strict WMA over a complete window: NaN when short or when any sample is
+/// na. Weights run 1..=len from oldest to newest.
+fn wma_of(buf: &VecDeque<f64>, len: usize) -> f64 {
+    if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
+        return f64::NAN;
+    }
+    let denom = (len * (len + 1) / 2) as f64;
+    buf.iter()
+        .enumerate()
+        .map(|(i, v)| v * (i + 1) as f64)
+        .sum::<f64>()
+        / denom
+}
+
+/// Parse a `ta.*` length argument: integral and >= 1 → `Some(len)`; integral
+/// but < 1 → `None` (callers return `Value::Na`, per PYNE); na or
+/// non-integral → spanned `EvalError`.
+fn period_len(v: &Value, name: &str, span: Span) -> Result<Option<usize>, EvalError> {
+    match period_value(v) {
+        Some(i) if i >= 1 => Ok(Some(i as usize)),
+        Some(_) => Ok(None),
+        None => Err(EvalError::at(
+            span,
+            format!("{name}: length must be an integer"),
+        )),
     }
 }
 
