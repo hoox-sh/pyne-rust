@@ -112,6 +112,36 @@
 //! legacy copy would shadow working behaviour. The slot went to
 //! `cumulative_delta` and `atr_stop` instead.
 //!
+//! Batch 5 (this slice) ports the 20 highest-value bare extension names from
+//! `parity/gaps.json` as PYNE-parity behaviour, including the hardcoded and
+//! mock constants in the PYNE handlers:
+//!
+//! - `alert` — Pine's void alert call. There is no alert runtime here (the
+//!   same model as `alertcondition`, which records instead of firing), so it
+//!   returns `na`; host-side emission is out of layer.
+//! - `box` — bare `box(x)` is the PYNE `_handle_type_cast` identity cast
+//!   (`box(na)` → `na`), not a drawing constructor. `box.new`/`box.*` keep
+//!   resolving through the `box` namespace: only the bare-call callee path
+//!   consults `legacy::builtin_tag`, so this is safe.
+//! - `adx` — delegates to the engine's `ta.adx` (the same PYNE `_adx` port);
+//!   accepts `(length)`, `(diLength, adxSmoothing)` and
+//!   `(high, low, close, length)`.
+//! - `fixnan` — carry-forward per call site; `na` before the first real value.
+//! - `tickerid` — the v3/v4 `prefix:ticker` string constructor.
+//! - `macd_signal`, `trend_strength`, `risk_reward_ratio`, `liquidity_score`,
+//!   `volume_momentum`, `momentum_filter`, `kelly_criterion`,
+//!   `position_sizing`, `order_flow_imbalance`, `profit_lock_level`,
+//!   `probability_of_movement`, `mean_reversion_score`, `fear_greed_index`,
+//!   `gamma_levels`, `acceleration_factor` — **PYNE-parity heuristics**: the
+//!   formulas, defaults, clamps and magic weights are copied from PYNE 0.7.6
+//!   (`technical_submodules/advanced.py`, `strategies.py`, `core.py`,
+//!   `volume.py`, `oscillators.py`), including its mock-ish constants. Each
+//!   function's doc comment says so.
+//!
+//! `plotarrow` is deliberately **not** here: it is a plot-family builtin
+//! (`PlotKind`/`plots.rs`), not a value indicator, and belongs to the plot
+//! layer. It remains missing and counted.
+//!
 //! State is per call site, keyed by the call's span start (the same identity
 //! `ta.*` uses), and the per-bar memo mirrors `ta.rs`: a site evaluated twice
 //! in one bar returns the cached value without advancing state. The legacy
@@ -143,7 +173,7 @@ use super::{Env, EvalError, SiteKey, Value};
 use crate::lexer::Span;
 use std::collections::VecDeque;
 
-/// The bare legacy indicator names (batch 1 + batch 2 + batch 3).
+/// The bare legacy indicator names (batches 1–5).
 pub(crate) const LEGACY_NAMES: &[&str] = &[
     "ao",
     "apo",
@@ -181,6 +211,27 @@ pub(crate) const LEGACY_NAMES: &[&str] = &[
     "gap_detector",
     "cumulative_delta",
     "atr_stop",
+    // Batch 5: bare extension names.
+    "alert",
+    "box",
+    "adx",
+    "fixnan",
+    "tickerid",
+    "macd_signal",
+    "trend_strength",
+    "risk_reward_ratio",
+    "liquidity_score",
+    "volume_momentum",
+    "momentum_filter",
+    "kelly_criterion",
+    "position_sizing",
+    "order_flow_imbalance",
+    "profit_lock_level",
+    "probability_of_movement",
+    "mean_reversion_score",
+    "fear_greed_index",
+    "gamma_levels",
+    "acceleration_factor",
 ];
 
 /// Tag for a bare legacy indicator (`"ao"` → `"legacy.ao"`), or `None`.
@@ -225,6 +276,26 @@ pub(crate) fn builtin_tag(name: &str) -> Option<&'static str> {
         "gap_detector" => "legacy.gap_detector",
         "cumulative_delta" => "legacy.cumulative_delta",
         "atr_stop" => "legacy.atr_stop",
+        "alert" => "legacy.alert",
+        "box" => "legacy.box",
+        "adx" => "legacy.adx",
+        "fixnan" => "legacy.fixnan",
+        "tickerid" => "legacy.tickerid",
+        "macd_signal" => "legacy.macd_signal",
+        "trend_strength" => "legacy.trend_strength",
+        "risk_reward_ratio" => "legacy.risk_reward_ratio",
+        "liquidity_score" => "legacy.liquidity_score",
+        "volume_momentum" => "legacy.volume_momentum",
+        "momentum_filter" => "legacy.momentum_filter",
+        "kelly_criterion" => "legacy.kelly_criterion",
+        "position_sizing" => "legacy.position_sizing",
+        "order_flow_imbalance" => "legacy.order_flow_imbalance",
+        "profit_lock_level" => "legacy.profit_lock_level",
+        "probability_of_movement" => "legacy.probability_of_movement",
+        "mean_reversion_score" => "legacy.mean_reversion_score",
+        "fear_greed_index" => "legacy.fear_greed_index",
+        "gamma_levels" => "legacy.gamma_levels",
+        "acceleration_factor" => "legacy.acceleration_factor",
         _ => unreachable!("LEGACY_NAMES and the tag table must stay in sync"),
     })
 }
@@ -345,6 +416,32 @@ pub(crate) enum LegacyState {
     CumulativeDelta { cum: f64 },
     /// `atr_stop`: Wilder ATR state over true range.
     AtrStop { atr: TaState },
+    /// `fixnan`: last non-`na` value at this call site.
+    FixNan { last: Option<Value> },
+    /// `liquidity_score`: last `period` volume/volatility/spread samples.
+    LiquidityScore {
+        volume: VecDeque<f64>,
+        volatility: VecDeque<f64>,
+        spread: VecDeque<f64>,
+    },
+    /// `volume_momentum`: last `period + 1` numeric volume samples.
+    VolumeMomentum { window: VecDeque<f64> },
+    /// `momentum_filter`: last `period` momentum/volume samples.
+    MomentumFilter {
+        momentum: VecDeque<f64>,
+        volume: VecDeque<f64>,
+    },
+    /// `order_flow_imbalance`: last `period` high/low/close/volume samples.
+    OrderFlowImbalance {
+        high: VecDeque<f64>,
+        low: VecDeque<f64>,
+        close: VecDeque<f64>,
+        volume: VecDeque<f64>,
+    },
+    /// `mean_reversion_score`: bars seen (the period is a warm-up gate).
+    MeanReversionScore { seen: usize },
+    /// `acceleration_factor`: last `period + 1` momentum samples.
+    AccelerationFactor { window: VecDeque<f64> },
 }
 
 /// Shared pivot-confirmation ring for `fractal`, the two divergence detectors
@@ -427,6 +524,26 @@ fn dispatch(
         "gap_detector" => gap_detector(args, span, env, key),
         "cumulative_delta" => cumulative_delta(args, span, env, key),
         "atr_stop" => atr_stop(args, span, env, key),
+        "alert" => alert(args),
+        "box" => box_cast(args, span),
+        "adx" => adx(args, span, env),
+        "fixnan" => fixnan(args, span, env, key),
+        "tickerid" => tickerid(args, span),
+        "macd_signal" => macd_signal(args, span),
+        "trend_strength" => trend_strength(args, span),
+        "risk_reward_ratio" => risk_reward_ratio(args, span),
+        "liquidity_score" => liquidity_score(args, span, env, key),
+        "volume_momentum" => volume_momentum(args, span, env, key),
+        "momentum_filter" => momentum_filter(args, span, env, key),
+        "kelly_criterion" => kelly_criterion(args, span),
+        "position_sizing" => position_sizing(args, span),
+        "order_flow_imbalance" => order_flow_imbalance(args, span, env, key),
+        "profit_lock_level" => profit_lock_level(args, span),
+        "probability_of_movement" => probability_of_movement(args, span),
+        "mean_reversion_score" => mean_reversion_score(args, span, env, key),
+        "fear_greed_index" => fear_greed_index(args, span),
+        "gamma_levels" => gamma_levels(args, span),
+        "acceleration_factor" => acceleration_factor(args, span, env, key),
         _ => Err(EvalError::at(
             span,
             format!("unknown legacy builtin `{name}`"),
@@ -2007,6 +2124,549 @@ fn atr_stop(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<V
     }
 }
 
+// ─────────────────────── batch 5: bare extensions ───────────────────────
+
+/// `alert(message, freq?)` — Pine's void alert call.
+///
+/// PYNE's `_builtin_alert` emits a host alert; this engine has no alert
+/// runtime (the same model as `alertcondition`, which records into the run
+/// instead of firing). The value is Pine's void `na`; host-side emission is
+/// outside the legacy layer. Zero-argument `alert()` is a soft no-op in PYNE
+/// and is accepted here too.
+fn alert(_args: &[Value]) -> Result<Value, EvalError> {
+    Ok(Value::Na)
+}
+
+/// `box(x)` — bare drawing-type cast.
+///
+/// PYNE's `_handle_type_cast` returns `args[0]` (or `None`); `box(na)` is the
+/// identity cast used by typed scripts, not a constructor. `box.new` and the
+/// other members still resolve through the `box` namespace because only the
+/// bare-call callee path consults [`builtin_tag`].
+fn box_cast(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 0, 1, "box", span)?;
+    Ok(args.first().cloned().unwrap_or(Value::Na))
+}
+
+/// `adx(length)` / `adx(diLength, adxSmoothing)` / `adx(high, low, close,
+/// length)` — bare ADX.
+///
+/// Delegates to the engine's `ta.adx`, which is the same PYNE `_adx` port
+/// (Wilder RMA on TR/+DM/-DM, then an RMA on DX). The span-keyed memo is
+/// shared, so a site still advances once per bar.
+fn adx(args: &[Value], span: Span, env: &mut Env) -> Result<Value, EvalError> {
+    ta::call("adx", args, span, env)
+}
+
+/// `fixnan(x)` — replace `na` with the last non-`na` value at this call site.
+///
+/// PYNE parity: there is no zero seed; a site that starts `na` stays `na`
+/// until the first real sample. Ints/bools/strings are carried verbatim.
+fn fixnan(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, EvalError> {
+    check_arity(args, 1, 1, "fixnan", span)?;
+    let raw = match &args[0] {
+        Value::Series(s) => s.current_value(),
+        other => other.clone(),
+    };
+    let mut st = env.legacy_state(key, || LegacyState::FixNan { last: None });
+    let LegacyState::FixNan { last } = &mut *st else {
+        unreachable!("legacy.fixnan state must be FixNan")
+    };
+    match raw {
+        Value::Na => Ok(last.clone().unwrap_or(Value::Na)),
+        Value::Float(f) if f.is_nan() => Ok(last.clone().unwrap_or(Value::Na)),
+        other => {
+            *last = Some(other.clone());
+            Ok(other)
+        }
+    }
+}
+
+/// `tickerid(prefix, ticker?)` — v3/v4 `prefix:ticker` constructor.
+///
+/// PYNE parity (`tickerid_v4`): `tickerid("NASDAQ", "AAPL")` →
+/// `"NASDAQ:AAPL"`; a one-argument call is the full ticker; `na`/empty →
+/// `""`. Components are `str()`-coerced and stripped.
+fn tickerid(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 0, 2, "tickerid", span)?;
+    let prefix = args.first().map(scalar_text).unwrap_or_default();
+    let ticker = args.get(1).map(scalar_text).unwrap_or_default();
+    let prefix = prefix.trim();
+    let ticker = ticker.trim();
+    let out = if !prefix.is_empty() && !ticker.is_empty() {
+        format!("{prefix}:{ticker}")
+    } else if !ticker.is_empty() {
+        ticker.to_string()
+    } else {
+        prefix.to_string()
+    };
+    Ok(Value::Str(std::rc::Rc::from(out)))
+}
+
+/// **PYNE-parity heuristic** — `macd_signal(macd_line, signal_line)`.
+///
+/// PYNE `_builtin_ta_macd_signal`: `float(macd) - float(signal)`; either side
+/// `na` → `na`.
+fn macd_signal(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 2, 2, "macd_signal", span)?;
+    let macd = ta::src_val(&args[0]);
+    let signal = ta::src_val(&args[1]);
+    if macd.is_nan() || signal.is_nan() {
+        return Ok(Value::Na);
+    }
+    Ok(to_value(macd - signal))
+}
+
+/// **PYNE-parity heuristic** — `trend_strength(adx, rsi, period)`.
+///
+/// PYNE `_builtin_ta_trend_strength` ignores the first argument (the period)
+/// and mixes `clamp(adx, 0, 100) * 0.6` with
+/// `|rsi - 50| / 50 * 40`, clamped to `[0, 100]`. Non-numeric defaults:
+/// ADX 20, RSI 50.
+fn trend_strength(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "trend_strength", span)?;
+    let adx = num_or(&args[1], 20.0).clamp(0.0, 100.0);
+    let rsi = num_or(&args[2], 50.0);
+    let rsi_extremeness = (rsi - 50.0).abs() / 50.0;
+    let strength = adx * 0.6 + rsi_extremeness * 40.0;
+    Ok(to_value(strength.clamp(0.0, 100.0)))
+}
+
+/// **PYNE-parity heuristic** — `risk_reward_ratio(entry, stop, target)`.
+///
+/// PYNE `_builtin_ta_risk_reward_ratio`: `(target - entry) / (entry - stop)`;
+/// `|risk| < 1e-10` → `na`; non-numeric defaults 0.
+fn risk_reward_ratio(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "risk_reward_ratio", span)?;
+    let entry = num_or(&args[0], 0.0);
+    let stop = num_or(&args[1], 0.0);
+    let target = num_or(&args[2], 0.0);
+    let risk = entry - stop;
+    if risk.abs() < 1e-10 {
+        return Ok(Value::Na);
+    }
+    Ok(to_value((target - entry) / risk))
+}
+
+/// **PYNE-parity heuristic** — `liquidity_score(volume, volatility, spread,
+/// period)`.
+///
+/// PYNE `_builtin_ta_liquidity_score` / `_liquidity_score_inc_update`: last-N
+/// averages divide by `period` even when samples are missing; 0.4/0.3/0.3 mix
+/// of `min(100, vol_avg/100)`, `max(0, 100 - vola_avg*50)` and
+/// `max(0, 100 - spread_avg*100)`, clamped `[0, 100]`. `period <= 0` or a
+/// short window → `50.0`.
+fn liquidity_score(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "liquidity_score", span)?;
+    let period = period_arg(args, 3, 0, "liquidity_score", span)?;
+    if period == 0 {
+        return Ok(Value::Float(50.0));
+    }
+    let volume = ta::src_val(&args[0]);
+    let volatility = ta::src_val(&args[1]);
+    let spread = ta::src_val(&args[2]);
+    let mut st = env.legacy_state(key, || LegacyState::LiquidityScore {
+        volume: VecDeque::new(),
+        volatility: VecDeque::new(),
+        spread: VecDeque::new(),
+    });
+    let LegacyState::LiquidityScore {
+        volume: vol_window,
+        volatility: vola_window,
+        spread: spread_window,
+    } = &mut *st
+    else {
+        unreachable!("legacy.liquidity_score state must be LiquidityScore")
+    };
+    push_window(vol_window, volume, period);
+    push_window(vola_window, volatility, period);
+    push_window(spread_window, spread, period);
+    if vol_window.len() < period || vola_window.len() < period || spread_window.len() < period {
+        return Ok(Value::Float(50.0));
+    }
+    let vol_avg = sum_valid(vol_window) / period as f64;
+    let vol_score = (vol_avg / 100.0).min(100.0);
+    let vola_avg = sum_valid(vola_window) / period as f64;
+    let volatility_score = (100.0 - vola_avg * 50.0).max(0.0);
+    let spread_avg = sum_valid(spread_window) / period as f64;
+    let spread_score = (100.0 - spread_avg * 100.0).max(0.0);
+    let liquidity = vol_score * 0.4 + volatility_score * 0.3 + spread_score * 0.3;
+    Ok(to_value(liquidity.clamp(0.0, 100.0)))
+}
+
+/// **PYNE-parity heuristic** — `volume_momentum(volume, period)`.
+///
+/// PYNE `_builtin_ta_volume_momentum` / `_volume_momentum_inc_update`: ROC of
+/// the period-SMA of numeric volume, last N vs the previous N (shifted by
+/// one); `period <= 0`, a short window or a zero old SMA → `0.0`; result
+/// clipped to `[-100, 100]`.
+fn volume_momentum(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 2, 2, "volume_momentum", span)?;
+    let period = period_arg(args, 1, 0, "volume_momentum", span)?;
+    if period == 0 {
+        return Ok(Value::Float(0.0));
+    }
+    let volume = ta::src_val(&args[0]);
+    let mut st = env.legacy_state(key, || LegacyState::VolumeMomentum {
+        window: VecDeque::new(),
+    });
+    let LegacyState::VolumeMomentum { window } = &mut *st else {
+        unreachable!("legacy.volume_momentum state must be VolumeMomentum")
+    };
+    if !volume.is_nan() {
+        push_window(window, volume, period + 1);
+    }
+    if window.len() < period + 1 {
+        return Ok(Value::Float(0.0));
+    }
+    let vols: Vec<f64> = window.iter().copied().collect();
+    // Window is `period + 1` long: PYNE's `old` is `v[-period-1:-1]` (first
+    // `period`) and `new` is `v[-period:]` (last `period`, i.e. `vols[1..]`).
+    let old_vol = vols[..period].iter().sum::<f64>() / period as f64;
+    let new_vol = vols[1..].iter().sum::<f64>() / period as f64;
+    if old_vol == 0.0 {
+        return Ok(Value::Float(0.0));
+    }
+    let momentum = ((new_vol - old_vol) / old_vol) * 100.0;
+    Ok(to_value(momentum.clamp(-100.0, 100.0)))
+}
+
+/// **PYNE-parity heuristic** — `momentum_filter(momentum, volume, period)`.
+///
+/// PYNE `_builtin_ta_momentum_filter` / `_momentum_filter_inc_update`: the
+/// last-N volume-weighted mean. `vol_sum` includes every numeric volume; the
+/// numerator only pairs numeric momentum with numeric volume. A short window,
+/// no paired sample or a zero `vol_sum` → `0.0`.
+fn momentum_filter(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "momentum_filter", span)?;
+    let period = period_arg(args, 2, 0, "momentum_filter", span)?;
+    if period == 0 {
+        return Ok(Value::Float(0.0));
+    }
+    let momentum = ta::src_val(&args[0]);
+    let volume = ta::src_val(&args[1]);
+    let mut st = env.legacy_state(key, || LegacyState::MomentumFilter {
+        momentum: VecDeque::new(),
+        volume: VecDeque::new(),
+    });
+    let LegacyState::MomentumFilter {
+        momentum: mom_window,
+        volume: vol_window,
+    } = &mut *st
+    else {
+        unreachable!("legacy.momentum_filter state must be MomentumFilter")
+    };
+    push_window(mom_window, momentum, period);
+    push_window(vol_window, volume, period);
+    if mom_window.len() < period || vol_window.len() < period {
+        return Ok(Value::Float(0.0));
+    }
+    let vol_sum = sum_valid(vol_window);
+    let mut weighted = 0.0;
+    let mut paired = 0usize;
+    for (m, v) in mom_window.iter().zip(vol_window.iter()) {
+        if !m.is_nan() && !v.is_nan() {
+            weighted += m * v;
+            paired += 1;
+        }
+    }
+    if paired == 0 || vol_sum == 0.0 {
+        return Ok(Value::Float(0.0));
+    }
+    Ok(to_value(weighted / vol_sum))
+}
+
+/// **PYNE-parity heuristic** — `kelly_criterion(win_rate, avg_win, avg_loss)`.
+///
+/// PYNE `_builtin_ta_kelly_criterion`: `win_rate` clamped to `[0, 1]`;
+/// `|avg_win| < 1e-10` → `0.0`; else `(w*avg_win - (1-w)*avg_loss) /
+/// avg_win`, floored at 0. Non-numeric defaults: 0.5 / 1 / 1.
+fn kelly_criterion(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "kelly_criterion", span)?;
+    let win_rate = num_or(&args[0], 0.5).clamp(0.0, 1.0);
+    let avg_win = num_or(&args[1], 1.0);
+    let avg_loss = num_or(&args[2], 1.0);
+    if avg_win.abs() < 1e-10 {
+        return Ok(Value::Float(0.0));
+    }
+    let kelly = (win_rate * avg_win - (1.0 - win_rate) * avg_loss) / avg_win;
+    Ok(to_value(kelly.max(0.0)))
+}
+
+/// **PYNE-parity heuristic** — `position_sizing(account, risk_pct, entry,
+/// stop)`.
+///
+/// PYNE `_builtin_ta_position_sizing`: `account * (risk_pct / 100) /
+/// |entry - stop|`, floored at 0; `|entry - stop| < 1e-10` → `0.0`.
+/// Non-numeric defaults: 10000 / 0.01 / 100 / 95.
+fn position_sizing(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "position_sizing", span)?;
+    let account = num_or(&args[0], 10000.0);
+    let risk_pct = num_or(&args[1], 0.01);
+    let entry = num_or(&args[2], 100.0);
+    let stop = num_or(&args[3], 95.0);
+    let risk_amount = account * (risk_pct / 100.0);
+    let stop_distance = entry - stop;
+    if stop_distance.abs() < 1e-10 {
+        return Ok(Value::Float(0.0));
+    }
+    Ok(to_value((risk_amount / stop_distance.abs()).max(0.0)))
+}
+
+/// **PYNE-parity heuristic** — `order_flow_imbalance(high, low, close,
+/// volume, period)`.
+///
+/// PYNE `_builtin_ta_order_flow_imbalance` / `_order_flow_imbalance_inc_update`:
+/// over the last `period` bars, a close above the high/low midpoint counts
+/// the bar's volume as buy, otherwise sell; `(buy - sell) / total`, or `0.0`
+/// when the window is short, `period <= 0`, or total volume is 0. Missing
+/// samples coerce to 0 (PYNE's non-numeric guard).
+fn order_flow_imbalance(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 5, 5, "order_flow_imbalance", span)?;
+    let period = period_arg(args, 4, 0, "order_flow_imbalance", span)?;
+    if period == 0 {
+        return Ok(Value::Float(0.0));
+    }
+    let high = ta::src_val(&args[0]);
+    let low = ta::src_val(&args[1]);
+    let close = ta::src_val(&args[2]);
+    let volume = ta::src_val(&args[3]);
+    let mut st = env.legacy_state(key, || LegacyState::OrderFlowImbalance {
+        high: VecDeque::new(),
+        low: VecDeque::new(),
+        close: VecDeque::new(),
+        volume: VecDeque::new(),
+    });
+    let LegacyState::OrderFlowImbalance {
+        high: h_window,
+        low: l_window,
+        close: c_window,
+        volume: v_window,
+    } = &mut *st
+    else {
+        unreachable!("legacy.order_flow_imbalance state must be OrderFlowImbalance")
+    };
+    push_window(h_window, high, period);
+    push_window(l_window, low, period);
+    push_window(c_window, close, period);
+    push_window(v_window, volume, period);
+    if h_window.len() < period || l_window.len() < period {
+        return Ok(Value::Float(0.0));
+    }
+    let mut buy_vol = 0.0;
+    let mut sell_vol = 0.0;
+    for (((h, l), c), v) in h_window
+        .iter()
+        .zip(l_window.iter())
+        .zip(c_window.iter())
+        .zip(v_window.iter())
+    {
+        let h = nan_zero(*h);
+        let l = nan_zero(*l);
+        let c = nan_zero(*c);
+        let v = nan_zero(*v);
+        if h > l {
+            let midpoint = (h + l) / 2.0;
+            if c > midpoint {
+                buy_vol += v;
+            } else {
+                sell_vol += v;
+            }
+        }
+    }
+    let total = buy_vol + sell_vol;
+    if total == 0.0 {
+        return Ok(Value::Float(0.0));
+    }
+    Ok(to_value((buy_vol - sell_vol) / total))
+}
+
+/// **PYNE-parity heuristic** — `profit_lock_level(entry, current, trail_pct,
+/// direction)`.
+///
+/// PYNE `_builtin_ta_profit_lock_level` / `_profit_lock_level_inc_update`:
+/// `trail_pct` clamped to `[0, 1]`; long (`direction > 0`) →
+/// `max(entry*0.9, current*(1 - trail))`; short →
+/// `min(entry*1.1, current*(1 + trail))`. Non-numeric defaults:
+/// 100 / 100 / 0.05 / 1.0.
+fn profit_lock_level(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "profit_lock_level", span)?;
+    let entry = num_or(&args[0], 100.0);
+    let current = num_or(&args[1], 100.0);
+    let trail = num_or(&args[2], 0.05).clamp(0.0, 1.0);
+    let direction = num_or(&args[3], 1.0);
+    let stop = if direction > 0.0 {
+        (entry * 0.9).max(current - current * trail)
+    } else {
+        (entry * 1.1).min(current + current * trail)
+    };
+    Ok(to_value(stop))
+}
+
+/// **PYNE-parity heuristic** — `probability_of_movement(current, target, atr,
+/// period)`.
+///
+/// PYNE `_builtin_ta_probability_of_movement`: `min(1, |target-current| /
+/// (atr*sqrt(period))) * 0.8 + 0.1`, clamped `[0, 1]`; a zero current/atr or
+/// expected move → `0.5`. Non-numeric defaults: 100 / 100 / 1.
+fn probability_of_movement(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "probability_of_movement", span)?;
+    let current = num_or(&args[0], 100.0);
+    let target = num_or(&args[1], 100.0);
+    let atr = num_or(&args[2], 1.0);
+    let period = period_arg(args, 3, 1, "probability_of_movement", span)?;
+    if current.abs() < 1e-10 || atr.abs() < 1e-10 {
+        return Ok(Value::Float(0.5));
+    }
+    let distance = (target - current).abs();
+    let expected_move = atr * (period as f64).sqrt();
+    if expected_move == 0.0 {
+        return Ok(Value::Float(0.5));
+    }
+    let probability = (distance / expected_move).min(1.0) * 0.8 + 0.1;
+    Ok(to_value(probability.clamp(0.0, 1.0)))
+}
+
+/// **PYNE-parity heuristic** — `mean_reversion_score(close, sma, stdev,
+/// period)`.
+///
+/// PYNE `_builtin_ta_mean_reversion_score` / `_mean_reversion_score_inc_update`:
+/// `period` is a warm-up gate, not a rolling window. Before warm-up or
+/// `period <= 0` → `50.0`; after, non-numeric defaults close/sma 100 and
+/// stdev 1; `sd == 0` → `50.0`; else `min(100, |close-sma|/sd * 20)`, clamped
+/// `[0, 100]`.
+fn mean_reversion_score(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "mean_reversion_score", span)?;
+    let period = period_arg(args, 3, 0, "mean_reversion_score", span)?;
+    if period == 0 {
+        return Ok(Value::Float(50.0));
+    }
+    let mut st = env.legacy_state(key, || LegacyState::MeanReversionScore { seen: 0 });
+    let LegacyState::MeanReversionScore { seen } = &mut *st else {
+        unreachable!("legacy.mean_reversion_score state must be MeanReversionScore")
+    };
+    *seen += 1;
+    if *seen < period {
+        return Ok(Value::Float(50.0));
+    }
+    let close = num_or(&args[0], 100.0);
+    let sma = num_or(&args[1], 100.0);
+    let stdev = num_or(&args[2], 1.0);
+    if stdev == 0.0 {
+        return Ok(Value::Float(50.0));
+    }
+    let score = ((close - sma).abs() / stdev * 20.0).min(100.0);
+    Ok(to_value(score.clamp(0.0, 100.0)))
+}
+
+/// **PYNE-parity heuristic** — `fear_greed_index(rsi, vix_proxy,
+/// put_call_ratio, breadth)`.
+///
+/// PYNE `_builtin_ta_fear_greed_index` / `_fear_greed_index_inc_update`:
+/// `((rsi-50) + (vix-2)*10 + (1-put_call)*50 + (breadth-0.5)*100) / 4`,
+/// clamped `[-100, 100]`. Non-numeric defaults: 50 / 2 / 1 / 0.5. This is
+/// PYNE's fabricated chart-adjacent blend, not the published CNN index.
+fn fear_greed_index(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "fear_greed_index", span)?;
+    let rsi = num_or(&args[0], 50.0);
+    let vix = num_or(&args[1], 2.0);
+    let put_call = num_or(&args[2], 1.0);
+    let breadth = num_or(&args[3], 0.5);
+    let rsi_fear = (rsi - 50.0) * 1.0;
+    let vix_fear = (vix - 2.0) * 10.0;
+    let put_call_fear = (1.0 - put_call) * 50.0;
+    let breadth_fear = (breadth - 0.5) * 100.0;
+    let fear_index = (rsi_fear + vix_fear + put_call_fear + breadth_fear) / 4.0;
+    Ok(to_value(fear_index.clamp(-100.0, 100.0)))
+}
+
+/// **PYNE-parity heuristic** — `gamma_levels(volatility, current_price,
+/// period)`.
+///
+/// PYNE `_builtin_ta_gamma_levels`: a volatility band mislabeled as gamma
+/// levels — `price ± price * volatility * sqrt(period)`, returned as
+/// `[high, low]`. Non-numeric defaults: volatility 0.02, price 100. This is
+/// PYNE parity, not an options-chain gamma calculation.
+fn gamma_levels(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "gamma_levels", span)?;
+    let volatility = num_or(&args[0], 0.02);
+    let current_price = num_or(&args[1], 100.0);
+    let period = period_arg(args, 2, 0, "gamma_levels", span)?;
+    let vol_adjusted = volatility * (period as f64).sqrt();
+    let gamma_distance = current_price * vol_adjusted;
+    Ok(number_array(&[
+        current_price + gamma_distance,
+        current_price - gamma_distance,
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `acceleration_factor(momentum, period)`.
+///
+/// PYNE `_builtin_ta_acceleration_factor` / `_acceleration_factor_inc_update`:
+/// last `period + 1` momentum samples; `old = mean(all but last)`,
+/// `new = last numeric`; `|old| < 1e-10` → `0.0`; else
+/// `(new - old) / old`, clamped `[-2, 2]`. A short window or fewer than two
+/// numeric samples → `0.0`.
+fn acceleration_factor(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 2, 2, "acceleration_factor", span)?;
+    let period = period_arg(args, 1, 0, "acceleration_factor", span)?;
+    if period == 0 {
+        return Ok(Value::Float(0.0));
+    }
+    let momentum = ta::src_val(&args[0]);
+    let mut st = env.legacy_state(key, || LegacyState::AccelerationFactor {
+        window: VecDeque::new(),
+    });
+    let LegacyState::AccelerationFactor { window } = &mut *st else {
+        unreachable!("legacy.acceleration_factor state must be AccelerationFactor")
+    };
+    push_window(window, momentum, period + 1);
+    if window.len() < period + 1 {
+        return Ok(Value::Float(0.0));
+    }
+    let clean: Vec<f64> = window.iter().copied().filter(|v| !v.is_nan()).collect();
+    if clean.len() < 2 {
+        return Ok(Value::Float(0.0));
+    }
+    let old_mom = clean[..clean.len() - 1].iter().sum::<f64>() / (clean.len() - 1) as f64;
+    let new_mom = *clean.last().unwrap();
+    if old_mom.abs() < 1e-10 {
+        return Ok(Value::Float(0.0));
+    }
+    let acceleration = (new_mom - old_mom) / old_mom;
+    Ok(to_value(acceleration.clamp(-2.0, 2.0)))
+}
+
 // ─────────────────────────── helpers ───────────────────────────
 
 fn new_sma() -> TaState {
@@ -2196,6 +2856,47 @@ fn to_value(f: f64) -> Value {
     }
 }
 
+/// Numeric argument, or `default` when it is `na`/non-numeric. Series read
+/// their current bar (the heuristic handlers' `_series_last` contract).
+fn num_or(v: &Value, default: f64) -> f64 {
+    let x = ta::src_val(v);
+    if x.is_nan() {
+        default
+    } else {
+        x
+    }
+}
+
+/// Sum of the finite samples in a window (missing samples contribute nothing).
+fn sum_valid(buf: &VecDeque<f64>) -> f64 {
+    buf.iter().filter(|v| !v.is_nan()).sum()
+}
+
+/// `na`/NaN → 0, matching PYNE's non-numeric coercion in the volume handlers.
+fn nan_zero(v: f64) -> f64 {
+    if v.is_nan() {
+        0.0
+    } else {
+        v
+    }
+}
+
+/// `str()`-ish scalar text for `tickerid`: strings as-is, ints/bools via the
+/// Pine spellings, floats with a trailing `.0` for integral values, `na` → "".
+fn scalar_text(v: &Value) -> String {
+    match v {
+        Value::Str(s) => s.to_string(),
+        Value::Int(i) => i.to_string(),
+        Value::Float(f) if f.is_nan() => String::new(),
+        Value::Float(f) if f.fract() == 0.0 => format!("{f:.1}"),
+        Value::Float(f) => format!("{f}"),
+        Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+        Value::Na => String::new(),
+        Value::Series(s) => scalar_text(&s.current_value()),
+        _ => String::new(),
+    }
+}
+
 /// `a - b`, or `na` if either side is `na` (the smoothing steps return
 /// `Float` or `Na` only).
 fn subtract(a: &Value, b: &Value) -> Value {
@@ -2321,7 +3022,7 @@ mod tests {
 
     #[test]
     fn tag_table_matches_names() {
-        assert_eq!(LEGACY_NAMES.len(), 36);
+        assert_eq!(LEGACY_NAMES.len(), 56);
         for name in LEGACY_NAMES {
             assert_eq!(
                 builtin_tag(name),
@@ -2362,6 +3063,26 @@ mod tests {
                     "gap_detector" => "legacy.gap_detector",
                     "cumulative_delta" => "legacy.cumulative_delta",
                     "atr_stop" => "legacy.atr_stop",
+                    "alert" => "legacy.alert",
+                    "box" => "legacy.box",
+                    "adx" => "legacy.adx",
+                    "fixnan" => "legacy.fixnan",
+                    "tickerid" => "legacy.tickerid",
+                    "macd_signal" => "legacy.macd_signal",
+                    "trend_strength" => "legacy.trend_strength",
+                    "risk_reward_ratio" => "legacy.risk_reward_ratio",
+                    "liquidity_score" => "legacy.liquidity_score",
+                    "volume_momentum" => "legacy.volume_momentum",
+                    "momentum_filter" => "legacy.momentum_filter",
+                    "kelly_criterion" => "legacy.kelly_criterion",
+                    "position_sizing" => "legacy.position_sizing",
+                    "order_flow_imbalance" => "legacy.order_flow_imbalance",
+                    "profit_lock_level" => "legacy.profit_lock_level",
+                    "probability_of_movement" => "legacy.probability_of_movement",
+                    "mean_reversion_score" => "legacy.mean_reversion_score",
+                    "fear_greed_index" => "legacy.fear_greed_index",
+                    "gamma_levels" => "legacy.gamma_levels",
+                    "acceleration_factor" => "legacy.acceleration_factor",
                     _ => unreachable!(),
                 })
             );
