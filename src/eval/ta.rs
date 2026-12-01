@@ -275,6 +275,16 @@ pub(crate) enum TaState {
         cum_p2v: f64,
         day: Option<f64>,
     },
+    /// `ta.adx` — the standalone ADX leg of `ta.dmi`: nan-first DM, three
+    /// Wilder RMAs for TR/+DM/-DM, a fourth on DX. Reports `0.0` until the
+    /// bar counter and the TR RMA have both warmed up.
+    Adx(Box<AdxLeg>),
+    /// `ta.uo` — Ultimate Oscillator: previous close plus a ring of
+    /// (buying pressure, true range) pairs `max(n1, n2, n3)` deep.
+    Uo {
+        prev: Option<f64>,
+        pairs: VecDeque<(f64, f64)>,
+    },
 }
 
 /// PYNE `_rma_state_step` kernel: SMA-seeded RMA where an `na` sample before
@@ -431,6 +441,19 @@ pub(crate) const TA_MEMBERS: &[&str] = &[
     "vwap",
     "wad",
     "wvad",
+    // slice 32a — rolling aggregates, ADX, and oscillators
+    "sum",
+    "range",
+    "max",
+    "min",
+    "adx",
+    "ao",
+    "aroon",
+    "uo",
+    "vpt",
+    "cmf",
+    "dpo",
+    "kst",
 ];
 
 /// Entry point. `tag` is the member name without the `ta.` prefix.
@@ -1032,7 +1055,6 @@ fn dispatch(
                 unreachable!()
             };
             let di_alpha = 1.0 / di_len as f64;
-            let adx_alpha = 1.0 / adx_len as f64;
             // DI leg: bar 0 / na bars contribute 0.0 DM, na TR.
             let prev_di = di.prev;
             let (tr_di, pdm, mdm) = dm_step(h, l, prev_di, true);
@@ -1050,32 +1072,7 @@ fn dispatch(
             };
             // ADX leg: bar 0 / na bars contribute na DM, na TR; ADX reports
             // 0.0 until the leg is warm (n >= adx len and its TR RMA seeded).
-            adx.n += 1;
-            let prev_adx = adx.prev;
-            let (tr_adx, pdm_a, mdm_a) = dm_step(h, l, prev_adx, false);
-            adx.prev = Some((h, l, c));
-            let atr_a = adx.atr.step(tr_adx, adx_len, adx_alpha);
-            let psd_a = adx.plus_dm.step(pdm_a, adx_len, adx_alpha);
-            let msd_a = adx.minus_dm.step(mdm_a, adx_len, adx_alpha);
-            let adx_val = if adx.n < adx_len as u64 || !adx.atr.seeded() {
-                0.0
-            } else {
-                let dx = match (atr_a, psd_a, msd_a) {
-                    (Some(a), Some(p), Some(m)) if a != 0.0 => {
-                        let dp = 100.0 * p / a;
-                        let dn = 100.0 * m / a;
-                        let denom = dp + dn;
-                        if denom == 0.0 {
-                            0.0
-                        } else {
-                            100.0 * (dp - dn).abs() / denom
-                        }
-                    }
-                    (Some(0.0), _, _) => 0.0,
-                    _ => f64::NAN,
-                };
-                adx.dx.step(dx, adx_len, adx_alpha).unwrap_or(0.0)
-            };
+            let adx_val = adx_leg_step(adx, h, l, c, adx_len);
             drop(st);
             Ok(triple(plus_di, minus_di, adx_val))
         }
@@ -2504,8 +2501,8 @@ fn dispatch(
             drop(st);
             Ok(to_value(out))
         }
-        "pvt" => {
-            let name = "ta.pvt";
+        "pvt" | "vpt" => {
+            let name = if tag == "vpt" { "ta.vpt" } else { "ta.pvt" };
             if args.len() > 1 {
                 return Err(EvalError::at(
                     span,
@@ -2595,6 +2592,401 @@ fn dispatch(
                 VwapOut::Bands(a, b, c) => triple(a, b, c),
             })
         }
+        // ── slice 32a: rolling aggregates ───────────────────────────────
+        // `ta.sum(source, length)` — strict rolling sum (PYNE
+        // `_sum_inc_update`): full window required, any na poisons it.
+        "sum" => {
+            if args.len() != 2 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "ta.sum takes 2 arguments (source, length), got {}",
+                        args.len()
+                    ),
+                ));
+            }
+            let len = match period_len(&args[1], "ta.sum", span)? {
+                Some(l) => l,
+                None => return Ok(Value::Na),
+            };
+            let src = src_val(&args[0]);
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            if let TaState::Window { buf } = &mut *st {
+                push_window(buf, src, len);
+                return Ok(to_value(strict_window_sum(buf, len)));
+            }
+            unreachable!()
+        }
+        // `ta.range(n)` — highest(high, n) - lowest(low, n) from the chart;
+        // `ta.range(source, n)` — highest(source, n) - lowest(source, n).
+        // Both legs use the na-skipping highest/lowest window rule.
+        "range" => {
+            let (hi_src, lo_src, len) = match args.len() {
+                1 => {
+                    let len = match period_len(&args[0], "ta.range", span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    let hi = context_series_value(env, "high", "ta.range", span)?;
+                    let lo = context_series_value(env, "low", "ta.range", span)?;
+                    (hi, lo, len)
+                }
+                2 => {
+                    let len = match period_len(&args[1], "ta.range", span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    let src = src_val(&args[0]);
+                    (src, src, len)
+                }
+                n => {
+                    return Err(EvalError::at(
+                        span,
+                        format!("ta.range takes a length, or (source, length), got {n} arguments"),
+                    ))
+                }
+            };
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(len),
+                b: VecDeque::with_capacity(len),
+            });
+            if let TaState::TwoWindow { a, b } = &mut *st {
+                push_window(a, hi_src, len);
+                push_window(b, lo_src, len);
+                return Ok(to_value(
+                    window_extreme(a, len, true) - window_extreme(b, len, false),
+                ));
+            }
+            unreachable!()
+        }
+        // `ta.max` / `ta.min` — aliases of highest/lowest. The 1-argument
+        // form is PYNE's full-history extension (`ta.max(series)`): it takes
+        // the extreme of every sample seen at this call site, skipping na.
+        "max" | "min" => {
+            let want_max = tag == "max";
+            let name = if want_max { "ta.max" } else { "ta.min" };
+            match args.len() {
+                1 => {
+                    let src = src_val(&args[0]);
+                    let mut st = env.ta_state(key, || TaState::Window {
+                        buf: VecDeque::new(),
+                    });
+                    if let TaState::Window { buf } = &mut *st {
+                        buf.push_back(src);
+                        return Ok(to_value(history_extreme(buf, want_max)));
+                    }
+                    unreachable!()
+                }
+                2 => {
+                    let len = match period_len(&args[1], name, span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    let src = src_val(&args[0]);
+                    let mut st = env.ta_state(key, || TaState::Extreme {
+                        buf: VecDeque::with_capacity(len),
+                    });
+                    if let TaState::Extreme { buf } = &mut *st {
+                        push_window(buf, src, len);
+                        return Ok(to_value(window_extreme(buf, len, want_max)));
+                    }
+                    unreachable!()
+                }
+                n => Err(EvalError::at(
+                    span,
+                    format!("{name} takes (source) or (source, length), got {n} arguments"),
+                )),
+            }
+        }
+        // `ta.adx` — standalone ADX (same leg as `ta.dmi`'s third output).
+        "adx" => {
+            let (h, l, c, len) = adx_args(args, env, span)?;
+            let Some(len) = len else {
+                return Ok(Value::Float(0.0));
+            };
+            let mut st = env.ta_state(key, || TaState::Adx(Box::default()));
+            let out = match &mut *st {
+                TaState::Adx(leg) => adx_leg_step(leg, h, l, c, len),
+                _ => unreachable!(),
+            };
+            drop(st);
+            Ok(Value::Float(out))
+        }
+        // `ta.ao([fast[, slow]])` — Awesome Oscillator:
+        // sma(hl2, fast) - sma(hl2, slow), defaults 5 / 34.
+        "ao" => {
+            if args.len() > 2 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "ta.ao takes at most 2 arguments (fast, slow), got {}",
+                        args.len()
+                    ),
+                ));
+            }
+            // PYNE ignores non-period-like args and keeps the default.
+            let period_or = |v: Option<&Value>, default: usize| -> usize {
+                v.and_then(period_value)
+                    .filter(|i| *i >= 1)
+                    .map_or(default, |i| i as usize)
+            };
+            let fast = period_or(args.first(), 5);
+            let slow = period_or(args.get(1), 34);
+            let hl2 = context_series_value(env, "hl2", "ta.ao", span)?;
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(fast),
+                b: VecDeque::with_capacity(slow),
+            });
+            if let TaState::TwoWindow { a, b } = &mut *st {
+                push_window(a, hl2, fast);
+                push_window(b, hl2, slow);
+                return Ok(to_value(
+                    strict_window_mean(a, fast) - strict_window_mean(b, slow),
+                ));
+            }
+            unreachable!()
+        }
+        // `ta.aroon([length])` — classic Aroon pair `[aroonDown, aroonUp]`
+        // over a `length + 1` high/low window. Ties pick the oldest sample
+        // (PYNE `max(range(n), key=...)` first-occurrence rule). A Pine
+        // tuple is an array here, so warm-up is `[na, na]`.
+        "aroon" => {
+            if args.len() > 1 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "ta.aroon takes at most 1 argument (length), got {}",
+                        args.len()
+                    ),
+                ));
+            }
+            let length = args.first().and_then(period_value).unwrap_or(14);
+            if length <= 0 {
+                return Ok(pair(f64::NAN, f64::NAN));
+            }
+            let length = length as usize;
+            let window_n = length + 1;
+            let h = context_series_value(env, "high", "ta.aroon", span)?;
+            let l = context_series_value(env, "low", "ta.aroon", span)?;
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(window_n),
+                b: VecDeque::with_capacity(window_n),
+            });
+            if let TaState::TwoWindow { a, b } = &mut *st {
+                push_window(a, h, window_n);
+                push_window(b, l, window_n);
+                if a.len() < window_n || b.len() < window_n {
+                    return Ok(pair(f64::NAN, f64::NAN));
+                }
+                let hh_i = arg_extreme_first(a, true);
+                let ll_i = arg_extreme_first(b, false);
+                let bars_since_hh = (window_n - 1) - hh_i;
+                let bars_since_ll = (window_n - 1) - ll_i;
+                let n = length as f64;
+                let up = 100.0 * (n - bars_since_hh as f64) / n;
+                let down = 100.0 * (n - bars_since_ll as f64) / n;
+                return Ok(pair(down, up));
+            }
+            unreachable!()
+        }
+        // `ta.uo(length1, length2, length3)` — Ultimate Oscillator
+        // (PYNE `_uo_inc_update`): weighted 4/2/1 averages of buying
+        // pressure over true range.
+        "uo" => {
+            if args.len() != 3 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "ta.uo takes 3 arguments (length1, length2, length3), got {}",
+                        args.len()
+                    ),
+                ));
+            }
+            let mut lens = [0usize; 3];
+            for (i, slot) in lens.iter_mut().enumerate() {
+                match period_len(&args[i], "ta.uo", span)? {
+                    Some(l) => *slot = l,
+                    None => return Ok(Value::Na),
+                }
+            }
+            let need = lens[0].max(lens[1]).max(lens[2]);
+            let h = context_series_value(env, "high", "ta.uo", span)?;
+            let l = context_series_value(env, "low", "ta.uo", span)?;
+            let c = context_series_value(env, "close", "ta.uo", span)?;
+            let mut st = env.ta_state(key, || TaState::Uo {
+                prev: None,
+                pairs: VecDeque::with_capacity(need),
+            });
+            let out = {
+                let TaState::Uo { prev, pairs } = &mut *st else {
+                    unreachable!()
+                };
+                let p = *prev;
+                *prev = Some(c);
+                let (bp, tr) = match p {
+                    Some(pf) if !pf.is_nan() && !h.is_nan() && !l.is_nan() && !c.is_nan() => {
+                        let low_ref = if l < pf { l } else { pf };
+                        let high_ref = if h > pf { h } else { pf };
+                        (c - low_ref, high_ref - low_ref)
+                    }
+                    _ => (f64::NAN, f64::NAN),
+                };
+                pairs.push_back((bp, tr));
+                if pairs.len() > need {
+                    pairs.pop_front();
+                }
+                if pairs.len() < need {
+                    f64::NAN
+                } else {
+                    let a1 = uo_avg(pairs, lens[0]);
+                    let a2 = uo_avg(pairs, lens[1]);
+                    let a3 = uo_avg(pairs, lens[2]);
+                    100.0 * (4.0 * a1 + 2.0 * a2 + a3) / 7.0
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        // `ta.cmf(period)` / `ta.cmf(close, high, low, volume, period)` —
+        // Chaikin Money Flow. Partial windows are allowed (PYNE); a zero
+        // volume sum yields 0.0.
+        "cmf" => {
+            let (len, explicit) = match args.len() {
+                1 => (period_len(&args[0], "ta.cmf", span)?, None),
+                5 => (
+                    period_len(&args[4], "ta.cmf", span)?,
+                    Some((
+                        src_val(&args[0]),
+                        src_val(&args[1]),
+                        src_val(&args[2]),
+                        src_val(&args[3]),
+                    )),
+                ),
+                n => {
+                    return Err(EvalError::at(
+                        span,
+                        format!(
+                            "ta.cmf takes a period, or (close, high, low, volume, period), got {n} arguments"
+                        ),
+                    ))
+                }
+            };
+            let Some(len) = len else {
+                return Ok(Value::Na);
+            };
+            let (c, h, l, v) = match explicit {
+                Some(ohlcv) => ohlcv,
+                None => (
+                    context_series_value(env, "close", "ta.cmf", span)?,
+                    context_series_value(env, "high", "ta.cmf", span)?,
+                    context_series_value(env, "low", "ta.cmf", span)?,
+                    context_series_value(env, "volume", "ta.cmf", span)?,
+                ),
+            };
+            let clv = if h.is_nan() || l.is_nan() || c.is_nan() {
+                0.0
+            } else {
+                let rng = h - l;
+                if rng == 0.0 {
+                    0.0
+                } else {
+                    ((c - l) - (h - c)) / rng
+                }
+            };
+            let vv = if v.is_nan() { 0.0 } else { v };
+            let mf = clv * vv;
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(len),
+                b: VecDeque::with_capacity(len),
+            });
+            if let TaState::TwoWindow { a, b } = &mut *st {
+                push_window(a, mf, len);
+                push_window(b, vv, len);
+                let vol_sum: f64 = b.iter().sum();
+                let mf_sum: f64 = a.iter().sum();
+                return Ok(to_value(if vol_sum > 0.0 { mf_sum / vol_sum } else { 0.0 }));
+            }
+            unreachable!()
+        }
+        // `ta.dpo(length)` — Detrended Price Oscillator:
+        // close[length/2 + 1] - sma(close, length), strict window.
+        "dpo" => {
+            if args.len() != 1 {
+                return Err(EvalError::at(
+                    span,
+                    format!("ta.dpo takes 1 argument (length), got {}", args.len()),
+                ));
+            }
+            let len = match period_len(&args[0], "ta.dpo", span)? {
+                Some(l) => l,
+                None => return Ok(Value::Na),
+            };
+            let close = context_series_value(env, "close", "ta.dpo", span)?;
+            let disp = len / 2 + 1;
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            if let TaState::Window { buf } = &mut *st {
+                push_window(buf, close, len);
+                if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
+                    return Ok(Value::Na);
+                }
+                let window: Vec<f64> = buf.iter().copied().collect();
+                let sma = window.iter().sum::<f64>() / len as f64;
+                let displaced = window[window.len() - disp];
+                return Ok(to_value(displaced - sma));
+            }
+            unreachable!()
+        }
+        // `ta.kst(length1..length4)` — Know Sure Thing: weighted sum of
+        // ROC(length) over close, weights 1..4, divided by 10.
+        "kst" => {
+            if args.len() != 4 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "ta.kst takes 4 arguments (length1, length2, length3, length4), got {}",
+                        args.len()
+                    ),
+                ));
+            }
+            let mut lens = [0usize; 4];
+            for (i, slot) in lens.iter_mut().enumerate() {
+                match period_len(&args[i], "ta.kst", span)? {
+                    Some(l) => *slot = l,
+                    None => return Ok(Value::Na),
+                }
+            }
+            let keep = *lens.iter().max().unwrap_or(&1);
+            let close = context_series_value(env, "close", "ta.kst", span)?;
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(keep),
+            });
+            if let TaState::Window { buf } = &mut *st {
+                push_window(buf, close, keep);
+                if buf.len() < keep || close.is_nan() {
+                    return Ok(Value::Na);
+                }
+                let window: Vec<f64> = buf.iter().copied().collect();
+                let mut total = 0.0;
+                for (i, &l) in lens.iter().enumerate() {
+                    let base = window[window.len() - l];
+                    if base.is_nan() {
+                        return Ok(Value::Na);
+                    }
+                    let roc = if base == 0.0 {
+                        0.0
+                    } else {
+                        (close - base) / base * 100.0
+                    };
+                    total += roc * (i as f64 + 1.0);
+                }
+                return Ok(to_value(total / 10.0));
+            }
+            unreachable!()
+        }
         other => Err(EvalError::at(
             span,
             format!(
@@ -2611,6 +3003,93 @@ fn push_window(buf: &mut VecDeque<f64>, v: f64, cap: usize) -> Option<f64> {
         buf.pop_front()
     } else {
         None
+    }
+}
+
+/// Strict rolling sum: NaN while the window is short or holds any na.
+fn strict_window_sum(buf: &VecDeque<f64>, len: usize) -> f64 {
+    if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
+        return f64::NAN;
+    }
+    buf.iter().sum()
+}
+
+/// Strict rolling mean: NaN while the window is short or holds any na.
+fn strict_window_mean(buf: &VecDeque<f64>, len: usize) -> f64 {
+    if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
+        return f64::NAN;
+    }
+    buf.iter().sum::<f64>() / len as f64
+}
+
+/// na-skipping extreme over a complete window (highest/lowest rule): NaN
+/// while the window is short, and NaN when every sample is na.
+fn window_extreme(buf: &VecDeque<f64>, len: usize, want_max: bool) -> f64 {
+    if buf.len() < len {
+        return f64::NAN;
+    }
+    let mut best = f64::NAN;
+    let mut seen = false;
+    for v in buf {
+        if v.is_nan() {
+            continue;
+        }
+        if !seen || (if want_max { *v > best } else { *v < best }) {
+            best = *v;
+            seen = true;
+        }
+    }
+    if seen {
+        best
+    } else {
+        f64::NAN
+    }
+}
+
+/// na-skipping extreme over every sample seen so far (PYNE `ta.max(series)` /
+/// `ta.min(series)` full-history form). NaN when nothing finite was seen.
+fn history_extreme(buf: &VecDeque<f64>, want_max: bool) -> f64 {
+    window_extreme(buf, buf.len(), want_max)
+}
+
+/// Index of the window extreme using PYNE's `max(range(n), key=...)` /
+/// `min(...)` rule: the first sample wins ties, and a NaN is never "better"
+/// (so a NaN at index 0 freezes the choice there, exactly like Python's
+/// `max`/`min` with a NaN first key). The caller guarantees a non-empty
+/// window.
+fn arg_extreme_first(buf: &VecDeque<f64>, want_max: bool) -> usize {
+    let mut best = 0usize;
+    let mut best_val = buf[0];
+    for (i, v) in buf.iter().enumerate().skip(1) {
+        let better = if want_max {
+            *v > best_val
+        } else {
+            *v < best_val
+        };
+        if better {
+            best = i;
+            best_val = *v;
+        }
+    }
+    best
+}
+
+/// One Ultimate Oscillator average: sum(bp) / sum(tr) over the last `n`
+/// pairs; NaN when the sub-window holds an na or the TR sum is zero.
+fn uo_avg(pairs: &VecDeque<(f64, f64)>, n: usize) -> f64 {
+    let mut bp_sum = 0.0;
+    let mut tr_sum = 0.0;
+    for (bp, tr) in pairs.iter().skip(pairs.len() - n) {
+        if bp.is_nan() || tr.is_nan() {
+            return f64::NAN;
+        }
+        bp_sum += bp;
+        tr_sum += tr;
+    }
+    if tr_sum == 0.0 {
+        f64::NAN
+    } else {
+        bp_sum / tr_sum
     }
 }
 
@@ -3439,6 +3918,93 @@ fn triple(a: f64, b: f64, c: f64) -> Value {
         mk_num(b),
         mk_num(c),
     ])))
+}
+
+/// Pine two-value tuple (rendered as an array, like `triple`).
+fn pair(a: f64, b: f64) -> Value {
+    Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vec![
+        mk_num(a),
+        mk_num(b),
+    ])))
+}
+
+/// One bar of the ADX leg shared by `ta.dmi` and `ta.adx` (PYNE
+/// `_adx_inc_update`): nan-first DM, four Wilder RMAs, `0.0` while the bar
+/// counter or the TR RMA is still warming up.
+fn adx_leg_step(adx: &mut AdxLeg, h: f64, l: f64, c: f64, len: usize) -> f64 {
+    let alpha = 1.0 / len as f64;
+    adx.n += 1;
+    let prev = adx.prev;
+    let (tr, pdm, mdm) = dm_step(h, l, prev, false);
+    adx.prev = Some((h, l, c));
+    let atr = adx.atr.step(tr, len, alpha);
+    let psd = adx.plus_dm.step(pdm, len, alpha);
+    let msd = adx.minus_dm.step(mdm, len, alpha);
+    if adx.n < len as u64 || !adx.atr.seeded() {
+        return 0.0;
+    }
+    let dx = match (atr, psd, msd) {
+        (Some(a), Some(p), Some(m)) if a != 0.0 => {
+            let dp = 100.0 * p / a;
+            let dn = 100.0 * m / a;
+            let denom = dp + dn;
+            if denom == 0.0 {
+                0.0
+            } else {
+                100.0 * (dp - dn).abs() / denom
+            }
+        }
+        (Some(0.0), _, _) => 0.0,
+        _ => f64::NAN,
+    };
+    adx.dx.step(dx, len, alpha).unwrap_or(0.0)
+}
+
+/// `ta.adx` arguments: `(length)`, `(diLength, adxSmoothing)` — both read the
+/// chart OHLC and the *second* period drives the ADX, as in PYNE — or the
+/// legacy `(high, low, close, length)`. `None` length means "period < 1",
+/// which PYNE reports as `0.0`.
+fn adx_args(
+    args: &[Value],
+    env: &Env,
+    span: Span,
+) -> Result<(f64, f64, f64, Option<usize>), EvalError> {
+    let name = "ta.adx";
+    let all_periods = |vs: &[Value]| vs.iter().all(is_period_like);
+    let ctx = |env: &Env| -> Result<(f64, f64, f64), EvalError> {
+        Ok((
+            context_series_value(env, "high", name, span)?,
+            context_series_value(env, "low", name, span)?,
+            context_series_value(env, "close", name, span)?,
+        ))
+    };
+    match args.len() {
+        1 if all_periods(args) => {
+            let len = period_len(&args[0], name, span)?;
+            let (h, l, c) = ctx(env)?;
+            Ok((h, l, c, len))
+        }
+        2 if all_periods(args) => {
+            let len = period_len(&args[1], name, span)?;
+            let (h, l, c) = ctx(env)?;
+            Ok((h, l, c, len))
+        }
+        4 => {
+            let len = period_len(&args[3], name, span)?;
+            Ok((
+                src_val(&args[0]),
+                src_val(&args[1]),
+                src_val(&args[2]),
+                len,
+            ))
+        }
+        n => Err(EvalError::at(
+            span,
+            format!(
+                "{name} takes (length), (diLength, adxSmoothing), or (high, low, close, length), got {n} arguments"
+            ),
+        )),
+    }
 }
 
 /// KC core shared by `ta.kc` and `ta.kcw`. `ema_src` is the EMA source (the
