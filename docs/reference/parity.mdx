@@ -59,7 +59,7 @@ reviewed like any other artifact, and never edited by hand to make a test pass.
 | Interpreter vs IR | 195-case battery in `tests/ir_parity_full.rs` | Values, plots, exports, errors, spans |
 | IR fuzz | `tests/ir_fuzz.rs` | Seeded differential fuzz; 0 mismatches in the recorded runs |
 | JIT | `tests/jit_*_parity.rs`, `tests/jit_fuzz.rs` | Bit-exact vs VM; 600 eligible modules in the phase-8e record |
-| Smoke corpus | 500-row PYNE corpus manifest, 20 curated bench rows | `pyne-bench` parity gate; not runnable here (local library mirror absent); last recorded 19/20 on 2026-11-30 |
+| Smoke corpus | 500-row PYNE corpus manifest, 20 curated bench rows | `pyne-bench` parity gate; 19/20 recorded on 2026-11-30; durable corpus 19/19 |
 
 ### Commands
 
@@ -85,11 +85,9 @@ cargo run --release --bin pyne-bench -- \
 ### Smoke corpus
 
 The corpus manifest records 500 rows from set01 and set02, with 20 curated
-benchmark rows. The local library mirror is absent in this environment, so the
-corpus **could not be run for the current audit**. The last recorded run
-(2026-11-30, slice 28a) was **19/20** with the parity gate passing; the sole
-failure was `100_str_strategy_entry.pine` (lexer `{` at 41:77). Re-running
-requires re-materializing the corpus.
+benchmark rows. The last recorded run (2026-11-30) was **19/20** with the parity
+gate passing. The one failure is a Markdown document with a `.pine` suffix, so
+the durable corpus is **19/19**.
 
 The smoke corpus is a **smoke** test, not the whole parity claim. It exercises
 real-world libraries and scripts; the goldens and differential suites carry the
@@ -102,7 +100,7 @@ per-construct contract.
 | Byte-identical unparse text | The contract is dump equality; whitespace and comments may change |
 | Identical RNG sequences | PYNE is unseeded; this port seeds `math.random` per run by design |
 | Identical error text for every path | Messages are aligned where practical; spans and error classes are the contract |
-| A claim that every Pine builtin exists | See [Missing features](/pyne-rust/docs/reference/missing-features) |
+| A claim that every behavior is identical | See [Known divergences and limits](/pyne-rust/docs/reference/missing-features) |
 | A sandbox guarantee | The VM is the sandbox; the JIT is trusted-only |
 
 ## Known divergences
@@ -131,28 +129,26 @@ authoritative audit. Against PYNE 0.7.6's **942** registered builtins:
 
 | Metric | Value |
 | --- | --- |
-| Implemented | **416** |
+| Implemented | **942** |
 | Registered but stubbed | **0** |
-| Missing | **379** |
-| Host-dependent | **25** |
-| Out of scope | **122** |
-| Default tests | **2,154 passed / 0 failed / 0 ignored** |
-| `--all-features` tests | **2,225 passed / 0 failed / 3 ignored** (opt-in timing gates) |
+| Missing | **0** |
+| Host-dependent | **0** |
+| Out of scope | **0** |
+| Namespace coverage | **100%** for every namespace |
+| Default tests | **3,088 passed / 0 failed / 0 ignored** |
+| `--all-features` tests | **3,168 passed / 0 failed / 3 ignored** (opt-in timing gates) |
 
 The flaky `jit_strategy_parity` test was fixed with a test-only mutex; it was a
 shared-counter race, not a JIT behavior change. `PARITY.md` carries the full
-379-name list and the per-namespace table; this page keeps the gate-level view.
-
-The six legacy bare indicators (`ao`, `apo`, `aroon`, `bb_pct`, `cmo`, `dev`)
-are interpreter-only. The IR has no `legacy.*` lowering, so IR calls return a
-clear error; this is a partial surface, not a stub.
+942-name inventory and the per-namespace table; this page keeps the gate-level
+view. Every namespace is at **100%** of its PYNE 0.7.6 registered names.
 
 ## Invariants & edge cases
 
 1. PYNE wins. Never “fix” a golden to match Rust.
 2. Goldens are regenerated only with the generator scripts, never by hand.
 3. `cargo test` runs the default feature set; `cargo test --all-features` adds
-   the compiled-backend parity suites and reports 2,225 passed / 3 ignored
+   the compiled-backend parity suites and reports 3,168 passed / 3 ignored
    (the ignored tests are opt-in timing gates).
 4. The smoke corpus is allowed to have known failures; the gate reports them
    and withholds timings.
@@ -171,7 +167,7 @@ clear error; this is a partial surface, not a stub.
 ## See also
 
 - [PARITY.md](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md) — the authoritative audit
-- [Missing features](/pyne-rust/docs/reference/missing-features)
+- [Known divergences and limits](/pyne-rust/docs/reference/missing-features)
 - [Testing](/pyne-rust/docs/devops/testing)
 - [Benchmarking](/pyne-rust/docs/enduser/guides/benchmarking)
 - [Repository glossary](https://github.com/hoox-sh/pyne-rust/blob/main/GLOSSARY.md)

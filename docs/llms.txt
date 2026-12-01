@@ -1,6 +1,6 @@
 # pyne-rust — llms.txt
 # https://llmstxt.org/ — machine-readable project map for LLMs
-# Generated 2026-11-30
+# Generated 2026-12-01
 
 # pyne-rust
 > Rust library for the PYNE Pine Script v6 toolchain — lex, parse, unparse, evaluate, and compile
@@ -40,7 +40,7 @@ pyne-rust is the Rust port of the PYNE Pine Script v6 toolchain. It exposes one 
 - [Runtime contract](https://hoox.sh/pyne-rust/docs/reference/runtime): EvalOptions, Bar, EvalOutput, na, spans, timeframes, backends
 - [Public API](https://hoox.sh/pyne-rust/docs/reference/public-api): Module and export surface, stability
 - [Parity](https://hoox.sh/pyne-rust/docs/reference/parity): PYNE SoT, goldens, smoke corpus, divergences
-- [Missing features](https://hoox.sh/pyne-rust/docs/reference/missing-features): What is not implemented
+- [Known divergences and limits](https://hoox.sh/pyne-rust/docs/reference/missing-features): All 942 names implemented; behavioral caveats
 - [Feature matrix](https://hoox.sh/pyne-rust/docs/reference/feature-matrix): default, jit, parallel, jit plus parallel
 
 ## DevOps

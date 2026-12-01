@@ -127,7 +127,7 @@ types.
 | --- | --- | --- |
 | Interpreter and IR disagree | A kernel was duplicated or a lowering bug | Fix the IR to call the shared kernel |
 | Feature build fails to compile | A module was not gated | Add the `#[cfg(feature = ...)]` guard |
-| Parser accepts, evaluator rejects | The parser is broader than the evaluator | Expected; see missing features |
+| Parser accepts, evaluator rejects | The parser is broader than the evaluator | Expected; see known divergences and limits |
 | JIT rejects a module | Tier-1 eligibility is whole-module | Use the VM, or extend tier-1 deliberately |
 
 ## See also

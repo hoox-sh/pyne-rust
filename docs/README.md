@@ -25,7 +25,7 @@ docs/
     runtime.mdx                 EvalOptions, Bar, EvalOutput, na, spans
     public-api.mdx              Module and export surface
     parity.mdx                  PYNE SoT, goldens, smoke corpus
-    missing-features.mdx        Honest list of gaps
+    missing-features.mdx        Known divergences and limits
     feature-matrix.mdx          default / jit / parallel / jit,parallel
   devops/                       DevOps track
     index.mdx                   Track hub
@@ -66,7 +66,7 @@ The site base is `/pyne-rust/docs`. Every page is listed in `docs.json`.
 | Runtime contract | https://hoox.sh/pyne-rust/docs/reference/runtime |
 | Public API | https://hoox.sh/pyne-rust/docs/reference/public-api |
 | Parity | https://hoox.sh/pyne-rust/docs/reference/parity |
-| Missing features | https://hoox.sh/pyne-rust/docs/reference/missing-features |
+| Known divergences and limits | https://hoox.sh/pyne-rust/docs/reference/missing-features |
 | Feature matrix | https://hoox.sh/pyne-rust/docs/reference/feature-matrix |
 | DevOps hub | https://hoox.sh/pyne-rust/docs/devops |
 | Local development | https://hoox.sh/pyne-rust/docs/devops/local-development |

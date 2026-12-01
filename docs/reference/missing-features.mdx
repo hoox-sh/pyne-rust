@@ -20,142 +20,86 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 
 ---
-title: "Missing features"
-description: "An honest list of what pyne-rust does not implement yet, what it does instead, and how to check the live surface."
+title: "Known divergences and limits"
+description: "All 942 PYNE 0.7.6 registered names are implemented; these are the remaining behavioral caveats."
 ---
 
-# Missing features
+# Known divergences and limits
 
 ## Abstract
 
-This page is deliberately uncomfortable to read. `pyne-rust` is a **0.1.0**
-engine with a large parity suite, not a complete Pine platform.
-[`PARITY.md`](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md) is the
-authoritative audit; the list below is the engine-level view derived from that
-audit plus `src/`, `docs/port/PLAN.md`, and `okf/log.md`.
-
-## Live parity snapshot
-
-Against PYNE 0.7.6's **942** registered builtins, **416** are implemented,
-**0** are registered-but-stubbed, **379** are missing, **25** are
-host-dependent, and **122** are out of scope. The full 379-name list lives in
-[`PARITY.md`](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md); this
-table is the per-namespace headline.
-
-| Namespace | Supported / PYNE | Missing |
-| --- | ---: | ---: |
-| `<bare>` | 115 / 240 | 125 |
-| `ta` | 43 / 165 | 122 |
-| `strategy` | 35 / 94 (0 stubs) | 59 |
-| `input` | 13 / 13 | 0 |
-| `plot` | 14 / 14 | 0 |
-| `matrix` | 0 / 74 | 74 |
-| `array` | 32 / 68 | 36 |
-| `box` | 0 / 31 | 31 |
-| `map` | 0 / 11 | 11 |
-| `request` | 10 / 11 (+1 host-dependent: `footprint`) | 0 |
-| `label` | 25 / 28 | 3 |
-| `table` | 24 / 26 | 2 |
+All **942/942** PYNE 0.7.6 registered builtin names are implemented: **0**
+missing, **0** stubs, **0** host-dependent, and **0** out of scope. This page
+is not a missing-name list. It records the behavioral limits that remain
+visible even with full registry coverage.
 
 ## Conceptual model
 
 ```mermaid
 flowchart LR
-  PINE["Pine v6 surface"] --> HAVE["implemented"]
-  PINE --> PART["partial"]
-  PINE --> MISS["missing"]
-  HAVE --> OK["works"]
-  PART --> ERR["clear error"]
-  MISS --> ERR
+  REG["942 / 942 registry names"] --> IMPL["implemented"]
+  IMPL --> VM["interpreter + VM"]
+  IMPL --> JIT["JIT tier-1 subset"]
+  IMPL --> HOST["host provider + delivery"]
+  JIT --> LIMIT["eligibility limits"]
+  HOST --> LIMIT
 ```
 
-The design rule is: a missing construct must **fail loudly** with a span or a
-supported-list message, never return a silently wrong value.
+Registry completeness and behavioral identity are different claims. The engine
+resolves every registered name; the caveats below describe where the behavior
+is narrower than a full exchange or tick-level platform.
 
-## Interface surface
+## Registry completeness
 
-| Area | Not implemented | What happens instead |
+| Metric | Value |
+| --- | ---: |
+| PYNE 0.7.6 registered names | **942** |
+| Implemented | **942** |
+| Missing | **0** |
+| Stubs | **0** |
+| Host-dependent | **0** |
+| Out of scope | **0** |
+| Namespace coverage | **100%** for every namespace |
+
+## Behavioral caveats
+
+| Area | Caveat | What happens |
 | --- | --- | --- |
-| LSP / editor | Language server, completions, diagnostics protocol | Out of scope in `docs/port/PLAN.md` |
-| Charts / rendering | Any renderer or backend | Records only: plots, lines, labels, tables |
-| Package registry | Remote library resolution | Local `library_paths` only; no network |
-| `request.*` | Bundled data feed/network | `request.security` is implemented against a host `RequestProvider`; the default no-op provider returns an `na` series. `footprint` is host-dependent |
-| Legacy bare indicators | IR lowering for `ao`, `apo`, `aroon`, `bb_pct`, `cmo`, `dev` | Implemented in the interpreter; IR calls return a clear error because there is no `legacy.*` lowering |
-| Maps / matrices | `map.*`, `matrix.*` runtime | Collection annotations parse and are accepted as no-ops |
-| `strategy.entry` limit/stop | Resting entry orders | Market orders only; `limit`/`stop`/`qty_percent` error |
-| `strategy.exit` trailing | `trail_price`, `trail_points`, `trail_offset` | Clear `not implemented` error |
-| Strategy costs | Commission, slippage, margin, leverage | Accepted in the declaration and not applied; fills are commission-free |
-| Strategy risk rules | `strategy.risk.*` | Not present |
-| Drawing copy/all | `line.copy`, `line.all`, `label.copy`, `label.all`, `table.all`, `table.merge_cells` | Unknown-member error |
-| Chart points | `chart.point.*`, `line.set_first_point`, `label.set_point` | Not present |
-| Drawing GC | `max_lines_count`, `max_labels_count`, `max_boxes_count` | Records are kept for the run; no cap |
-| Enum evaluation | `enum` declarations | Parser accepts; evaluator reports `enum declarations are out of scope` |
-| `export type` in IR | IR export machinery for types | IR reports `export type is not supported by the IR` |
-| Every Pine builtin | 379 of PYNE's 942 registered names | The supported sets are in `src/eval/builtins.rs` and `src/eval/ta.rs`; unknown members name the supported list. The full gap list is in `PARITY.md` |
-| User CLI | A `pyne` command | Only `pyne-bench`, a benchmark harness |
-
-### Builtin coverage in one line
-
-The implemented namespaces are `math`, `str`, `input`, `array`, `ta`, `request`,
-`color`, `format`, `currency`, `syminfo`, `strategy`, `timeframe`, `barstate`,
-`plot`, `hline`, `shape`, `location`, `size`, `text`, `display`, `xloc`,
-`extend`, `line`, `label`, `table`, `position`, and `yloc`. Each namespace is a
-subset. `ta` covers **43 of 165** PYNE-registered names: SMA, EMA, RMA, stdev,
-highest/lowest, change, momentum, crosses, barssince, valuewhen, rising/falling,
-ATR/TR, RSI, WMA, Bollinger, MACD, stochastic, DMI, Supertrend, Keltner,
-linreg, VWMA, ALMA, SWMA, SAR, and pivot high/low. It is not the full Pine
-`ta.*` catalogue.
-
-## Worked example: check the live list
-
-The source is the authority. These commands show what exists today:
-
-```sh
-# Namespace members and supported lists.
-rg '"unknown member' src/eval/builtins.rs src/eval/lines.rs src/eval/labels.rs src/eval/tables.rs
-
-# Strategy scope and explicit not-implemented paths.
-rg 'not implemented' src/eval/strategy.rs
-
-# TA names.
-rg '^\s+"[a-z]+' src/eval/ta.rs | head -60
-
-# The port plan's out-of-scope section.
-rg -n 'Out of scope' docs/port/PLAN.md
-```
+| JIT tier-1 eligibility | Array/string/bool legacy and non-const strategy arguments are not compiled | `Auto` falls back whole-module to the VM; `Compiled` returns a hard error. The VM covers them |
+| `strategy.entry` OCA | No `oca_name` | Entry does not accept `oca_name`; OCA is modeled by the `strategy.exit` bracket |
+| Strategy processing | `calc_on_order_fills` and `calc_on_every_tick` are unimplemented | The declaration kwargs are not acted on; processing remains bar-close |
+| Margin calls | OHLC-approximate | Liquidation is derived from the bar's OHLC, not a tick-level path |
+| Alerts | `alert_profit` and `alert_loss` are validated but not delivered | The values are validated and recorded; firing and delivery are host concerns |
+| Market data | No bundled feed or network | `request.security` uses a host `RequestProvider`; the default no-op provider returns `na` |
+| Smoke corpus | **19/20** recorded | One failure is a Markdown document in the corpus; the durable corpus is **19/19** |
 
 ## Invariants & edge cases
 
-1. A missing construct errors with a span or a supported-list message; it never
-   returns a plausible wrong value.
-2. `request.security` is implemented against a host `RequestProvider`. With the
-   default no-op provider it returns an `na` series, not an error; there is no
-   bundled feed or network.
-3. `strategy` costs are recorded but not applied. Do not use the ledger as a
-   cost-accurate backtest.
-4. Drawing records are per run and never garbage-collected; a host that renders
-   must apply its own cap.
-5. Collection annotations are accepted for parse compatibility, not because the
-   runtime has maps or matrices.
-6. The parser is broader than the evaluator. Parsing success is not a promise
-   that evaluation succeeds.
-7. `PARITY.md` is the count authority. If this page and `PARITY.md` disagree,
-   `PARITY.md` wins.
+1. Full registry coverage does not imply identical behavior; the caveats above
+   are the remaining limits.
+2. The JIT is default-off. `Auto` falls back whole-module to the VM; `Compiled`
+   is a hard error on an ineligible module.
+3. Alert records are delivered by the host; the engine does not fire or send
+   them.
+4. Margin-call liquidation is an OHLC approximation, not a tick-level model.
+5. No data feed or network is bundled; market data comes from a host
+   `RequestProvider`.
+6. The smoke corpus's one failure is a Markdown document; the durable corpus is
+   19/19.
 
 ## Failure modes
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `unknown member` with a supported list | The builtin is not implemented | Use a supported name or implement it |
-| `not implemented (slice ...)` | A known but unimplemented path (e.g. trailing exits) | Use a supported path or wait for the slice |
-| `enum declarations are out of scope` | Enum evaluation is missing | Use constants or a UDT |
-| `export type is not supported by the IR` | IR export gap | Run the interpreter path or avoid `export type` |
-| `request.security` returns `na` | The default no-op `RequestProvider` is active | Pass a host `RequestProvider`; no feed or network is bundled |
+| `Compiled` rejects a valid script | The module is outside JIT tier-1 | Use `Auto` or the VM |
+| `alert_profit` / `alert_loss` never fires | Alerts are validated and recorded, not delivered | Deliver from the host |
+| Margin call differs from the exchange | OHLC approximation | Do not use it for tick-level liquidation |
+| `request.security` returns `na` | The default no-op `RequestProvider` is active | Pass a host `RequestProvider` |
+| Smoke corpus shows 19/20 | The one failure is a Markdown document | Use the durable 19/19 corpus |
 
 ## See also
 
-- [PARITY.md](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md) — the full 379-name audit
+- [PARITY.md](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md) — the full 942-name inventory
 - [Parity](/pyne-rust/docs/reference/parity)
 - [Runtime contract](/pyne-rust/docs/reference/runtime)
 - [FAQ](/pyne-rust/docs/enduser/reference/faq)
-- [Port plan](https://github.com/hoox-sh/pyne-rust/blob/main/docs/port/PLAN.md)

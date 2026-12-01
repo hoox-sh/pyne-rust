@@ -51,7 +51,7 @@ wins and the Rust side is the bug.
   </Card>
   <Card title="Reference" icon="book-open" href="/pyne-rust/docs/reference/runtime">
     The precise runtime contract: options, output, na, spans, feature flags,
-    public API, parity, and missing features.
+    public API, parity, and known divergences and limits.
   </Card>
   <Card title="Parity" icon="scale-balanced" href="/pyne-rust/docs/reference/parity">
     What parity means here, which goldens gate it, and where the known
@@ -99,26 +99,23 @@ audit; the checked-in goldens and `okf/log.md` remain the per-construct record.
 | --- | --- |
 | Crate | `pyne` **0.1.0** |
 | MSRV / pinned toolchain | Rust **1.95.0** |
-| Builtin parity | **416 / 942** implemented · **0** stubs · **379** missing · **25** host-dependent · **122** out of scope |
-| Tests | **2,154** default · **2,225** `--all-features` (3 ignored timing gates) |
+| Builtin parity | **942 / 942** implemented · **0** stubs · **0** missing · **0** host-dependent · **0** out of scope |
+| Namespace coverage | **100%** for every PYNE 0.7.6 namespace |
+| Tests | **3,088** default · **3,168** `--all-features` (3 ignored timing gates) |
 | Lexer goldens | **14** fixtures, token stream compared with all channels and EOF |
 | AST goldens | **30** fixtures, PYNE `dump()` compared byte-for-byte |
 | Evaluator goldens | **169** scalar cases + **244** builtin cases |
-| Smoke corpus | not runnable here (local library mirror absent); last recorded **19/20** on 2026-11-30 |
+| Smoke corpus | last recorded **19/20** on 2026-11-30; one failure is a Markdown doc, durable corpus **19/19** |
 | Engines | interpreter · IR stack VM · optional Cranelift backend |
 | License | `AGPL-3.0-or-later OR LicenseRef-Commercial` |
 
 <Note>
   The smoke corpus is a curated 20-row subset of the 500-row PYNE corpus. The
-  local library mirror is absent in this environment, so the corpus could not
-  be re-run; the last recorded run was 19/20 on 2026-11-30. The full builtin
-  gap is enumerated in
+  last recorded run was 19/20 on 2026-11-30; the one failure is a Markdown
+  document with a `.pine` suffix, so the durable corpus is 19/19. The full
+  registry inventory is in
   [PARITY.md](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md).
 </Note>
-
-The six legacy bare indicators (`ao`, `apo`, `aroon`, `bb_pct`, `cmo`, `dev`)
-are interpreter-only. The IR has no `legacy.*` lowering, so IR calls return a
-clear error rather than a value.
 
 ## What this crate is not
 

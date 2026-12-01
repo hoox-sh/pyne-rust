@@ -14,15 +14,11 @@ All notable changes to pyne-rust are documented here.
 
 ### Added
 
-- **Honest parity baseline** — `PARITY.md` and the public
-  `docs/reference/missing-features.mdx` page record the gap: of PYNE 0.7.6's
-  942 registered builtins, 416 are implemented, 0 are registered-but-stubbed,
-  379 are missing, 25 are host-dependent, and 122 are out of scope. The 0.1.0
-  release is gated on the implementation plan, not on this baseline.
-- **Bare aliases and legacy batch 1** — 67 bare aliases map to existing
-  namespaced builtins. Six legacy bare indicators (`ao`, `apo`, `aroon`,
-  `bb_pct`, `cmo`, `dev`) are interpreter-only: the IR has no `legacy.*`
-  lowering, so IR calls return a clear error.
+- **Completion** — all **942/942** PYNE 0.7.6 registered builtin names are
+  implemented, with 0 missing, 0 stubs, 0 out-of-scope, and 0 host-dependent.
+  This includes for-in over maps, advanced strategy semantics, IR legacy and
+  language coverage, JIT tier-1 expansion, and the host `RequestProvider`
+  surface.
 - **Lexer** — hand-written port of PYNE's Pine Script v6 lexer and
   `PinescriptLexerBase` indentation protocol. Default, hidden, and comment
   channels; synthetic `INDENT`/`DEDENT`; Unicode identifiers and columns;
@@ -71,7 +67,7 @@ All notable changes to pyne-rust are documented here.
 - **Benchmark harness** — `pyne-bench` with corpus, JSON/CSV or synthetic bars,
   interpreter/IR backends, an opaque baseline command, a parity gate that
   withholds timings on mismatch, and JSON reports.
-- **Tests and goldens** — 2,154 tests in the default feature set and 2,225 with
+- **Tests and goldens** — 3,088 tests in the default feature set and 3,168 with
   `--all-features` (3 ignored timing gates); lexer, AST, scalar, and builtin
   goldens (244 builtin cases); allocation and
   performance suites; CI for the four feature combinations, allocation count,

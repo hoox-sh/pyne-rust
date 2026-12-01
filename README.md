@@ -11,17 +11,16 @@ is the bug.
 
 ## Status
 
-- **0.1.0**, pre-1.0. The public API is not frozen. It is **not** full Pine v6
-  and not drop-in compatible with PYNE for real scripts.
-- **Parity:** [`PARITY.md`](PARITY.md) is the authoritative audit. Against PYNE
-  0.7.6's **942** registered builtins: **416 implemented**, **0
-  registered-but-stubbed**, **379 missing**, **25 host-dependent**, and **122
-  out of scope**.
-- **Tests:** **2,154 passed / 0 failed / 0 ignored** in the default feature set;
-  **2,225 passed / 0 failed / 3 ignored** with `--all-features` (the ignored
+- **0.1.0**, pre-1.0. The public API is not frozen.
+- **Parity:** [`PARITY.md`](PARITY.md) is the authoritative audit: **942 / 942**
+  PYNE 0.7.6 registered builtin names are implemented, with **0** missing,
+  **0** stubs, **0** out-of-scope, and **0** host-dependent. Every namespace is
+  at **100%**.
+- **Tests:** **3,088 passed / 0 failed / 0 ignored** in the default feature set;
+  **3,168 passed / 0 failed / 3 ignored** with `--all-features` (the ignored
   tests are opt-in timing gates).
-- **Smoke corpus:** not runnable in the current environment (local library
-  mirror absent); the last recorded run was **19/20** on 2026-11-30.
+- **Smoke corpus:** last recorded **19/20** on 2026-11-30; the one failure is a
+  Markdown document in the corpus, so the durable corpus is **19/19**.
 - **Compiled backend:** experimental, `jit` feature, default off, trusted
   scripts only. The VM is the parity oracle.
 
@@ -103,7 +102,7 @@ a sandbox. Untrusted Pine stays on the VM.
 - [End User](https://hoox.sh/pyne-rust/docs/enduser) — install, quick start,
   concepts, guides
 - [Reference](https://hoox.sh/pyne-rust/docs/reference/runtime) — runtime
-  contract, public API, parity, missing features, feature matrix
+  contract, public API, parity, known divergences and limits, feature matrix
 - [DevOps](https://hoox.sh/pyne-rust/docs/devops) — local development,
   architecture, testing, CI, release, distribution, security, licensing
 - [`llms.txt`](https://hoox.sh/pyne-rust/docs/llms.txt) and

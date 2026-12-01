@@ -59,7 +59,7 @@ hard error. See [Security](/pyne-rust/docs/devops/security).
 `request.security` is implemented against a host `RequestProvider`. With the
 default no-op provider it returns an `na` series; there is no bundled data feed,
 network, or symbol mapping. See
-[Missing features](/pyne-rust/docs/reference/missing-features).
+[Known divergences and limits](/pyne-rust/docs/reference/missing-features).
 
 ## Does it render charts?
 
@@ -91,7 +91,7 @@ bar-loop globals (`close[1]`, `time[1]`). See
 Collection type annotations such as `map<string, float>` and `matrix<float>`
 parse and are accepted, but the evaluator treats collection annotations as
 no-ops; there is no map or matrix runtime yet. See
-[Missing features](/pyne-rust/docs/reference/missing-features).
+[Known divergences and limits](/pyne-rust/docs/reference/missing-features).
 
 ## What license is it under?
 
@@ -103,9 +103,9 @@ proprietary embedding. The SPDX expression is
 ## Where is the parity status?
 
 [`PARITY.md`](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md) is the
-authoritative audit: of PYNE 0.7.6's **942** registered builtins, **416** are
-implemented, **0** are registered-but-stubbed, **379** are missing, **25** are
-host-dependent, and **122** are out of scope. The checked-in goldens,
+authoritative audit: all **942/942** PYNE 0.7.6 registered builtin names are
+implemented, with **0** missing, **0** stubs, **0** host-dependent, and **0**
+out of scope. The checked-in goldens,
 `okf/log.md`, and the test suite remain the per-construct record. See
 [Parity](/pyne-rust/docs/reference/parity).
 
