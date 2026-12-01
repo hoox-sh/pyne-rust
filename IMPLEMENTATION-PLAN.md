@@ -16,13 +16,13 @@ Non-goals: bit-exact reproduction of PYNE internals (e.g. its Python object mode
 | Measure | Value |
 |---|---|
 | PYNE registered builtins (pynescript 0.7.6, `BuiltinEvaluator._build_builtin_map()`) | 942 |
-| Implemented | 416 (as of slice 31b; includes `time`, provided as a bar-seeded series global) |
+| Implemented | 483 (as of slices 31c/31d; includes `time`, provided as a bar-seeded series global) |
 | Stub | 0 |
-| Missing (phased 1–7) | 379 |
+| Missing (phased 1–7) | 349 |
 | Host-dependent | 25 (`footprint.*` 9, `volume_row.*` 8, `log.*` 3, `alert`/`alert.freq_*` 4, `request.footprint` 1) |
-| Out of scope | 122 (v3/v4-era bare aliases whose namespaced target is not implemented yet; 67 landed in slice 31a; slice 31b added the 6 bare legacy indicators as implemented) |
-| Check: 416 + 0 + 379 + 25 + 122 = 942 | machine-checked by `parity_manifest.py --check` |
-| Test suite | `cargo test` 2154 passed/0 failed; `--all-features` 2225/0/3 ignored (timing gates) |
+| Out of scope | 85 (v3/v4-era aliases whose namespaced target is still not implemented, PYNE extension indicators, and 3 survey candidates; 31 bare aliases landed in 31c, 6 legacy indicators in 31d) |
+| Check: 483 + 0 + 349 + 25 + 85 = 942 | machine-checked by `parity_manifest.py --check` |
+| Test suite | `cargo test` 2198 passed/0 failed; `--all-features` 2269/0/3 ignored (timing gates) |
 | Smoke corpus | not runnable here (`/tmp/pyne-libs` absent); last recorded 19/20 |
 
 Verification gates that must stay green on every slice:
@@ -63,7 +63,7 @@ Slices: 29a (delivered), 29b (delivered: the 14 bare time intrinsics), **29c (de
 ### Phase 2 — `ta.*` (123 missing after slice 29i delivered `dema`/`tema`/`hma`/`cci`/`willr`)
 Wave 2a (standard v6, corpus-backed): `vwap`, `hma`, `cci`, `mfi`, `obv`, `ad`/`accdist`, `dema`, `tema`, `kama` (`ta.cum` and `ta.roc` landed in 29a).
 Wave 2b (statistics): `percentrank`, `variance`, `kurtosis`, `skewness`, `correlation`, `r_squared`, `percentile_linear_interpolation`, `percentile_nearest_rank`, `cum` variants, `cog`.
-Wave 2c (oscillators/trend): `adx`, `donchian`, `dpo`, `keltner`(done: `kc`), `klinger`, `uo`, `tsi`, `willr`, `wpr`, `stoch_smooth`, `stochrsi`, `atr_stop`, `atr_normalized`, `stoch` ✔(present), `macd` ✔, `sar` ✔. (`aroon` and `cmo` exist as bare legacy indicators from slice 31b — interpreter-only; the `ta.*` forms are still missing.)
+Wave 2c (oscillators/trend): `adx`, `donchian`, `stoch_smooth`, `atr_stop`, `atr_normalized` (`keltner`→`kc` ✔, `stoch` ✔, `macd` ✔, `sar` ✔; `tsi`/`wpr` landed in 31c; `willr` in 29i; `dpo`/`klinger`/`uo`/`kst`/`stochrsi`/`emv` exist as bare legacy indicators from slice 31d — interpreter-only, the `ta.*` forms are still missing; `aroon`/`cmo` bare legacy from 31b, with `ta.cmo`/`ta.dev` added in 31c).
 Wave 2d (patterns/pivots/misc standard): `pivot_point_levels`, `pivotlow/high` ✔, `inside_bar_pattern`, `double_top_bottom`, `engulfing`, `gap_detector`, `zigzag`, `supertrend` ✔, `vwma` ✔, `alma` ✔.
 Wave 2e — **PYNE extension library, deprioritized** (`*_signal`, `*_score`, `smart_money_flow`, `fear_greed_index`, `gamma_levels`, `market_*`, `volatility_*`, `trend_*`, …, ≈60 names): not part of the Pine v6 reference; implement only if the product explicitly wants PYNE superset parity. Until then they stay `missing` with notes.
 Per-slice acceptance: names resolve error-free in both engines; na/edge semantics pinned by tests derived from `builtins.tsv` conventions; IR via shared `CallDyn`; `ta.*` windowed functions must carry `TaState` and pass the 195-case IR parity battery; fuzz arm coverage where cheap. Estimated 8–10 slices.
@@ -106,7 +106,7 @@ Acceptance: record-model parity with line/label/table discipline (records in `Ev
 
 1. **`request.*` has no honest local implementation.** Decision needed: provider trait + a default "empty provider" (na series) that at least *records* the request, vs. keeping the stub. Until decided, Phase 6 request items stay `host_dependent` and out of 0.1.0's supported set.
 2. **PYNE extension library** (`*_signal`, `*_score`, ≈60 `ta.*` names): superset of Pine v6; not reference behavior. Decide explicitly whether we chase it; default: no.
-3. **Bare-alias layer** (~130 out_of_scope at the time of writing; down from 195 after slice 31a landed the 67 aliases whose namespaced targets exist): Pine v6 proper does not require them; PYNE accepts them because it runs v3/v4 scripts. Decision recorded as out_of_scope **until the target builtin ships** (the alias flips to `implemented`); fully reversing is a product call.
+3. **Bare-alias layer** (~130 out_of_scope at the time of writing; down to 85 after slice 31c landed the remaining alias targets; all 100 alias rows in `parity/bare-aliases.tsv` now resolve): Pine v6 proper does not require them; PYNE accepts them because it runs v3/v4 scripts. Decision recorded as out_of_scope **until the target builtin ships** (the alias flips to `implemented`); fully reversing is a product call.
 4. **`math.random` already diverges deterministically** (seeded PRNG) — deliberate; do not "fix".
 5. **`matrix`** needs a numeric kernel; no new dependencies without owner's Cargo.toml decision; plan is a small hand-rolled module (jacobi eigenvalue for `eigen*`, Gaussian elimination for `inv`/`det`/`rank`), each with tests. Risk: numerical edge cases; mitigate with property tests vs known-answer matrices.
 6. **Smoke corpus absent** in this environment; all slice gates are unit/integration/golden based until the corpus is re-materialized (needs owner decision on fetching; see follow-up F11).
@@ -128,7 +128,7 @@ Acceptance: record-model parity with line/label/table discipline (records in `Ev
 |---|---|---|---|
 | 1 | **29a (delivered 2026-11-30)** | math.tan/isfinite/round_to_mintick; str.trim/repeat/pos/join/format_time/match*; color.r/g/b/t/from_gradient; runtime.error; ta.cum, ta.roc (*literal-only match) | both engines green; goldens 204→244 rows; 301/942 implemented |
 | 2 | **29b (delivered 2026-11-30)** | bare time intrinsics: `timenow`, `time_close`, `time_tradingday`, `year`, `month`, `weekofyear`, `dayofyear`, `dayofmonth`, `dayofweek`, `hour`, `minute`, `second`, `last_bar_index`, `last_bar_time` | both engines; bar-time semantics tests; 315/942 implemented |
-| 3 | **29c (delivered 2026-11-30, worktree `7c97e3d`)** | `input.session`, `input.symbol`, `input.text_area`, `input.price`, `input.enum`; `plot.linestyle_dashed/dotted/solid`; bare `iff`, bare `string` | both engines; 2154/2225 tests green |
+| 3 | **29c (delivered 2026-11-30, worktree `7c97e3d`)** | `input.session`, `input.symbol`, `input.text_area`, `input.price`, `input.enum`; `plot.linestyle_dashed/dotted/solid`; bare `iff`, bare `string` | both engines; tests green |
 | 4 | 29d | `ta.vwap` (anchored), `ta.cum` follow-ups, `ta.obv`, `ta.accdist`/`ad` | both engines; IR battery |
 | 5 | **29i (delivered 2026-11-30, worktree `f90072b`)** | `ta.hma`, `ta.dema`, `ta.tema`, `ta.cci`, `ta.willr` | both engines |
 | 6 | 29f | `ta.cci`, `ta.mfi`, `ta.roc` follow-ups: `ta.percentrank`, `ta.variance`, `ta.correlation` | both engines; corpus ranking |
@@ -137,6 +137,8 @@ Acceptance: record-model parity with line/label/table discipline (records in `Ev
 | 8 | 30a (delivered 2026-11-30, worktree `50c2822`) | `strategy.order`, `strategy.cancel`, `strategy.cancel_all` implemented (market orders; OCA grouping); Wave 3a plumbing still open | both engines; strategy tests green |
 | 9 | **31a (delivered 2026-11-30, worktree `a11ad50`)** | 67 bare v3/v4 aliases (`sma`→`ta.sma` … `security`→`request.security`) | both engines; `tests/eval_bare_aliases_31a.rs` |
 | 10 | **31b (delivered 2026-11-30, worktree `6956a87`)** | bare legacy indicators `ao`, `apo`, `aroon`, `bb_pct`, `cmo`, `dev` — **interpreter-only** (IR has no `legacy.*` lowering; IR: unknown-function error) | both engines covered by design except IR (documented); `tests/eval_legacy_31b.rs` |
+| 11 | **31c (delivered 2026-12-01, cherry-picked `be929ce`)** | 25 `ta.*` alias targets (`ta.accdist` … `ta.wvad` incl. `ta.cmo`/`ta.dev`, bit-compatible ports of the 31b legacy implementations) + 5 `ticker.*` constructors; all 100 `parity/bare-aliases.tsv` rows now resolve | both engines; `tests/eval_alias_targets_31c.rs` |
+| 12 | **31d (delivered 2026-12-01, cherry-picked `5c16f6a` + `2b8e219`)** | bare legacy indicators `dpo`, `emv`, `stochrsi`, `uo`, `kst`, `klinger`; Klinger uses the canonical DM/CM ratio — **interpreter-only** (IR: unknown-function error) | IR pending; `tests/eval_legacy_31d.rs` |
 | 9 | 30b | strategy Wave 3b: `closedtrades.*`/`opentrades.*` accessors (~18 names) | both engines |
 | 10 | 30c | strategy Wave 3c: aggregates (`avg_trade*`, `grossprofit*`, `grossloss*`, `netprofit_percent`, `max_drawdown*`, `max_runup*`, `leverage`) | both engines |
 
@@ -146,5 +148,6 @@ Not met yet. Required: (1) Phases 1, 2, 4 complete, 3 complete or explicitly des
 
 ## Changelog
 
+- 2026-12-01: 31c delivered (`be929ce`, cherry-pick) — 25 `ta.*` alias targets (`ta.cmo`/`ta.dev` port the 31b legacy semantics bit-for-bit; bare `cmo`/`dev` route to them via `bare_alias`) and the 5 `ticker.*` constructors (`ticker.heikinashi`/`kagi`/`linebreak`/`pointfigure`/`renko`); 31d (`5c16f6a` + Klinger DM/CM fix `2b8e219`) delivered 6 more bare legacy indicators (`dpo`/`emv`/`stochrsi`/`uo`/`kst`/`klinger`, interpreter-only). `parity/undefined-bare-names.md` (`01c7118`) classifies the 47 undefined bare names (3 implement / 2 host_dependent / 42 drop; the 3 implement-candidates stay `out_of_scope` until built). Manifest: **483 implemented / 0 stubs / 349 missing / 25 host_dependent / 85 out_of_scope** (+25 `ta.*` +5 `ticker.*` from `missing`; +31 bare aliases +6 legacy from `out_of_scope`). Tests: 2198 default / 2269 `--all-features` (3 ignored timing gates).
 - 2026-11-30: Phase 1 complete (29c delivered via cherry-pick `7c97e3d` — `input.session/symbol/text_area/price/enum`, `plot.linestyle_*`, bare `iff`/`string`); 29i (`ta.dema/tema/hma/cci/willr`, `f90072b`); 30a (`strategy.order/cancel/cancel_all`, `50c2822`); 31a (`a11ad50`) delivered 67 bare v3/v4 aliases; 31b (`6956a87`) delivered bare legacy `ao`/`apo`/`aroon`/`bb_pct`/`cmo`/`dev` (interpreter-only; IR lowering pending). Manifest: **416 implemented / 0 stubs / 379 missing / 25 host_dependent / 122 out_of_scope**.
 - 2026-11-30: initial plan; Phase 0 delivered (manifest + gate, `verify.sh` integration). Slice 29h delivered (request.* provider contract; 10 of 11 names; `request.security` barmerge alignment; 325/942 implemented, 3 stubs, 25 host_dependent). Slice 29b delivered (14 bare time intrinsics). Slice 29a delivered (17 names): math.tan/isfinite/round_to_mintick, str.trim/repeat/pos/join/format_time/match*, color.r/g/b/t/from_gradient, runtime.error, ta.cum, ta.roc. Accounting note: `time` counted as implemented; stubs split out of "implemented". `str.match` is literal-only (regex metacharacters are a spanned error) — no regex crate is vendored. `str.format_time` uses a single-pass tokenizer (PYNE's sequential `str.replace` corrupts text when a replacement contains a later trigger letter, e.g. "April" + token `a`); documented divergence.

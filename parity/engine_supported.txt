@@ -2,12 +2,15 @@
 # name<TAB>status[TAB>notes]   where status is:
 #   implemented - resolves and computes (or records) correctly
 #   stub         - resolves, but is a deliberate stub (returns na / hard error); see PARITY.md
-# NOTE: bare legacy indicators ao/apo/aroon/bb_pct/cmo/dev resolve in the interpreter only;
+# NOTE: bare legacy indicators ao/apo/aroon/bb_pct/cmo/dev (slice 31b) and
+# dpo/emv/stochrsi/uo/kst/klinger (slice 31d) resolve in the interpreter only;
 # the IR (src/ir/**) does not lower legacy.* tags yet (unknown-function error).
 # Maintained by hand; scripts/parity_manifest.py --check verifies consistency with
 # parity/pyne-builtins-0.7.6.txt and parity/gaps.json.
 abs	implemented
+accdist	implemented
 acos	implemented
+ad	implemented
 alertcondition	implemented
 alma	implemented
 ao	implemented	interpreter-only (slice 31b); IR lowering pending
@@ -60,6 +63,7 @@ cci	implemented
 ceil	implemented
 change	implemented
 cmo	implemented	interpreter-only (slice 31b); IR lowering pending
+cog	implemented
 color	implemented
 color.aqua	implemented
 color.b	implemented
@@ -86,6 +90,7 @@ color.t	implemented
 color.teal	implemented
 color.white	implemented
 color.yellow	implemented
+correlation	implemented
 cos	implemented
 cross	implemented
 crossover	implemented
@@ -97,18 +102,22 @@ dayofyear	implemented
 dema	implemented
 dev	implemented	interpreter-only (slice 31b); IR lowering pending
 dmi	implemented
+dpo	implemented	interpreter-only (slice 31d); IR lowering pending
 ema	implemented
+emv	implemented	interpreter-only (slice 31d); IR lowering pending
 exp	implemented
 falling	implemented
 fill	implemented
 float	implemented
 floor	implemented
+heikinashi	implemented
 highest	implemented
 highestbars	implemented
 hline	implemented
 hma	implemented
 hour	implemented
 iff	implemented
+iii	implemented
 indicator	implemented
 input	implemented
 input.bool	implemented
@@ -125,8 +134,12 @@ input.text_area	implemented
 input.time	implemented
 input.timeframe	implemented
 int	implemented
+kagi	implemented
+kama	implemented
 kc	implemented
 kcw	implemented
+klinger	implemented	interpreter-only (slice 31d); IR lowering pending
+kst	implemented	interpreter-only (slice 31d); IR lowering pending
 label	implemented
 label.delete	implemented
 label.get_text	implemented
@@ -175,6 +188,7 @@ line.set_xy1	implemented
 line.set_xy2	implemented
 line.set_y1	implemented
 line.set_y2	implemented
+linebreak	implemented
 linreg	implemented
 log	implemented
 log10	implemented
@@ -207,12 +221,21 @@ math.tan	implemented
 math.todegrees	implemented
 math.toradians	implemented
 max	implemented
+median	implemented
+mfi	implemented
 min	implemented
 minute	implemented
+mode	implemented
 mom	implemented
 month	implemented
 na	implemented
+nvi	implemented
 nz	implemented
+obv	implemented
+percentile_linear_interpolation	implemented
+percentile_nearest_rank	implemented
+percentrank	implemented
+pivot_point_levels	implemented
 pivothigh	implemented
 pivotlow	implemented
 plot	implemented
@@ -234,8 +257,13 @@ plotbar	implemented
 plotcandle	implemented
 plotchar	implemented
 plotshape	implemented
+pointfigure	implemented
 pow	implemented
+pvi	implemented
+pvt	implemented
 random	implemented
+rci	implemented
+renko	implemented
 request.currency_rate	implemented
 request.dividends	implemented
 request.earnings	implemented
@@ -263,6 +291,7 @@ sma	implemented
 sqrt	implemented
 stdev	implemented
 stoch	implemented
+stochrsi	implemented	interpreter-only (slice 31d); IR lowering pending
 str.contains	implemented
 str.endswith	implemented
 str.format	implemented
@@ -325,6 +354,7 @@ supertrend	implemented
 swma	implemented
 syminfo.prefix	implemented
 syminfo.ticker	implemented
+ta.accdist	implemented
 ta.alma	implemented
 ta.atr	implemented
 ta.barssince	implemented
@@ -332,26 +362,44 @@ ta.bb	implemented
 ta.bbw	implemented
 ta.cci	implemented
 ta.change	implemented
+ta.cmo	implemented
+ta.cog	implemented
+ta.correlation	implemented
 ta.cross	implemented
 ta.crossover	implemented
 ta.crossunder	implemented
 ta.cum	implemented
 ta.dema	implemented
+ta.dev	implemented
 ta.dmi	implemented
 ta.ema	implemented
 ta.falling	implemented
 ta.highest	implemented
 ta.highestbars	implemented
 ta.hma	implemented
+ta.iii	implemented
+ta.kama	implemented
 ta.kc	implemented
 ta.kcw	implemented
 ta.linreg	implemented
 ta.lowest	implemented
 ta.lowestbars	implemented
 ta.macd	implemented
+ta.median	implemented
+ta.mfi	implemented
+ta.mode	implemented
 ta.mom	implemented
+ta.nvi	implemented
+ta.obv	implemented
+ta.percentile_linear_interpolation	implemented
+ta.percentile_nearest_rank	implemented
+ta.percentrank	implemented
+ta.pivot_point_levels	implemented
 ta.pivothigh	implemented
 ta.pivotlow	implemented
+ta.pvi	implemented
+ta.pvt	implemented
+ta.rci	implemented
 ta.rising	implemented
 ta.rma	implemented
 ta.roc	implemented
@@ -364,10 +412,16 @@ ta.supertrend	implemented
 ta.swma	implemented
 ta.tema	implemented
 ta.tr	implemented
+ta.tsi	implemented
 ta.valuewhen	implemented
+ta.variance	implemented
+ta.vwap	implemented
 ta.vwma	implemented
+ta.wad	implemented
 ta.willr	implemented
 ta.wma	implemented
+ta.wpr	implemented
+ta.wvad	implemented
 table	implemented
 table.cell	implemented
 table.cell_get_text	implemented
@@ -395,6 +449,11 @@ table.set_frame_width	implemented
 table.set_position	implemented
 tan	implemented
 tema	implemented
+ticker.heikinashi	implemented
+ticker.kagi	implemented
+ticker.linebreak	implemented
+ticker.pointfigure	implemented
+ticker.renko	implemented
 time	implemented
 time_close	implemented
 time_tradingday	implemented
@@ -417,8 +476,17 @@ timenow	implemented
 timestamp	implemented
 tonumber	implemented
 tostring	implemented
+tsi	implemented
+uo	implemented	interpreter-only (slice 31d); IR lowering pending
 valuewhen	implemented
+variance	implemented
+vpt	implemented
+vwap	implemented
 vwma	implemented
+wad	implemented
 weekofyear	implemented
+willr	implemented
 wma	implemented
+wpr	implemented
+wvad	implemented
 year	implemented

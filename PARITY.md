@@ -17,14 +17,15 @@ update it when slices land.
 | Metric | Value |
 |---|---|
 | PYNE (0.7.6) registered builtins | 942 |
-| pyne-rust builtins resolving to an implementation | 416 (44.2%) = 416 implemented + 0 stubs |
-| pyne-rust builtins missing | 379 (40.2%) |
-| classified host_dependent / out_of_scope | 25 / 122 (corpus counts in `parity/gaps.json`) |
+| pyne-rust builtins resolving to an implementation | 483 (51.3%) = 483 implemented + 0 stubs |
+| pyne-rust builtins missing | 349 (37.1%) |
+| classified host_dependent / out_of_scope | 25 / 85 (corpus counts in `parity/gaps.json`) |
 | stubbed (resolve, but na/error by design) | 0 — `strategy.order`/`cancel`/`cancel_all` implemented in slice 30a |
-| `ta.*` builtins | 43 of 165 implemented (29a: `cum`, `roc`; 29i: `dema`, `tema`, `hma`, `cci`, `willr`; engine also ships `ta.stdev.p`, which PYNE does not register) |
+| `ta.*` builtins | 68 of 165 implemented (29a: `cum`, `roc`; 29i: `dema`, `tema`, `hma`, `cci`, `willr`; 31c: 25 alias targets incl. `cmo`, `dev`; engine also ships `ta.stdev.p`, which PYNE does not register) |
+| `ticker.*` builtins | 5 of 9 implemented (31c: `heikinashi`, `kagi`, `linebreak`, `pointfigure`, `renko` — pure symbol-string builders) |
 | `strategy.*` namespace | 35 of 94 implemented (`order`/`cancel`/`cancel_all` implemented in 30a; remaining = declaration constants + trade-state reads) |
 | `request.*` namespace | 10 of 11 implemented (only `request.footprint` stays host_dependent: no footprint object model) |
-| Test suite | default: **2154 passed / 0 failed / 0 ignored**; `--all-features`: **2225 passed / 0 failed / 3 ignored** (all three are opt-in timing gates) |
+| Test suite | default: **2198 passed / 0 failed / 0 ignored**; `--all-features`: **2269 passed / 0 failed / 3 ignored** (all three are opt-in timing gates) |
 | `./scripts/verify.sh all` | exit 0 (fmt, clippy `-D warnings`, okf, artifact goldens, `cargo test`) |
 | Golden builtin corpus | `tests/golden/eval/builtins.tsv` — 244 rows (PYNE-generated) |
 | Smoke corpus (`/tmp/pyne-libs`) | **NOT RUNNABLE in this environment** (directory absent); last recorded run **19/20** (2026-11-30, slice 28a) — see "Smoke corpus" |
@@ -32,11 +33,11 @@ update it when slices land.
 
 ## Verification (commands and exact results)
 
-Run 2026-11-30 on this checkout:
+Run 2026-12-01 on this checkout:
 
 ```text
-cargo test                          → 2154 passed; 0 failed; 0 ignored   (log: default features)
-cargo test --all-features           → 2225 passed; 0 failed; 3 ignored   (all three ignored tests are #[ignore]d timing gates:
+cargo test                          → 2198 passed; 0 failed; 0 ignored   (log: default features)
+cargo test --all-features           → 2269 passed; 0 failed; 3 ignored   (all three ignored tests are #[ignore]d timing gates:
                                       sweep::parallel_scaling_100x10k, sweep_compiled phase7b/7c probes)
 ./scripts/verify.sh all             → exit 0 — fmt ✔ clippy ✔ okf ✔ artifact (license headers + lexer/ast/eval/builtin goldens) ✔ tests ✔
 cargo test --all-features --test jit_strategy_parity  → 5 passed (3 consecutive runs)
@@ -77,14 +78,14 @@ names (`sma`, `abs`, …); this engine deliberately does **not** register bare a
 (Pine v6 style namespaces required, except the bare set below). Bare `plot`/`input`/etc.
 that are namespaced in PYNE-but-also-bare are counted once under their namespace.
 
-**Totals: 416 / 942 names implemented (44.2%); 0 stubs; 379 missing, 25 host_dependent, 122 out_of_scope. 942 = 416 + 0 + 379 + 25 + 122. `parity/gaps.json` is the authoritative machine-readable classification; `parity_manifest.py --check` enforces it.**
+**Totals: 483 / 942 names implemented (51.3%); 0 stubs; 349 missing, 25 host_dependent, 85 out_of_scope. 942 = 483 + 0 + 349 + 25 + 85. `parity/gaps.json` is the authoritative machine-readable classification; `parity_manifest.py --check` enforces it.**
 
 Counting includes PYNE's namespace tokens where the engine registers the same namespace (e.g. bare `ta`, `strategy`); the engine's own extras (e.g. `ta.stdev.p`, `hline.style_*`, the `shape`/`location`/`size`/`text`/`display`/constant namespaces, which PYNE folds at compile time and never registers) are not counted. The four registered-but-unimplemented entries above count as supported; treat them as missing in practice.
 
 | Namespace / group | PYNE | Engine | Missing |
 |---|---:|---:|---:|
-| `<bare>` (PYNE bare aliases) | 240 | 115 | 125 |
-| `ta` | 165 | 43 | 122 |
+| `<bare>` (PYNE bare aliases) | 240 | 152 | 88 |
+| `ta` | 165 | 68 | 97 |
 | `strategy` | 94 | 35 | 59 |
 | `matrix` | 74 | 0 | 74 |
 | `array` | 68 | 32 | 36 |
@@ -102,7 +103,7 @@ Counting includes PYNE's namespace tokens where the engine registers the same na
 | `map` | 11 | 0 | 11 |
 | `request` | 11 | 10 | 1 |
 | `footprint` | 9 | 0 | 9 |
-| `ticker` | 9 | 0 | 9 |
+| `ticker` | 9 | 5 | 4 |
 | `volume_row` | 8 | 0 | 8 |
 | `linefill` | 6 | 0 | 6 |
 | `chart` | 5 | 0 | 5 |
@@ -117,8 +118,9 @@ PYNE *builtins* either — PYNE folds them at compile time — so they contribut
 942. The engine implements them (e.g. `barstate.*` 7 flags, `timeframe.*` 15 members,
 open-ended `currency.*`) and they are not counted in the supported total above.
 
-Slice 31a (2026-11-30, cherry-picked `a11ad50`) added 67 bare v3/v4 aliases for existing builtins (`sma`→`ta.sma`, `tostring`→`str.tostring`, `security`→`request.security`, …), moving them from `out_of_scope` to `implemented`; the aliases for not-yet-implemented targets stay `out_of_scope` (128) and flip when the targets land.
+Slice 31a (2026-11-30, cherry-picked `a11ad50`) added 67 bare v3/v4 aliases for existing builtins (`sma`→`ta.sma`, `tostring`→`str.tostring`, `security`→`request.security`, …), moving them from `out_of_scope` to `implemented`; the aliases for not-yet-implemented targets stayed `out_of_scope` until their targets landed — all 100 alias rows resolve as of slice 31c (see below).
 Slice 31b (2026-11-30, cherry-picked `6956a87`) added the six bare legacy indicators `ao`, `apo`, `aroon`, `bb_pct`, `cmo`, `dev` (PYNE bare technical indicators with no namespaced form) — **interpreter-only**: the IR has no `legacy.*` lowering (unknown-function error, never a wrong value). PARITY counts them implemented; IR parity is pending.
+Slice 31c (2026-12-01, cherry-picked `be929ce`) added the remaining bare-alias targets: 25 `ta.*` implementations (`ta.accdist`, `ta.cmo`, `ta.cog`, `ta.correlation`, `ta.dev`, `ta.iii`, `ta.kama`, `ta.median`, `ta.mfi`, `ta.mode`, `ta.nvi`, `ta.obv`, `ta.percentile_linear_interpolation`, `ta.percentile_nearest_rank`, `ta.percentrank`, `ta.pivot_point_levels`, `ta.pvi`, `ta.pvt`, `ta.rci`, `ta.tsi`, `ta.variance`, `ta.vwap`, `ta.wad`, `ta.wpr`, `ta.wvad`) and five `ticker.*` constructors (`ticker.heikinashi`, `ticker.kagi`, `ticker.linebreak`, `ticker.pointfigure`, `ticker.renko`). The remaining 33 bare aliases now resolve (33 = 100 total alias rows − 67 from 31a), so the 31 previously `out_of_scope` of those flip to `implemented`, as do the 30 namespaced targets (25 `ta.*` + 5 `ticker.*`, previously `missing`). `ta.cmo`/`ta.dev` are deliberate, bit-compatible ports of the 31b legacy implementations (PYNE's bare `cmo`/`dev` *are* the `ta.*` implementations — see `parity/bare-aliases.tsv`), so bare `cmo`/`dev` resolve through `bare_alias` to them and IR parity holds for those two. Slice 31d (2026-12-01, cherry-picked `5c16f6a` + Klinger fix `2b8e219`) added six more bare legacy indicators — `dpo`, `emv`, `stochrsi`, `uo`, `kst`, `klinger` — same interpreter-only limitation as 31b. `parity/undefined-bare-names.md` classifies the 47 remaining undefined bare names: 3 kept `out_of_scope` as future legacy candidates (`stoch_smooth`, `rsi_divergence`, `momentum_divergence`), 2 `host_dependent` (`fear_greed_index`, `gamma_levels`), 42 dropped.
 
 Slices 29c/29i/30a (2026-11-30, cherry-picked from worktree commits `7c97e3d`, `f90072b`, `50c2822`) added 18 builtins: **29c** (10): `input.session`, `input.symbol`, `input.text_area`, `input.price`, `input.enum`, `plot.linestyle_dashed`/`dotted`/`solid`, bare `iff`, bare `string`; **29i** (5): `ta.dema`, `ta.tema`, `ta.hma`, `ta.cci`, `ta.willr`; **30a** (3): `strategy.order`, `strategy.cancel`, `strategy.cancel_all`. Slices 29h (2026-11-30) added the full `request.*` namespace (10 of 11 implemented):
 a provider contract (`RequestProvider` in `src/eval/request.rs`, default `NoopRequestProvider` →
@@ -138,12 +140,12 @@ HTF expression re-evaluation is not implemented. Slices 29a–29b (2026-11-30) a
 - **Data-window/derived data**: `map.*` (11), `matrix.*` (74) — no map/matrix values exist.
 - **Request**: all 10 remaining members implemented in 29h (`security`, `security_lower_tf`, `dividends`, `earnings`, `splits`, `financial`, `quandl`, `economic`, `currency_rate`, `seed`) via a host `RequestProvider` contract (default: `NoopRequestProvider` → `na`). `request.footprint` stays absent (no footprint object model). No network/IO of any kind in the engine itself.
 - **Order flow**: `footprint.*` (9), `volume_row.*` (8) — absent.
-- **Tickers/symbols**: `ticker.*` (9: `heikinashi`, `kagi`, `linebreak`, `modify`, `pointfigure`, `renko`, `standard`) — absent; `syminfo.*` is static host defaults (`AAPL`), not a live symbol source.
+- **Tickers/symbols**: `ticker.*` — 5 of 9 implemented in 31c (`heikinashi`, `kagi`, `linebreak`, `pointfigure`, `renko`; pure symbol-string builders); `ticker.inherit`, `ticker.modify`, `ticker.new`, `ticker.standard` remain missing; `syminfo.*` is static host defaults (`AAPL`), not a live symbol source.
 - **Logging/alerts**: `log.*` (incl. `log.error`), `alert()` and `alert.freq_*` — absent (host-dependent, Phase 6); `alertcondition` is recorded but never fires. `runtime.error` is implemented (raises a spanned `EvalError`).
-- **Bare v3/v4 aliases** — implemented for every namespaced builtin that exists (67 aliases in slice 31a: `sma`, `rsi`, `stdev`, `tostring`, `security`, …). The remaining 122 remain `out_of_scope` until their target namespaced builtin ships (e.g. `adx`, `kama`, `percentrank`); 2 are `missing` (`offset`, `max_bars_back`) and 1 is `host_dependent` (`alert`).
-- **Bare legacy indicators** (`ao`, `apo`, `aroon`, `bb_pct`, `cmo`, `dev`, slice 31b) — **interpreter-only**. The interpreter resolves them (`legacy.*` tags dispatched after `ta.*`) with full tests; the IR has no `legacy.*` lowering, so `ao(...)` in the IR is an unknown-function error, never a wrong value. IR lowering for `legacy.*` is pending (out of scope for slice 31b).
-- **`ta.*`** — 43 of 165 present: `sma ema rma stdev stdev.p highest lowest change mom crossover crossunder cross barssince valuewhen rising falling atr tr rsi highestbars lowestbars wma bb bbw macd stoch dmi supertrend kc kcw linreg vwma alma swma sar pivotlow pivothigh cum roc dema tema hma cci willr`.
-  Missing 122, including **standard technical indicators** (`adx`, `kama`, `mfi`, `obv`, `vwap`, `percentrank`, `variance`, `ta.bb_pct` (the bare `bb_pct` is implemented as a legacy indicator), `kcw`…) and **a large PYNE-specific extension library** (`*_signal`, `*_score`, `smart_money_flow`, `fear_greed_index`, `gamma_levels`, …). Supporting the PYNE extension library is **not** committed scope; supporting the standard Pine v6 `ta.*` surface is the honest gap.
+- **Bare v3/v4 aliases** — all 100 alias rows in `parity/bare-aliases.tsv` resolve (67 in slice 31a: `sma`, `rsi`, `stdev`, `tostring`, `security`, …; 33 more in slice 31c once their targets shipped). The 85 names still `out_of_scope` are the PYNE extension-library indicators with no namespaced builtin (e.g. `adx`, `donchian`, `ichimoku`, `atr_stop`, `macd_signal`); 2 are `missing` (`offset`, `max_bars_back`) and 1 is `host_dependent` (`alert`).
+- **Bare legacy indicators** (`ao`, `apo`, `aroon`, `bb_pct` — 31b; `dpo`, `emv`, `stochrsi`, `uo`, `kst`, `klinger` — 31d) — **interpreter-only**. The interpreter resolves them (`legacy.*` tags dispatched after `ta.*`) with full tests; the IR has no `legacy.*` lowering, so `ao(...)` in the IR is an unknown-function error, never a wrong value. `cmo`/`dev` are the exception by design: they route through `bare_alias` to the bit-compatible `ta.cmo`/`ta.dev` ports (slice 31c). IR lowering for `legacy.*` is pending.
+- **`ta.*`** — 68 of 165 present: `sma ema rma stdev stdev.p highest lowest change mom crossover crossunder cross barssince valuewhen rising falling atr tr rsi highestbars lowestbars wma bb bbw macd stoch dmi supertrend kc kcw linreg vwma alma swma sar pivotlow pivothigh cum roc dema tema hma cci willr accdist cmo cog correlation dev iii kama median mfi mode nvi obv percentile_linear_interpolation percentile_nearest_rank percentrank pivot_point_levels pvi pvt rci tsi variance vwap wad wpr wvad`.
+  Missing 349, including **standard technical indicators** (`ta.adx`, `ta.donchian`, `ta.macd_signal`, `ta.atr_stop`, `ta.bb_pct`, `ta.stochrsi`, `ta.uo`, `ta.kst` — the bare legacy forms of the last three are implemented) and **a large PYNE-specific extension library** (`*_signal`, `*_score`, `smart_money_flow`, `fear_greed_index`, `gamma_levels`, …). Supporting the PYNE extension library is **not** committed scope; supporting the standard Pine v6 `ta.*` surface is the honest gap.
 - **`strategy.*`** — implemented: `entry`, `close`, `close_all`, `exit`, `order`, `cancel`, `cancel_all` (market orders), `position_size`, `position_avg_price`, `equity`, `netprofit`, `openprofit`, `closedtrades`, `opentrades`, `wintrades`, `losstrades`, `initial_capital`, `account_currency`, declaration constants (`long/short/cash/fixed/percent_of_equity/avg_price_*`, `oca.*`, `direction.*`, `commission.*`). Missing: all trade-detail accessors (`closedtrades.*`/`opentrades.*` ~35), aggregate diagnostics (`avg_trade*`, `grossprofit*`, `netprofit_percent`, `max_drawdown*`, `max_runup*`, `leverage`, `margin_liquidation_price`, `max_contracts_held_*`, `eventrades`), sizing/risk (`risk.*` 6 members, `default_entry_qty`), conversion (`convert_to_account/symbol`), `qty_percent`/`limit`/`stop` on `strategy.entry`, and `trail_*` on `strategy.exit` — all hard errors with spans, never silent misbehavior.
 - **`array.*`**: missing `abs`, `binary_search*`, `concat`, `every`, `fill`, `first`, `includes`, `indexof`/`lastindexof`, `last`, `percentile_*`, `percentrank`, `range`, `reverse`, `slice`, `sort(+indices)`, `some`, `standardize`, `variance`, object-typed constructors (`new_box/label/line/table/polyline/chart.point/*new*`).
 - **`input.*`**: missing `input.enum`, `input.price`, `input.session`, `input.symbol`, `input.text_area` (`src/eval/builtins.rs:2556`).
@@ -229,8 +231,8 @@ HTF expression re-evaluation is not implemented. Slices 29a–29b (2026-11-30) a
 
 | Command | Result |
 |---|---|
-| `cargo test` (default features) | **2154 passed, 0 failed, 0 ignored** |
-| `cargo test --all-features` | **2225 passed, 0 failed, 3 ignored** (all 3 are `#[ignore]` timing gates: `parallel_scaling_100x10k`, `phase7b_probe_3x3_10k_bars`, `phase7c_probe_3x3_10k_bars`) |
+| `cargo test` (default features) | **2198 passed, 0 failed, 0 ignored** |
+| `cargo test --all-features` | **2269 passed, 0 failed, 3 ignored** (all 3 are `#[ignore]` timing gates: `parallel_scaling_100x10k`, `phase7b_probe_3x3_10k_bars`, `phase7c_probe_3x3_10k_bars`) |
 | `cargo test --all-features --test jit_strategy_parity` (×3 after fix) | 5 passed each |
 | `./scripts/verify.sh all` | exit 0 — 5 steps passed, 1 skipped (no typecheck command configured) |
 
@@ -240,7 +242,7 @@ Before the test-only mutex fix, one `--all-features` run observed `jit_strategy_
 
 1. **Strategy remainder**: stop/limit/trailing exits, trade-detail accessors, risk sizing, commissions/slippage/margin (`order`/`cancel`/`cancel_all` done in 30a).
 2. **`request.footprint`**: implement the footprint/`volume_row` object model (Phase 6) or scope it out explicitly; everything else in `request.*` shipped in slice 29h.
-3. **`ta.*` standard-indicator gap** (`adx`, `kama`, `mfi`, `obv`, `vwap`, …) — pick the TradingView-documented v6 set. (`cum`/`roc` landed in 29a; `dema`/`tema`/`hma`/`cci`/`willr` in 29i.)
+3. **`ta.*` standard-indicator gap** (`adx`, `donchian`, `macd_signal`, `atr_stop`, `bb_pct`, …) — pick the TradingView-documented v6 set. (`cum`/`roc` landed in 29a; `dema`/`tema`/`hma`/`cci`/`willr` in 29i; `cmo`, `dev` + 23 more alias targets in 31c.)
 4. **`array.*` completion**: `sort/sort_indices/slice/range/indexof/lastindexof/binary_search/every/some/concat/reverse/percentile_*`, `abs`.
 5. ~~**`str.*` tail**~~ — done in slice 29a (`format_time`, `join`, `pos`, `repeat`, `trim`, `match` literal-only).
 6. ~~**`input.*` tail**~~ — done in slice 29c (`enum`, `price`, `session`, `symbol`, `text_area`).
