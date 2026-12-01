@@ -8,10 +8,14 @@
 //! deliberately brutal:
 //!
 //! - **Ops**: `LoadGlobal` (F64 series seeds + `time`/`bar_index`), `Const`
-//!   (F64/I64/Bool lanes), `Const`, `TaEma`, `TaRsi`, `Pop`, `Halt`.
-//!   Everything else — yes, *everything*, including other `ta.*` fused ops —
-//!   is ineligible and falls back to the VM (or hard-errors under
-//!   `backend=compiled`).
+//!   (F64/I64/Bool lanes), `Const`, `TaEma`, `TaRsi`, `TaSma`,
+//!   `TaCrossover`/`TaCrossunder`, `Pop`, `Halt`, the `strategy.*` family
+//!   (`entry`/`close`/`exit`/`order`/`cancel`/`cancel_all`/`close_all` with
+//!   compile-time-constant arguments), and scalar `legacy.*` indicators
+//!   (dispatched through the shared `eval::legacy::call` shim). Everything
+//!   else — including other `ta.*` calls, array/string/bool legacy handlers,
+//!   and non-constant strategy arguments — is ineligible and falls back to
+//!   the VM (or hard-errors under `backend=compiled`).
 //! - **State**: per ta site, inline in [`RunState`] — one [`EmaSiteState`]
 //!   per `TaEma` (`seed_sum`, `prev`, `seed_count`, `seeded`) and one
 //!   [`RsiSiteState`] per `TaRsi` (`prev`, `avg_gain`, `avg_loss`,
@@ -37,6 +41,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, Linkage, Module};
 
+use super::legacy::{LegacySite, MAX_LEGACY_ARGS};
 use super::native_isa;
 use super::strategy::StrategySite;
 use crate::eval::EvalOutput;
@@ -176,6 +181,10 @@ mod layout_checks {
     const _: () = assert_aligned8(std::mem::offset_of!(RunState, strategy_sites));
     const _: () = assert_aligned8(std::mem::offset_of!(RunState, session));
     const _: () = assert_aligned8(std::mem::offset_of!(RunState, params));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, legacy_sites));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, legacy_args));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, legacy_out));
+    const _: () = assert_aligned8(std::mem::offset_of!(RunState, legacy_live));
 
     const _: () = assert!(std::mem::align_of::<EmaSiteState>() == 8);
     const _: () = assert!(std::mem::align_of::<RsiSiteState>() == 8);
@@ -240,6 +249,17 @@ pub struct RunState {
     /// (`Env::session_generation`). The shims re-check it under
     /// `debug_assertions`; a mismatch means the `RunState` is stale.
     pub session_gen: u64,
+    /// Legacy call-site plan (owned by the `CompiledModule`); valid for the
+    /// whole run. Empty for modules without `legacy.*` calls.
+    pub legacy_sites: *const [LegacySite],
+    /// Per-call argument scratch written by generated code before the legacy
+    /// shim reads it. Kinds are baked into [`LegacySite::kinds`].
+    pub legacy_args: [f64; MAX_LEGACY_ARGS],
+    /// Float/na result of the last legacy shim call.
+    pub legacy_out: f64,
+    /// `1` when the module carries a legacy site: `pyne_rt_begin_bar` then
+    /// appends the per-bar seed series the handlers read.
+    pub legacy_live: i64,
 }
 
 const OFF_OPEN: i32 = std::mem::offset_of!(RunState, open) as i32;
@@ -266,6 +286,8 @@ const OFF_LANES: i32 = std::mem::offset_of!(RunState, lanes) as i32;
 const OFF_SITES: i32 = std::mem::offset_of!(RunState, sites) as i32;
 const OFF_RSI_SITES: i32 = std::mem::offset_of!(RunState, rsi_sites) as i32;
 const OFF_PARAMS: i32 = std::mem::offset_of!(RunState, params) as i32;
+const OFF_LEGACY_ARGS: i32 = std::mem::offset_of!(RunState, legacy_args) as i32;
+const OFF_LEGACY_OUT: i32 = std::mem::offset_of!(RunState, legacy_out) as i32;
 const _: () = assert!(std::mem::offset_of!(RunState, session_gen) % 8 == 0);
 
 /// Errors from the compiled path. Surfaced as [`crate::eval::EvalError`] at
@@ -317,11 +339,12 @@ pub(crate) enum Audit {
 
 /// Exhaustive audit of all 65 `Op` variants. Lowered set (this slice):
 /// `Const`, `Load`, `Store`, `LoadGlobal`, `StoreGlobal`, `LoadBuiltin`,
-/// `GetAttr`, `CallDyn` (strategy family only, compile-time-constant),
-/// `TrackBind`, `Cmp`, `Jump`, `JumpIfFalse`, `TaEma`, `TaRsi`, `TaSma`,
-/// `TaCrossover`, `TaCrossunder`, `Pop`, `Halt`. Everything else bails with a
-/// specific reason. Enforced by the compiler: no wildcard arm — a new `Op`
-/// variant fails to build here until audited.
+/// `GetAttr`, `CallDyn` (strategy family with compile-time-constant arguments,
+/// plus scalar `legacy.*` with runtime arguments), `TrackBind`, `Cmp`, `Jump`,
+/// `JumpIfFalse`, `TaEma`, `TaRsi`, `TaSma`, `TaCrossover`, `TaCrossunder`,
+/// `Pop`, `Halt`. Everything else bails with a specific reason. Enforced by
+/// the compiler: no wildcard arm — a new `Op` variant fails to build here
+/// until audited.
 pub(crate) fn audit(op: &Op) -> Audit {
     match op {
         // --- Lowered by the tier-1 slice ---
@@ -823,9 +846,10 @@ fn transfer(
                 .get(*idx as usize)
                 .map(|s| s.as_str())
                 .unwrap_or("");
-            if name != "strategy" {
+            if name != "strategy" && !super::legacy::is_supported_tag(name) {
                 return Err(format!(
-                    "op #{pc}: builtin `{name}` not supported by tier 1 (only `strategy`)"
+                    "op #{pc}: builtin `{name}` not supported by tier 1 \
+                     (only `strategy` and scalar `legacy.*`)"
                 ));
             }
             stack.push((Lane::Marker, false));
@@ -845,7 +869,8 @@ fn transfer(
                 }
             }
             match attr {
-                "entry" | "close" | "long" | "short" => {}
+                "entry" | "close" | "exit" | "order" | "cancel" | "cancel_all" | "close_all"
+                | "long" | "short" => {}
                 _ => {
                     return Err(format!(
                         "op #{pc}: `strategy.{attr}` not supported by tier 1"
@@ -857,15 +882,18 @@ fn transfer(
         Op::CallDyn(site_idx, argc) => {
             // Callee was pushed first (deepest), args in written order on top.
             let argc = *argc as usize;
+            // A legacy call is a series when any argument is (the VM's
+            // `any_series` rule); strategy commands push `na` either way.
+            let mut any_series = false;
             for _ in 0..argc {
-                pop(stack, "CallDyn argument")?;
+                any_series |= pop(stack, "CallDyn argument")?.1;
             }
             let callee = pop(stack, "CallDyn callee")?;
             match callee.0 {
                 Lane::Marker => {}
                 other => {
                     return Err(format!(
-                        "op #{pc}: CallDyn callee is not a strategy builtin (lane {other:?})"
+                        "op #{pc}: CallDyn callee is not a builtin (lane {other:?})"
                     ))
                 }
             }
@@ -877,7 +905,7 @@ fn transfer(
                     ))
                 }
             }
-            stack.push((Lane::F64, false));
+            stack.push((Lane::F64, any_series));
         }
         Op::JumpIfFalse => {
             let cond = pop(stack, "JumpIfFalse condition")?;
@@ -1064,6 +1092,7 @@ pub struct CompiledModule {
     sma_pool_f64: u64,
     n_globals: usize,
     strategy_sites: Vec<StrategySite>,
+    legacy_sites: Vec<LegacySite>,
     /// True when the module reads any `strategy.<series>` attribute (e.g.
     /// `strategy.equity`); the compiled run then keeps the per-bar strategy
     /// series buffers populated. When false the buffers are dead stores and
@@ -1212,6 +1241,10 @@ impl CompiledModule {
             "pyne_rt_strategy",
             crate::jit::strategy::pyne_rt_strategy as *const u8,
         );
+        jit_builder.symbol(
+            "pyne_rt_legacy",
+            crate::jit::legacy::pyne_rt_legacy as *const u8,
+        );
         let mut jit_module = JITModule::new(jit_builder);
 
         // Declarations for the three runtime shims this module may call.
@@ -1235,10 +1268,19 @@ impl CompiledModule {
         let fid_strategy = jit_module
             .declare_function("pyne_rt_strategy", Linkage::Import, &sig_strategy)
             .map_err(|e| CompileError::Build(e.to_string()))?;
+        let mut sig_legacy = Signature::new(CallConv::SystemV);
+        sig_legacy.params.push(AbiParam::new(ptr_ty));
+        sig_legacy.params.push(AbiParam::new(types::I64));
+        sig_legacy.params.push(AbiParam::new(types::I64));
+        sig_legacy.returns.push(AbiParam::new(types::I32));
+        let fid_legacy = jit_module
+            .declare_function("pyne_rt_legacy", Linkage::Import, &sig_legacy)
+            .map_err(|e| CompileError::Build(e.to_string()))?;
         let fids = FuncIds {
             begin_bar: fid_begin,
             end_bar: fid_end,
             strategy: fid_strategy,
+            legacy: fid_legacy,
         };
 
         let mut sig = Signature::new(CallConv::SystemV);
@@ -1249,6 +1291,7 @@ impl CompiledModule {
         ctx.func.signature = sig;
 
         let mut strategy_sites: Vec<StrategySite> = Vec::new();
+        let mut legacy_sites: Vec<LegacySite> = Vec::new();
         {
             let mut fb_ctx = FunctionBuilderContext::new();
             let mut fb = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
@@ -1261,6 +1304,7 @@ impl CompiledModule {
                 &mut jit_module,
                 &fids,
                 &mut strategy_sites,
+                &mut legacy_sites,
             )?;
             fb.finalize(frontend_config);
         }
@@ -1289,6 +1333,7 @@ impl CompiledModule {
             sma_pool_f64,
             n_globals: module.n_globals as usize,
             strategy_sites,
+            legacy_sites,
             strategy_series_live,
             param_count,
         })
@@ -1390,6 +1435,65 @@ impl CompiledModule {
         env.set_session(std::rc::Rc::clone(&session));
         env.set_import_state(import_state);
         env.set_bar_meta(crate::eval::BarMeta::new(0, bars.len(), &timeframe, None));
+        // Legacy handlers read the bar context as `Series` (e.g. `close[1]` in
+        // true range). Define the same seed series the VM defines; the
+        // per-bar `pyne_rt_begin_bar` hook appends to them when a legacy site
+        // is present.
+        if !self.legacy_sites.is_empty() {
+            type SeedBuf = std::rc::Rc<std::cell::RefCell<Vec<crate::eval::Slot>>>;
+            let seeds: [(&str, SeedBuf); 11] = [
+                (
+                    "open",
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(n))),
+                ),
+                (
+                    "high",
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(n))),
+                ),
+                (
+                    "low",
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(n))),
+                ),
+                (
+                    "close",
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(n))),
+                ),
+                (
+                    "volume",
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(n))),
+                ),
+                (
+                    "hl2",
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(n))),
+                ),
+                (
+                    "hlc3",
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(n))),
+                ),
+                (
+                    "ohlc4",
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(n))),
+                ),
+                (
+                    "hlcc4",
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(n))),
+                ),
+                (
+                    "time",
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(n))),
+                ),
+                (
+                    "bar_index",
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(n))),
+                ),
+            ];
+            for (name, buf) in seeds {
+                env.define(
+                    name,
+                    crate::eval::Value::Series(crate::eval::Series::from_buf(buf)),
+                );
+            }
+        }
         {
             let mut sess = session.borrow_mut();
             sess.strategy.presize(bars.len());
@@ -1487,6 +1591,10 @@ impl CompiledModule {
                 prev_b: CANON_NAN,
                 has_prev: 0,
             }; MAX_SITES],
+            legacy_sites: self.legacy_sites.as_slice() as *const [LegacySite],
+            legacy_args: [0.0; MAX_LEGACY_ARGS],
+            legacy_out: CANON_NAN,
+            legacy_live: if self.legacy_sites.is_empty() { 0 } else { 1 },
         };
         // SAFETY: `self.func` was built for exactly this signature; `state`
         // is a valid, aligned `RunState` whose pointers reference slices that
@@ -1629,6 +1737,7 @@ pub(crate) struct FuncIds {
     pub begin_bar: cranelift_module::FuncId,
     pub end_bar: cranelift_module::FuncId,
     pub strategy: cranelift_module::FuncId,
+    pub legacy: cranelift_module::FuncId,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1641,6 +1750,7 @@ fn emit_body(
     jit_module: &mut cranelift_jit::JITModule,
     fids: &FuncIds,
     strategy_sites: &mut Vec<StrategySite>,
+    legacy_sites: &mut Vec<LegacySite>,
 ) -> Result<(), CompileError> {
     let flags = MemFlagsData::trusted();
 
@@ -1776,7 +1886,15 @@ fn emit_body(
                     match module.consts.get(k) {
                         Some(crate::eval::Value::Float(f)) => {
                             let v = fb.ins().f64const(*f);
-                            push_slot(fb, &mut slots, &mut stack, Lane::F64, false, v, None);
+                            push_slot(
+                                fb,
+                                &mut slots,
+                                &mut stack,
+                                Lane::F64,
+                                false,
+                                v,
+                                Some(crate::eval::Value::Float(*f)),
+                            );
                         }
                         Some(crate::eval::Value::Na) => {
                             let v = fb.ins().f64const(CANON_NAN);
@@ -2131,9 +2249,10 @@ fn emit_body(
                         .get(*idx as usize)
                         .map(|s| s.as_str())
                         .unwrap_or("");
-                    if name != "strategy" {
+                    if name != "strategy" && !super::legacy::is_supported_tag(name) {
                         return Err(CompileError::Ineligible(format!(
-                            "op #{pc}: builtin `{name}` not supported by tier 1 (only `strategy`)"
+                            "op #{pc}: builtin `{name}` not supported by tier 1 \
+                             (only `strategy` and scalar `legacy.*`)"
                         )));
                     }
                     let v = fb.ins().iconst(types::I8, 0);
@@ -2144,7 +2263,7 @@ fn emit_body(
                         Lane::Marker,
                         false,
                         v,
-                        Some(crate::eval::Value::Str(std::rc::Rc::from("strategy"))),
+                        Some(crate::eval::Value::Str(std::rc::Rc::from(name))),
                     );
                 }
                 Op::GetAttr(idx) => {
@@ -2157,7 +2276,8 @@ fn emit_body(
                     let path = match &recv.constant {
                         Some(crate::eval::Value::Str(p)) if p.as_ref() == "strategy" => {
                             match attr {
-                                "entry" | "close" => format!("strategy.{attr}"),
+                                "entry" | "close" | "exit" | "order" | "cancel" | "cancel_all"
+                                | "close_all" => format!("strategy.{attr}"),
                                 "long" | "short" => attr.to_string(),
                                 _ => {
                                     return Err(CompileError::Ineligible(format!(
@@ -2186,17 +2306,11 @@ fn emit_body(
                 Op::CallDyn(site_idx, argc) => {
                     let argc = *argc as usize;
                     // Args pushed in written order on top; callee deepest.
-                    let mut args = Vec::with_capacity(argc);
+                    let mut arg_slots = Vec::with_capacity(argc);
                     for _ in 0..argc {
-                        let a = pop_slot(&mut stack);
-                        let c = a.constant.ok_or_else(|| {
-                            CompileError::Ineligible(format!(
-                                "op #{pc}: non-const argument to a strategy call"
-                            ))
-                        })?;
-                        args.push(c);
+                        arg_slots.push(pop_slot(&mut stack));
                     }
-                    args.reverse();
+                    arg_slots.reverse();
                     let callee = pop_slot(&mut stack);
                     let callee_path = match &callee.constant {
                         Some(crate::eval::Value::Str(p)) => p.to_string(),
@@ -2206,14 +2320,6 @@ fn emit_body(
                             )))
                         }
                     };
-                    if !matches!(
-                        callee_path.as_str(),
-                        "strategy" | "strategy.entry" | "strategy.close"
-                    ) {
-                        return Err(CompileError::Ineligible(format!(
-                            "op #{pc}: `{callee_path}` not supported by tier 1 (strategy family only)"
-                        )));
-                    }
                     let bindings = module.call_sites.get(*site_idx as usize).ok_or_else(|| {
                         CompileError::Ineligible(format!(
                             "op #{pc}: call site table missing {site_idx}"
@@ -2225,62 +2331,160 @@ fn emit_body(
                             bindings.len()
                         )));
                     }
-                    let mut positional: Vec<crate::eval::Value> = Vec::with_capacity(argc);
-                    let mut named: Vec<(String, crate::eval::Value)> = Vec::new();
-                    for (i, binding) in bindings.iter().enumerate() {
-                        match binding {
-                            crate::ir::ArgBinding::Positional => positional.push(args[i].clone()),
-                            crate::ir::ArgBinding::Named(n) => {
-                                named.push((module.strings[*n as usize].clone(), args[i].clone()))
+                    let span = module.spans[ins.span as usize];
+
+                    if callee_path == "strategy" || callee_path.starts_with("strategy.") {
+                        // Strategy family: arguments are compile-time constants
+                        // (the shim boxes them once in the plan).
+                        let mut args = Vec::with_capacity(argc);
+                        for a in &arg_slots {
+                            let c = a.constant.clone().ok_or_else(|| {
+                                CompileError::Ineligible(format!(
+                                    "op #{pc}: non-const argument to a strategy call"
+                                ))
+                            })?;
+                            args.push(c);
+                        }
+                        let tag = match callee_path.as_str() {
+                            "strategy" => None,
+                            "strategy.entry" => Some("strategy.entry"),
+                            "strategy.close" => Some("strategy.close"),
+                            "strategy.exit" => Some("strategy.exit"),
+                            "strategy.order" => Some("strategy.order"),
+                            "strategy.cancel" => Some("strategy.cancel"),
+                            "strategy.cancel_all" => Some("strategy.cancel_all"),
+                            "strategy.close_all" => Some("strategy.close_all"),
+                            other => {
+                                return Err(CompileError::Ineligible(format!(
+                                    "op #{pc}: `{other}` not supported by tier 1 (strategy family only)"
+                                )))
+                            }
+                        };
+                        let mut positional: Vec<crate::eval::Value> = Vec::with_capacity(argc);
+                        let mut named: Vec<(String, crate::eval::Value)> = Vec::new();
+                        for (i, binding) in bindings.iter().enumerate() {
+                            match binding {
+                                crate::ir::ArgBinding::Positional => {
+                                    positional.push(args[i].clone())
+                                }
+                                crate::ir::ArgBinding::Named(n) => named
+                                    .push((module.strings[*n as usize].clone(), args[i].clone())),
                             }
                         }
-                    }
-                    let span = module.spans[ins.span as usize];
-                    let site_kind = match callee_path.as_str() {
-                        "strategy" => StrategySite::Decl {
-                            args: positional,
-                            named,
-                            span,
-                        },
-                        "strategy.entry" => StrategySite::Entry {
-                            args: positional,
-                            named,
-                            span,
-                        },
-                        "strategy.close" => StrategySite::Close {
-                            args: positional,
-                            named,
-                            span,
-                        },
-                        _ => unreachable!("callee checked above"),
-                    };
-                    let is_decl = matches!(site_kind, StrategySite::Decl { .. });
-                    strategy_sites.push(site_kind);
-                    let site_no = (strategy_sites.len() - 1) as i64;
-                    if !is_decl {
-                        // Emit the call to the Rust shim; the shim applies the
-                        // same semantics the VM applies inline.
+                        let site_kind = match tag {
+                            None => StrategySite::Decl {
+                                args: positional,
+                                named,
+                                span,
+                            },
+                            Some(tag) => StrategySite::Call {
+                                tag,
+                                args: positional,
+                                named,
+                                span,
+                            },
+                        };
+                        let is_decl = matches!(site_kind, StrategySite::Decl { .. });
+                        strategy_sites.push(site_kind);
+                        let site_no = (strategy_sites.len() - 1) as i64;
+                        if !is_decl {
+                            // Emit the call to the Rust shim; the shim applies
+                            // the same semantics the VM applies inline.
+                            let site_v = fb.ins().iconst(types::I64, site_no);
+                            let i0 = fb.use_var(var_i);
+                            let fref = jit_module.declare_func_in_func(fids.strategy, fb.func);
+                            let ret = fb.ins().call(fref, &[ctx, site_v, i0]);
+                            let code = fb.inst_results(ret)[0];
+                            let bad = fb.ins().icmp_imm_s(IntCC::NotEqual, code, 0i64);
+                            let cont = fb.create_block();
+                            fb.ins().brif(bad, strategy_fail, &[], cont, &[]);
+                            fb.switch_to_block(cont);
+                        }
+                        // The VM pushes Value::Na for these calls; keep the
+                        // stack shape.
+                        let v = fb.ins().f64const(CANON_NAN);
+                        push_slot(
+                            fb,
+                            &mut slots,
+                            &mut stack,
+                            Lane::F64,
+                            false,
+                            v,
+                            Some(crate::eval::Value::Na),
+                        );
+                    } else if callee_path.starts_with("legacy.") {
+                        // Scalar legacy indicator: write the runtime arguments
+                        // into the per-run scratch and dispatch through the
+                        // shared `legacy::call` shim.
+                        let name = super::legacy::scalar_name(&callee_path).ok_or_else(|| {
+                            CompileError::Ineligible(format!(
+                                "op #{pc}: `{callee_path}` is not a scalar legacy indicator \
+                                 supported by tier 1"
+                            ))
+                        })?;
+                        if bindings
+                            .iter()
+                            .any(|b| matches!(b, crate::ir::ArgBinding::Named(_)))
+                        {
+                            return Err(CompileError::Ineligible(format!(
+                                "op #{pc}: legacy call `{callee_path}` does not accept named arguments"
+                            )));
+                        }
+                        if argc > MAX_LEGACY_ARGS {
+                            return Err(CompileError::Ineligible(format!(
+                                "op #{pc}: legacy call `{callee_path}` has {argc} arguments \
+                                 (max {MAX_LEGACY_ARGS})"
+                            )));
+                        }
+                        let mut kinds = Vec::with_capacity(argc);
+                        for a in &arg_slots {
+                            let kind = match a.lane {
+                                Lane::F64 => crate::jit::value_kind::F64,
+                                Lane::I64 => crate::jit::value_kind::I64,
+                                Lane::I8 => crate::jit::value_kind::BOOL_I8,
+                                Lane::Marker => {
+                                    return Err(CompileError::Ineligible(format!(
+                                        "op #{pc}: non-numeric argument to legacy `{callee_path}`"
+                                    )))
+                                }
+                            };
+                            kinds.push(kind);
+                        }
+                        for (i, a) in arg_slots.iter().enumerate() {
+                            let bits = match a.lane {
+                                Lane::F64 => a.val,
+                                Lane::I64 => {
+                                    fb.ins().bitcast(types::F64, MemFlagsData::new(), a.val)
+                                }
+                                Lane::I8 => {
+                                    let wide = fb.ins().uextend(types::I64, a.val);
+                                    fb.ins().bitcast(types::F64, MemFlagsData::new(), wide)
+                                }
+                                Lane::Marker => unreachable!("checked above"),
+                            };
+                            fb.ins()
+                                .store(flags, bits, ctx, OFF_LEGACY_ARGS + (i as i32) * 8);
+                        }
+                        let site_no = legacy_sites.len() as i64;
+                        legacy_sites.push(LegacySite { name, span, kinds });
                         let site_v = fb.ins().iconst(types::I64, site_no);
                         let i0 = fb.use_var(var_i);
-                        let fref = jit_module.declare_func_in_func(fids.strategy, fb.func);
+                        let fref = jit_module.declare_func_in_func(fids.legacy, fb.func);
                         let ret = fb.ins().call(fref, &[ctx, site_v, i0]);
                         let code = fb.inst_results(ret)[0];
                         let bad = fb.ins().icmp_imm_s(IntCC::NotEqual, code, 0i64);
                         let cont = fb.create_block();
                         fb.ins().brif(bad, strategy_fail, &[], cont, &[]);
                         fb.switch_to_block(cont);
+                        let out = fb.ins().load(types::F64, flags, ctx, OFF_LEGACY_OUT);
+                        let any_series = arg_slots.iter().any(|a| a.series);
+                        push_slot(fb, &mut slots, &mut stack, Lane::F64, any_series, out, None);
+                    } else {
+                        return Err(CompileError::Ineligible(format!(
+                            "op #{pc}: `{callee_path}` not supported by tier 1 \
+                             (strategy family or scalar legacy.* only)"
+                        )));
                     }
-                    // The VM pushes Value::Na for these calls; keep the stack shape.
-                    let v = fb.ins().f64const(CANON_NAN);
-                    push_slot(
-                        fb,
-                        &mut slots,
-                        &mut stack,
-                        Lane::F64,
-                        false,
-                        v,
-                        Some(crate::eval::Value::Na),
-                    );
                 }
                 Op::JumpIfFalse => {
                     let target = ins.a as usize;

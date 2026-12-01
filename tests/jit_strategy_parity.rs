@@ -204,12 +204,14 @@ fn sma_cross_strategy_trades_happened() {
 
 #[test]
 fn strategy_ineligible_falls_back_under_auto_and_errors_under_compiled() {
-    // strategy.exit is not in the tier-1 strategy family (only entry/close).
-    let src = "strategy(\"t\", initial_capital=10000)\nstrategy.entry(\"L\", strategy.long)\nstrategy.exit(\"L\", stop=100.0)\n";
+    // `strategy.exit` with a *series* stop is not tier-1 eligible (arguments
+    // must be compile-time constants). Constant-price exits are covered by
+    // `tests/jit_legacy_41c.rs`.
+    let src = "strategy(\"t\", initial_capital=10000)\nstrategy.entry(\"L\", strategy.long)\nstrategy.exit(\"L\", stop=close)\n";
     let script = parse(src).unwrap();
     let _stats_guard = AUTO_FALLBACK_LOCK.lock().unwrap();
     let err = eval_bars_ir_with_timeframe_and_options(&script, &bars8(), "D", &jit_opts())
-        .expect_err("compiled backend must reject strategy.exit");
+        .expect_err("compiled backend must reject a non-const strategy argument");
     assert!(
         err.to_string().contains("compiled backend"),
         "unexpected error: {err}"

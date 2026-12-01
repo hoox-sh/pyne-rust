@@ -216,6 +216,16 @@ impl Series {
     pub(crate) fn current_slot(&self) -> Slot {
         self.buf.borrow().last().copied().unwrap_or(Slot::Na)
     }
+    /// Append one bar's slot to the shared buffer.
+    ///
+    /// The bar loops push seed columns directly (`eval_bars_module_vm`); the
+    /// compiled backend's legacy shim needs the same primitive so `legacy.*`
+    /// handlers that read `env.get("close")[1]` (true range, EMV, UO, …) see
+    /// the same history the VM builds.
+    #[cfg(feature = "jit")]
+    pub(crate) fn push_slot(&self, slot: Slot) {
+        self.buf.borrow_mut().push(slot);
+    }
     /// The value `back` bars ago as a slot (`Slot::Na` when out of range).
     pub(crate) fn slot_at(&self, back: usize) -> Slot {
         let b = self.buf.borrow();

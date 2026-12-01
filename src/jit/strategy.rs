@@ -38,14 +38,11 @@ pub(crate) enum StrategySite {
         named: Vec<(String, Value)>,
         span: crate::lexer::Span,
     },
-    /// `strategy.entry(id, side)`.
-    Entry {
-        args: Vec<Value>,
-        named: Vec<(String, Value)>,
-        span: crate::lexer::Span,
-    },
-    /// `strategy.close(id)`.
-    Close {
+    /// A per-bar strategy command (`strategy.entry` / `close` / `exit` /
+    /// `order` / `cancel` / `cancel_all` / `close_all`). Dispatched through
+    /// the same `strategy::call` the VM uses.
+    Call {
+        tag: &'static str,
         args: Vec<Value>,
         named: Vec<(String, Value)>,
         span: crate::lexer::Span,
@@ -61,7 +58,7 @@ pub(crate) fn take_shim_error() -> Option<EvalError> {
     SHIM_ERROR.with(|e| e.borrow_mut().take())
 }
 
-fn store_shim_error(bar: i64, e: EvalError) {
+pub(crate) fn store_shim_error(bar: i64, e: EvalError) {
     let wrapped = EvalError {
         message: format!("bar {bar}: {}", e.message),
         span: e.span,
@@ -139,6 +136,12 @@ pub unsafe extern "C" fn pyne_rt_begin_bar(
         };
         let env = unsafe { &mut *(*ctx).env };
         env.set_bar_position(bar, prev_time);
+        // Legacy handlers read `env.get("close")[1]` (true range, EMV, UO, …),
+        // so the compiled run must append the same per-bar seed history the
+        // VM builds. Only when the module carries a legacy site.
+        if unsafe { (*ctx).legacy_live } != 0 {
+            unsafe { super::legacy::push_bar_seeds(ctx, env, bar) };
+        }
         crate::jit::JitExit::Ok as i32
     }));
     result.unwrap_or_else(|_| panic_msg(bar_index))
@@ -204,12 +207,12 @@ pub unsafe extern "C" fn pyne_rt_strategy(
             });
         };
         match site_kind {
-            StrategySite::Entry { args, named, span } => {
-                crate::eval::strategy_call("strategy.entry", args, named.clone(), *span, env)
-            }
-            StrategySite::Close { args, named, span } => {
-                crate::eval::strategy_call("strategy.close", args, named.clone(), *span, env)
-            }
+            StrategySite::Call {
+                tag,
+                args,
+                named,
+                span,
+            } => crate::eval::strategy_call(tag, args, named.clone(), *span, env),
             // Declaration sites are applied before the loop, never from JIT code.
             StrategySite::Decl { .. } => Ok(Value::Na),
         }

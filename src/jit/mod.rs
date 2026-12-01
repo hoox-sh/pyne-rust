@@ -16,6 +16,7 @@
 
 mod compile;
 pub mod floor;
+mod legacy;
 mod strategy;
 
 pub(crate) use compile::run_compiled;
