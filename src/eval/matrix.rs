@@ -21,12 +21,26 @@
 //!   addition/subtraction are the two-argument forms `matrix.sum(m1, m2)` /
 //!   `matrix.diff(m1, m2)`; the one-argument `matrix.sum` is the aggregate.
 //!
-//! Two batches of builtins live here. 34a: construction, element access,
+//! Three batches of builtins live here. 34a: construction, element access,
 //! shape, arithmetic, transpose/copy/fill, aggregates, predicates, row/col.
 //! 35a adds row/column mutation (`add_row`, `add_col`, `remove_row`,
 //! `remove_col`, `swap_rows`, `swap_columns`), shape (`reshape`, `concat`,
 //! `submatrix`, `reverse`, `sort`), statistics (`median`, `mode`, `trace`) and
 //! the linear-algebra kernels (`det`, `inv`, `pinv`, `rank`, `kron`, `pow`).
+//! 36a adds the structural predicates (`is_diagonal`, `is_antidiagonal`,
+//! `is_symmetric`, `is_antisymmetric`, `is_triangular`, `is_binary`,
+//! `is_stochastic`), the sample statistics (`variance`, `stdev`), the `_all`
+//! aggregates (`sum_all`, `avg_all`, `min_all`, `max_all`) and the row/column
+//! sums (`sum_row`, `sum_col`).
+//!
+//! Predicate conventions (PYNE `Matrix`): the diagonal/symmetry/triangular
+//! predicates return `false` for a non-square matrix, while `is_binary` and
+//! `is_stochastic` accept any shape (an empty matrix is vacuously both). A
+//! numeric cell is an int/bool/float; a non-finite float is the engine's `na`
+//! (see `cell_kind`), so it is treated like a `None` cell rather than like
+//! Python's NaN. `variance`/`stdev` are the sample (n-1) forms and return `na`
+//! below two numeric cells, matching `statistics.variance`/`stdev`.
+//!
 //! `matrix.eigenvalues`/`eigenvectors` stay in the parity manifest: PYNE takes
 //! numpy's eigenvalues, which are complex for non-symmetric input, so a
 //! faithful port needs a complex QR iteration rather than a symmetric-only
@@ -94,6 +108,22 @@ pub(crate) const MEMBERS: &[(&str, &str)] = &[
     ("rank", "matrix.rank"),
     ("kron", "matrix.kron"),
     ("pow", "matrix.pow"),
+    // ── slice 36a: structural predicates and reductions ────────────────
+    ("is_diagonal", "matrix.is_diagonal"),
+    ("is_antidiagonal", "matrix.is_antidiagonal"),
+    ("is_symmetric", "matrix.is_symmetric"),
+    ("is_antisymmetric", "matrix.is_antisymmetric"),
+    ("is_triangular", "matrix.is_triangular"),
+    ("is_binary", "matrix.is_binary"),
+    ("is_stochastic", "matrix.is_stochastic"),
+    ("sum_all", "matrix.sum_all"),
+    ("avg_all", "matrix.avg_all"),
+    ("min_all", "matrix.min_all"),
+    ("max_all", "matrix.max_all"),
+    ("sum_row", "matrix.sum_row"),
+    ("sum_col", "matrix.sum_col"),
+    ("variance", "matrix.variance"),
+    ("stdev", "matrix.stdev"),
 ];
 
 /// Resolve a receiver member (`m.get`) to its builtin tag (`matrix.get`).
@@ -200,6 +230,155 @@ impl Matrix {
                 if cell_f64(self.get(r, c)) != Some(want) {
                     return false;
                 }
+            }
+        }
+        true
+    }
+
+    // ── structural predicates (slice 36a) ───────────────────────────────
+
+    /// Square and every off-diagonal cell is zero or `na`; any other object
+    /// (string, array, …) off the diagonal is `false` (PYNE `is_diagonal`).
+    fn is_diagonal(&self) -> bool {
+        if !self.is_square() {
+            return false;
+        }
+        for r in 0..self.rows {
+            for c in 0..self.cols {
+                if r == c {
+                    continue;
+                }
+                match cell_kind(self.get(r, c)) {
+                    CellKind::Num(x) if x != 0.0 => return false,
+                    CellKind::Other => return false,
+                    _ => {}
+                }
+            }
+        }
+        true
+    }
+
+    /// Square and every cell off the anti-diagonal (`r + c == n - 1`) is zero
+    /// or non-numeric (PYNE only rejects numeric non-zero cells here).
+    fn is_antidiagonal(&self) -> bool {
+        if !self.is_square() {
+            return false;
+        }
+        let n = self.rows;
+        for r in 0..n {
+            for c in 0..n {
+                if r + c == n - 1 {
+                    continue;
+                }
+                if let CellKind::Num(x) = cell_kind(self.get(r, c)) {
+                    if x != 0.0 {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Square and mirrored cells are equal (PYNE `a != b`, so `na` mirrors
+    /// `na` and `1` mirrors `1.0`).
+    fn is_symmetric(&self) -> bool {
+        if !self.is_square() {
+            return false;
+        }
+        for r in 0..self.rows {
+            for c in r + 1..self.cols {
+                if !cell_eq(self.get(r, c), self.get(c, r)) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Square, zero numeric diagonal, and mirrored cells negated. A
+    /// non-numeric mirror pair must compare equal (PYNE's fallback branch).
+    fn is_antisymmetric(&self) -> bool {
+        if !self.is_square() {
+            return false;
+        }
+        for r in 0..self.rows {
+            for c in 0..self.cols {
+                let a = self.get(r, c);
+                if r == c {
+                    if let CellKind::Num(x) = cell_kind(a) {
+                        if x != 0.0 {
+                            return false;
+                        }
+                    }
+                    continue;
+                }
+                let b = self.get(c, r);
+                match (cell_kind(a), cell_kind(b)) {
+                    (CellKind::Num(x), CellKind::Num(y)) => {
+                        if x != -y {
+                            return false;
+                        }
+                    }
+                    _ => {
+                        if !cell_eq(a, b) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Square and either upper- or lower-triangular (numeric non-zero cells
+    /// only; PYNE `is_triangular`).
+    fn is_triangular(&self) -> bool {
+        if !self.is_square() {
+            return false;
+        }
+        let mut upper = true;
+        let mut lower = true;
+        let n = self.rows;
+        for r in 0..n {
+            for c in 0..n {
+                if let CellKind::Num(x) = cell_kind(self.get(r, c)) {
+                    if x != 0.0 {
+                        if r > c {
+                            upper = false;
+                        }
+                        if r < c {
+                            lower = false;
+                        }
+                    }
+                }
+            }
+        }
+        upper || lower
+    }
+
+    /// Every cell is the number `0` or `1`; any shape, empty is `true`
+    /// (PYNE `is_binary`).
+    fn is_binary(&self) -> bool {
+        self.cells().all(|v| match cell_kind(v) {
+            CellKind::Num(x) => x == 0.0 || x == 1.0,
+            _ => false,
+        })
+    }
+
+    /// Row-stochastic: every cell non-negative and every row sums to `1`
+    /// within `1e-9`; any shape, empty is `true` (PYNE `is_stochastic`).
+    fn is_stochastic(&self) -> bool {
+        for r in 0..self.rows {
+            let mut total = 0.0;
+            for c in 0..self.cols {
+                match cell_kind(self.get(r, c)) {
+                    CellKind::Num(x) if x >= 0.0 => total += x,
+                    _ => return false,
+                }
+            }
+            if (total - 1.0).abs() > 1e-9 {
+                return false;
             }
         }
         true
@@ -435,6 +614,66 @@ impl Matrix {
             .filter_map(|i| cell_f64(self.get(i, i)))
             .sum()
     }
+
+    // ── reductions (slice 36a) ──────────────────────────────────────────
+
+    /// Sum of every numeric cell; `0.0` when there is none (PYNE `sum_all`).
+    fn sum_all(&self) -> f64 {
+        numeric_cells(self).sum()
+    }
+
+    /// Mean of every numeric cell; `0.0` when there is none (PYNE `avg_all`).
+    fn avg_all(&self) -> f64 {
+        let (sum, count) = numeric_cells(self).fold((0.0, 0usize), |(s, n), x| (s + x, n + 1));
+        if count == 0 {
+            0.0
+        } else {
+            sum / count as f64
+        }
+    }
+
+    /// Smallest numeric cell, `None` when there is none (PYNE `min_all`).
+    fn min_all(&self) -> Option<f64> {
+        numeric_cells(self).reduce(f64::min)
+    }
+
+    /// Largest numeric cell, `None` when there is none (PYNE `max_all`).
+    fn max_all(&self) -> Option<f64> {
+        numeric_cells(self).reduce(f64::max)
+    }
+
+    /// Sample variance (`n - 1` denominator); `None` below two numeric cells
+    /// (PYNE `statistics.variance`).
+    fn variance(&self) -> Option<f64> {
+        let vals: Vec<f64> = numeric_cells(self).collect();
+        if vals.len() < 2 {
+            return None;
+        }
+        let n = vals.len() as f64;
+        let mean = vals.iter().sum::<f64>() / n;
+        let ss: f64 = vals.iter().map(|x| (x - mean) * (x - mean)).sum();
+        Some(ss / (n - 1.0))
+    }
+
+    /// Sample standard deviation; `None` below two numeric cells (PYNE
+    /// `statistics.stdev`).
+    fn stdev(&self) -> Option<f64> {
+        self.variance().map(f64::sqrt)
+    }
+
+    /// Sum of the numeric cells in one row (PYNE `sum_row`).
+    fn sum_row(&self, index: usize) -> f64 {
+        (0..self.cols)
+            .filter_map(|c| cell_f64(self.get(index, c)))
+            .sum()
+    }
+
+    /// Sum of the numeric cells in one column (PYNE `sum_col`).
+    fn sum_col(&self, index: usize) -> f64 {
+        (0..self.rows)
+            .filter_map(|r| cell_f64(self.get(r, index)))
+            .sum()
+    }
 }
 
 /// A numeric cell: ints/bools stay integral (`matrix.sum(m1, m2)` on two int
@@ -474,6 +713,24 @@ fn cell_num(v: &Value) -> Option<CellNum> {
 
 fn cell_f64(v: &Value) -> Option<f64> {
     cell_num(v).map(CellNum::f)
+}
+
+/// Three-way cell classification for the structural predicates, matching
+/// PYNE's `isinstance(v, (int, float))` / `v is None` / "other object" split.
+/// A non-finite float is the engine's `na` (`cell_f64` rejects it), so it
+/// classifies as `Na`, consistent with `is_zero`.
+enum CellKind {
+    Num(f64),
+    Na,
+    Other,
+}
+
+fn cell_kind(v: &Value) -> CellKind {
+    match cell_f64(v) {
+        Some(x) => CellKind::Num(x),
+        None if super::builtins::is_na_value(v) => CellKind::Na,
+        None => CellKind::Other,
+    }
 }
 
 /// Integer/`na` index argument (PYNE `_expect_int`: fractional floats floor).
@@ -1045,7 +1302,7 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
             arity("matrix.sum", args, 1, 2, span)?;
             if args.len() == 1 {
                 let m = expect_matrix(&args[0], "matrix.sum", span)?;
-                let total: f64 = numeric_cells(&m.borrow()).sum();
+                let total = m.borrow().sum_all();
                 return Ok(Value::Float(total));
             }
             let a = expect_matrix(&args[0], "matrix.sum", span)?;
@@ -1181,30 +1438,74 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
         "avg" => {
             arity("matrix.avg", args, 1, 1, span)?;
             let m = expect_matrix(&args[0], "matrix.avg", span)?;
-            let (sum, count) =
-                numeric_cells(&m.borrow()).fold((0.0, 0usize), |(s, n), x| (s + x, n + 1));
             // PYNE: no numeric cells → 0 (not na).
-            Ok(Value::Float(if count == 0 {
-                0.0
-            } else {
-                sum / count as f64
-            }))
+            Ok(Value::Float(m.borrow().avg_all()))
         }
         "min" | "max" => {
             let what = format!("matrix.{member}");
             arity(&what, args, 1, 1, span)?;
             let m = expect_matrix(&args[0], &what, span)?;
-            let pick: Option<f64> = if member == "min" {
-                numeric_cells(&m.borrow()).reduce(f64::min)
+            let pick = if member == "min" {
+                m.borrow().min_all()
             } else {
-                numeric_cells(&m.borrow()).reduce(f64::max)
+                m.borrow().max_all()
             };
             Ok(match pick {
                 Some(x) => Value::Float(x),
                 None => Value::Na,
             })
         }
-        "is_zero" | "is_identity" | "is_square" => {
+        "sum_all" | "avg_all" | "min_all" | "max_all" => {
+            let what = format!("matrix.{member}");
+            arity(&what, args, 1, 1, span)?;
+            let m = expect_matrix(&args[0], &what, span)?;
+            let m = m.borrow();
+            Ok(match member {
+                "sum_all" => Value::Float(m.sum_all()),
+                "avg_all" => Value::Float(m.avg_all()),
+                "min_all" => m.min_all().map_or(Value::Na, Value::Float),
+                _ => m.max_all().map_or(Value::Na, Value::Float),
+            })
+        }
+        "variance" | "stdev" => {
+            let what = format!("matrix.{member}");
+            arity(&what, args, 1, 1, span)?;
+            let m = expect_matrix(&args[0], &what, span)?;
+            let m = m.borrow();
+            let stat = if member == "variance" {
+                m.variance()
+            } else {
+                m.stdev()
+            };
+            Ok(stat.map_or(Value::Na, Value::Float))
+        }
+        "sum_row" | "sum_col" => {
+            let what = format!("matrix.{member}");
+            arity(&what, args, 2, 2, span)?;
+            let m = expect_matrix(&args[0], &what, span)?;
+            let index = required_int(&args[1], &format!("{what} index"), span)?;
+            let m = m.borrow();
+            let (len, label) = if member == "sum_row" {
+                (m.rows(), "row")
+            } else {
+                (m.cols(), "column")
+            };
+            if index < 0 || index as usize >= len {
+                return Err(EvalError::at(
+                    span,
+                    format!("{what}: {label} index {index} out of range ({label}s {len})"),
+                ));
+            }
+            let total = if member == "sum_row" {
+                m.sum_row(index as usize)
+            } else {
+                m.sum_col(index as usize)
+            };
+            Ok(Value::Float(total))
+        }
+        // ── slice 36a: predicates and reductions ────────────────────────
+        "is_zero" | "is_identity" | "is_square" | "is_diagonal" | "is_antidiagonal"
+        | "is_symmetric" | "is_antisymmetric" | "is_triangular" | "is_binary" | "is_stochastic" => {
             let what = format!("matrix.{member}");
             arity(&what, args, 1, 1, span)?;
             let m = expect_matrix(&args[0], &what, span)?;
@@ -1212,7 +1513,14 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
             let b = match member {
                 "is_zero" => m.is_zero(),
                 "is_identity" => m.is_identity(),
-                _ => m.is_square(),
+                "is_square" => m.is_square(),
+                "is_diagonal" => m.is_diagonal(),
+                "is_antidiagonal" => m.is_antidiagonal(),
+                "is_symmetric" => m.is_symmetric(),
+                "is_antisymmetric" => m.is_antisymmetric(),
+                "is_triangular" => m.is_triangular(),
+                "is_binary" => m.is_binary(),
+                _ => m.is_stochastic(),
             };
             Ok(Value::Bool(b))
         }
