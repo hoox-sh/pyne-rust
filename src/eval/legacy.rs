@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Bare legacy indicators: `ao`, `apo`, `aroon`, `bb_pct`, `cmo`, `dev`
 //! (batch 1) plus `dpo`, `emv`, `stochrsi`, `uo`, `kst`, `klinger`
-//! (batch 2).
+//! (batch 2) and `donchian`, `ichimoku`, `cmf`, `garman_klass`, `parkinson`,
+//! `atr_normalized`, `sma_weighted`, `beta`, `r_squared`, `kurtosis`,
+//! `skewness`, `expected_value` (batch 3).
+//!
+//! These tags are **interpreter-only**: the IR lowerer has no `legacy.*`
+//! knowledge and `src/ir/**` does not list them, so they run through
+//! `eval_bars`/`eval_script` and never through the compiled backend.
 //!
 //! These are PYNE 0.7.6 indicators that Pine exposes as bare names (no `ta.`
 //! qualifier) and that the classifier called out as still missing. Formulas
@@ -54,6 +60,28 @@
 //!   instead EMA-smooths the *cumulative signed volume*, a different
 //!   indicator (documented on the function).
 //!
+//! Batch 3 shapes (see the per-function doc comments for the exact rules):
+//!
+//! - `donchian(length=20)` returns `[mid, upper, lower]`; `na` until the
+//!   `length`-bar high/low windows are full, `na`-tolerant inside them.
+//! - `ichimoku(fast=9, slow=26, senkou_b=52)` returns
+//!   `[tenkan, kijun, senkou_a, senkou_b]`, `na` per component until its own
+//!   window is full.
+//! - `cmf(period=20)` (or the 5-argument explicit form) allows partial
+//!   windows, exactly like PYNE's incremental handler; zero volume → `0.0`.
+//! - `garman_klass(period=20)` / `parkinson(period=20)`: windowed volatility
+//!   estimators, `sqrt(mean_n(variance_sample))`; `na` until `period` valid
+//!   samples.
+//! - `atr_normalized(period=14)` = `100 * ta.atr(period) / close`.
+//! - `sma_weighted(source, period=20, weight="linear")`: linear/quadratic/
+//!   sqrt weights (oldest → newest); strict `na` window.
+//! - `beta(s1, s2, length=20)` = `cov(s1, s2) / var(s2)`;
+//!   `r_squared(s1, s2, length=20)` = `corr(s1, s2)^2` clipped to `[0, 1]`.
+//! - `kurtosis(source, period=20)` = population excess kurtosis;
+//!   `skewness(source, period=20)` = population skewness; zero stdev → `0.0`.
+//! - `expected_value(returns, probabilities)` = `sum(r*p) / sum(p)` over the
+//!   two arrays; mismatched lengths are a spanned error, zero total → `0.0`.
+//!
 //! State is per call site, keyed by the call's span start (the same identity
 //! `ta.*` uses), and the per-bar memo mirrors `ta.rs`: a site evaluated twice
 //! in one bar returns the cached value without advancing state. The legacy
@@ -74,15 +102,43 @@
 //! - A non-integral / non-numeric / `na` period is a spanned error here
 //!   (PYNE silently falls back to the default for `ao`/`aroon`); an integral
 //!   period `< 1` is `na` (PYNE `None`).
+//! - `garman_klass` / `parkinson` follow the parity survey's windowed
+//!   estimator (`sqrt(mean(...))`) rather than PYNE's stateless single-bar
+//!   handlers, so both have a real warm-up (`na` until `period` valid
+//!   samples). `donchian`/`ichimoku` return arrays in the engine's band order
+//!   instead of PYNE's dicts (the value model has no dict).
 
 use super::ta::{self, TaState};
 use super::{Env, EvalError, SiteKey, Value};
 use crate::lexer::Span;
 use std::collections::VecDeque;
 
-/// The bare legacy indicator names (batch 1 + batch 2).
+/// The bare legacy indicator names (batch 1 + batch 2 + batch 3).
 pub(crate) const LEGACY_NAMES: &[&str] = &[
-    "ao", "apo", "aroon", "bb_pct", "cmo", "dev", "dpo", "emv", "stochrsi", "uo", "kst", "klinger",
+    "ao",
+    "apo",
+    "aroon",
+    "bb_pct",
+    "cmo",
+    "dev",
+    "dpo",
+    "emv",
+    "stochrsi",
+    "uo",
+    "kst",
+    "klinger",
+    "donchian",
+    "ichimoku",
+    "cmf",
+    "garman_klass",
+    "parkinson",
+    "atr_normalized",
+    "sma_weighted",
+    "beta",
+    "r_squared",
+    "kurtosis",
+    "skewness",
+    "expected_value",
 ];
 
 /// Tag for a bare legacy indicator (`"ao"` → `"legacy.ao"`), or `None`.
@@ -103,6 +159,18 @@ pub(crate) fn builtin_tag(name: &str) -> Option<&'static str> {
         "uo" => "legacy.uo",
         "kst" => "legacy.kst",
         "klinger" => "legacy.klinger",
+        "donchian" => "legacy.donchian",
+        "ichimoku" => "legacy.ichimoku",
+        "cmf" => "legacy.cmf",
+        "garman_klass" => "legacy.garman_klass",
+        "parkinson" => "legacy.parkinson",
+        "atr_normalized" => "legacy.atr_normalized",
+        "sma_weighted" => "legacy.sma_weighted",
+        "beta" => "legacy.beta",
+        "r_squared" => "legacy.r_squared",
+        "kurtosis" => "legacy.kurtosis",
+        "skewness" => "legacy.skewness",
+        "expected_value" => "legacy.expected_value",
         _ => unreachable!("LEGACY_NAMES and the tag table must stay in sync"),
     })
 }
@@ -154,6 +222,35 @@ pub(crate) enum LegacyState {
         fast: TaState,
         slow: TaState,
     },
+    /// `donchian`: paired high/low windows of `length` samples.
+    Donchian {
+        highs: VecDeque<f64>,
+        lows: VecDeque<f64>,
+    },
+    /// `ichimoku`: paired high/low windows of `max(fast, slow, senkou_b)`.
+    Ichimoku {
+        highs: VecDeque<f64>,
+        lows: VecDeque<f64>,
+    },
+    /// `cmf`: `(money_flow, volume)` pairs over the last `period` bars
+    /// (partial windows allowed, like PYNE).
+    Cmf { window: VecDeque<(f64, f64)> },
+    /// `garman_klass`: ring of the last `period` valid per-bar variances.
+    GarmanKlass { window: VecDeque<f64> },
+    /// `parkinson`: ring of the last `period` valid per-bar variances.
+    Parkinson { window: VecDeque<f64> },
+    /// `atr_normalized`: Wilder ATR state over true range.
+    AtrNormalized { atr: TaState },
+    /// `sma_weighted`: source window of `period` samples.
+    SmaWeighted { buf: VecDeque<f64> },
+    /// `beta`: paired source windows of `length` samples.
+    Beta { a: VecDeque<f64>, b: VecDeque<f64> },
+    /// `r_squared`: paired source windows of `length` samples.
+    RSquared { a: VecDeque<f64>, b: VecDeque<f64> },
+    /// `kurtosis`: source window of `period` samples.
+    Kurtosis { buf: VecDeque<f64> },
+    /// `skewness`: source window of `period` samples.
+    Skewness { buf: VecDeque<f64> },
 }
 
 /// Entry point. `name` is the bare indicator name (`"ao"`, not `"legacy.ao"`).
@@ -195,6 +292,18 @@ fn dispatch(
         "uo" => uo(args, span, env, key),
         "kst" => kst(args, span, env, key),
         "klinger" => klinger(args, span, env, key),
+        "donchian" => donchian(args, span, env, key),
+        "ichimoku" => ichimoku(args, span, env, key),
+        "cmf" => cmf(args, span, env, key),
+        "garman_klass" => garman_klass(args, span, env, key),
+        "parkinson" => parkinson(args, span, env, key),
+        "atr_normalized" => atr_normalized(args, span, env, key),
+        "sma_weighted" => sma_weighted(args, span, env, key),
+        "beta" => beta(args, span, env, key),
+        "r_squared" => r_squared(args, span, env, key),
+        "kurtosis" => kurtosis(args, span, env, key),
+        "skewness" => skewness(args, span, env, key),
+        "expected_value" => expected_value(args, span),
         _ => Err(EvalError::at(
             span,
             format!("unknown legacy builtin `{name}`"),
@@ -707,6 +816,503 @@ fn klinger(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Va
     Ok(subtract(&fast_v, &slow_v))
 }
 
+/// `donchian(length=20)` = Donchian channel `[mid, upper, lower]`.
+///
+/// `upper = highest(high, length)`, `lower = lowest(low, length)`,
+/// `mid = (upper + lower) / 2`. `na` until the `length`-bar high/low windows
+/// are full; `na` samples inside a full window are skipped (PYNE's sliding
+/// highest/lowest do the same). An all-`na` window (or either side empty)
+/// yields `na` for the whole call.
+fn donchian(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, EvalError> {
+    check_arity(args, 0, 1, "donchian", span)?;
+    let len = period_arg(args, 0, 20, "donchian", span)?;
+    if len == 0 {
+        return Ok(Value::Na);
+    }
+    let high = context_value(env, "high");
+    let low = context_value(env, "low");
+    let mut st = env.legacy_state(key, || LegacyState::Donchian {
+        highs: VecDeque::new(),
+        lows: VecDeque::new(),
+    });
+    let LegacyState::Donchian { highs, lows } = &mut *st else {
+        unreachable!("legacy.donchian state must be Donchian")
+    };
+    push_window(highs, high, len);
+    push_window(lows, low, len);
+    if highs.len() < len || lows.len() < len {
+        return Ok(Value::Na);
+    }
+    let (Some(upper), Some(lower)) = (window_max(highs, len), window_min(lows, len)) else {
+        return Ok(Value::Na);
+    };
+    let mid = (upper + lower) * 0.5;
+    Ok(number_array(&[mid, upper, lower]))
+}
+
+/// `ichimoku(fast=9, slow=26, senkou_b=52)` = Ichimoku cloud components
+/// `[tenkan, kijun, senkou_a, senkou_b]`.
+///
+/// `tenkan`/`kijun`/`senkou_b` are `(highest(high, n) + lowest(low, n)) / 2`
+/// for `n = fast` / `slow` / `senkou_b`; `senkou_a = (tenkan + kijun) / 2`.
+/// Each component is `na` until its own window is full; `na` samples inside a
+/// full window are skipped. The array is always returned once the periods are
+/// valid, with `na` in the components that are still warming up.
+fn ichimoku(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, EvalError> {
+    check_arity(args, 0, 3, "ichimoku", span)?;
+    let fast = period_arg(args, 0, 9, "ichimoku", span)?;
+    let slow = period_arg(args, 1, 26, "ichimoku", span)?;
+    let span_b = period_arg(args, 2, 52, "ichimoku", span)?;
+    if fast == 0 || slow == 0 || span_b == 0 {
+        return Ok(Value::Na);
+    }
+    let keep = fast.max(slow).max(span_b);
+    let high = context_value(env, "high");
+    let low = context_value(env, "low");
+    let mut st = env.legacy_state(key, || LegacyState::Ichimoku {
+        highs: VecDeque::new(),
+        lows: VecDeque::new(),
+    });
+    let LegacyState::Ichimoku { highs, lows } = &mut *st else {
+        unreachable!("legacy.ichimoku state must be Ichimoku")
+    };
+    push_window(highs, high, keep);
+    push_window(lows, low, keep);
+    let mid = |n: usize| -> Option<f64> {
+        if highs.len() < n || lows.len() < n {
+            return None;
+        }
+        Some((window_max(highs, n)? + window_min(lows, n)?) * 0.5)
+    };
+    let tenkan = mid(fast);
+    let kijun = mid(slow);
+    let senkou_a = match (tenkan, kijun) {
+        (Some(t), Some(k)) => Some((t + k) * 0.5),
+        _ => None,
+    };
+    let senkou_b = mid(span_b);
+    let mk = |v: Option<f64>| match v {
+        Some(x) => to_value(x),
+        None => Value::Na,
+    };
+    Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+        vec![mk(tenkan), mk(kijun), mk(senkou_a), mk(senkou_b)],
+    ))))
+}
+
+/// `cmf(period=20)` or `cmf(close, high, low, volume, period)` = Chaikin
+/// Money Flow.
+///
+/// `clv = ((close - low) - (high - close)) / (high - low)` (zero range → 0),
+/// `mf = clv * volume`, `CMF = sum(mf, period) / sum(volume, period)`.
+/// PYNE allows partial windows: the running sums cover the available bars up
+/// to `period`, so there is no warm-up `na`. A zero/negative volume sum →
+/// `0.0`; an `na` high/low/close contributes `clv = 0`, an `na` volume
+/// contributes `0`.
+fn cmf(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, EvalError> {
+    let (close, high, low, volume, period) = if args.len() == 5 {
+        (
+            ta::src_val(&args[0]),
+            ta::src_val(&args[1]),
+            ta::src_val(&args[2]),
+            ta::src_val(&args[3]),
+            period_arg(args, 4, 20, "cmf", span)?,
+        )
+    } else {
+        check_arity(args, 0, 1, "cmf", span)?;
+        (
+            context_value(env, "close"),
+            context_value(env, "high"),
+            context_value(env, "low"),
+            context_value(env, "volume"),
+            period_arg(args, 0, 20, "cmf", span)?,
+        )
+    };
+    if period == 0 {
+        return Ok(Value::Na);
+    }
+    let clv = if high.is_nan() || low.is_nan() || close.is_nan() {
+        0.0
+    } else {
+        let range = high - low;
+        if range == 0.0 {
+            0.0
+        } else {
+            ((close - low) - (high - close)) / range
+        }
+    };
+    let vol = if volume.is_nan() { 0.0 } else { volume };
+    let mut st = env.legacy_state(key, || LegacyState::Cmf {
+        window: VecDeque::new(),
+    });
+    let LegacyState::Cmf { window } = &mut *st else {
+        unreachable!("legacy.cmf state must be Cmf")
+    };
+    push_pair_window(window, (clv * vol, vol), period);
+    let mut mf_sum = 0.0;
+    let mut vol_sum = 0.0;
+    for &(mf, v) in window.iter() {
+        mf_sum += mf;
+        vol_sum += v;
+    }
+    if vol_sum > 0.0 {
+        Ok(to_value(mf_sum / vol_sum))
+    } else {
+        Ok(Value::Float(0.0))
+    }
+}
+
+/// `garman_klass(period=20)` = windowed Garman-Klass volatility.
+///
+/// Per-bar variance sample `0.5*ln(H/L)^2 - (2ln2-1)*ln(C/O)^2`; the output
+/// is `sqrt(mean(sample, period))` over the last `period` valid samples.
+/// `na` until `period` valid samples; a bar with `na`/non-positive OHLC,
+/// `H <= L` or `O <= 0` is skipped. A negative mean (the estimator can go
+/// negative for a single bar) yields `na` through `sqrt`.
+///
+/// Divergence from PYNE: its handler returns the square root of the *current
+/// bar's* variance with no window; this port follows the parity survey's
+/// windowed estimator so it has a real warm-up.
+fn garman_klass(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 0, 1, "garman_klass", span)?;
+    let len = period_arg(args, 0, 20, "garman_klass", span)?;
+    if len == 0 {
+        return Ok(Value::Na);
+    }
+    let high = context_value(env, "high");
+    let low = context_value(env, "low");
+    let close = context_value(env, "close");
+    let open = context_value(env, "open");
+    let sample = if high.is_nan()
+        || low.is_nan()
+        || close.is_nan()
+        || open.is_nan()
+        || high <= low
+        || high <= 0.0
+        || open <= 0.0
+        || close <= 0.0
+    {
+        None
+    } else {
+        let hl = (high / low).ln();
+        let co = (close / open).ln();
+        Some(0.5 * hl * hl - (2.0 * std::f64::consts::LN_2 - 1.0) * co * co)
+    };
+    let mut st = env.legacy_state(key, || LegacyState::GarmanKlass {
+        window: VecDeque::new(),
+    });
+    let LegacyState::GarmanKlass { window } = &mut *st else {
+        unreachable!("legacy.garman_klass state must be GarmanKlass")
+    };
+    if let Some(x) = sample {
+        push_window(window, x, len);
+    }
+    if window.len() < len {
+        return Ok(Value::Na);
+    }
+    let mean = window.iter().sum::<f64>() / len as f64;
+    Ok(to_value(mean.sqrt()))
+}
+
+/// `parkinson(period=20)` = windowed Parkinson volatility.
+///
+/// Per-bar variance sample `ln(H/L)^2 / (4*ln2)`; the output is
+/// `sqrt(mean(sample, period))` over the last `period` valid samples. `na`
+/// until `period` valid samples; a bar with `na`/non-positive high or low, or
+/// `H <= L`, is skipped.
+///
+/// Divergence from PYNE: its handler returns the current bar's value with no
+/// window; this port follows the parity survey's `sqrt(mean(...))` estimator.
+fn parkinson(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, EvalError> {
+    check_arity(args, 0, 1, "parkinson", span)?;
+    let len = period_arg(args, 0, 20, "parkinson", span)?;
+    if len == 0 {
+        return Ok(Value::Na);
+    }
+    let high = context_value(env, "high");
+    let low = context_value(env, "low");
+    let sample = if high.is_nan() || low.is_nan() || high <= low || high <= 0.0 || low <= 0.0 {
+        None
+    } else {
+        let hl = (high / low).ln();
+        Some(hl * hl / (4.0 * std::f64::consts::LN_2))
+    };
+    let mut st = env.legacy_state(key, || LegacyState::Parkinson {
+        window: VecDeque::new(),
+    });
+    let LegacyState::Parkinson { window } = &mut *st else {
+        unreachable!("legacy.parkinson state must be Parkinson")
+    };
+    if let Some(x) = sample {
+        push_window(window, x, len);
+    }
+    if window.len() < len {
+        return Ok(Value::Na);
+    }
+    let mean = window.iter().sum::<f64>() / len as f64;
+    Ok(to_value(mean.sqrt()))
+}
+
+/// `atr_normalized(period=14)` = `100 * ta.atr(period) / close`.
+///
+/// Reuses the engine's Wilder ATR kernel (`TaState::Smoothed` with
+/// `ema_like = false`, SMA-seeded), so the warm-up matches `ta.atr`. The ATR
+/// step always runs (even on an `na` bar) to keep the seed aligned; an `na`
+/// or zero close, or an unseeded ATR, yields `na`.
+fn atr_normalized(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 0, 1, "atr_normalized", span)?;
+    let len = period_arg(args, 0, 14, "atr_normalized", span)?;
+    if len == 0 {
+        return Ok(Value::Na);
+    }
+    let close = context_value(env, "close");
+    let tr = bar_tr(env);
+    let mut st = env.legacy_state(key, || LegacyState::AtrNormalized {
+        atr: new_smoothed(),
+    });
+    let LegacyState::AtrNormalized { atr } = &mut *st else {
+        unreachable!("legacy.atr_normalized state must be AtrNormalized")
+    };
+    let atr_v = ta::smoothed_step(atr, tr, len, false);
+    if close.is_nan() || close == 0.0 {
+        return Ok(Value::Na);
+    }
+    match atr_v {
+        Value::Float(f) => Ok(to_value(100.0 * f / close)),
+        _ => Ok(Value::Na),
+    }
+}
+
+/// `sma_weighted(source, period=20, weight="linear")` = weighted moving
+/// average with selectable weights.
+///
+/// Weights are assigned oldest → newest: `linear` `1..n` (identical to
+/// `ta.wma`), `quadratic` `(i+1)^2`, `sqrt` `(i+1)^0.5`. Any other weight
+/// string falls back to `linear` (PYNE does the same). Strict on `na`: the
+/// window must be full and clean.
+fn sma_weighted(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 1, 3, "sma_weighted", span)?;
+    let src = ta::src_val(&args[0]);
+    let len = period_arg(args, 1, 20, "sma_weighted", span)?;
+    let weight = string_arg(args, 2, "linear", "sma_weighted", span)?;
+    if len == 0 {
+        return Ok(Value::Na);
+    }
+    let mut st = env.legacy_state(key, || LegacyState::SmaWeighted {
+        buf: VecDeque::new(),
+    });
+    let LegacyState::SmaWeighted { buf } = &mut *st else {
+        unreachable!("legacy.sma_weighted state must be SmaWeighted")
+    };
+    push_window(buf, src, len);
+    if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
+        return Ok(Value::Na);
+    }
+    let mut total = 0.0;
+    let mut wsum = 0.0;
+    for (i, &v) in buf.iter().enumerate() {
+        let w = match weight.as_str() {
+            "quadratic" => ((i + 1) as f64).powi(2),
+            "sqrt" => ((i + 1) as f64).sqrt(),
+            _ => (i + 1) as f64,
+        };
+        total += v * w;
+        wsum += w;
+    }
+    Ok(to_value(total / wsum))
+}
+
+/// `beta(series1, series2, length=20)` = `cov(s1, s2) / var(s2)`.
+///
+/// Population moments over the last `length` calendar samples; strict on
+/// `na` (short window or any `na` → `na`). `var(s2) == 0` → `0.0`.
+fn beta(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, EvalError> {
+    check_arity(args, 2, 3, "beta", span)?;
+    let a = ta::src_val(&args[0]);
+    let b = ta::src_val(&args[1]);
+    let len = period_arg(args, 2, 20, "beta", span)?;
+    if len == 0 {
+        return Ok(Value::Na);
+    }
+    let mut st = env.legacy_state(key, || LegacyState::Beta {
+        a: VecDeque::new(),
+        b: VecDeque::new(),
+    });
+    let LegacyState::Beta { a: wa, b: wb } = &mut *st else {
+        unreachable!("legacy.beta state must be Beta")
+    };
+    push_window(wa, a, len);
+    push_window(wb, b, len);
+    if wa.len() < len || wb.len() < len || wa.iter().chain(wb.iter()).any(|v| v.is_nan()) {
+        return Ok(Value::Na);
+    }
+    let (mean_a, mean_b) = (mean(wa), mean(wb));
+    let cov = wa
+        .iter()
+        .zip(wb.iter())
+        .map(|(&x, &y)| (x - mean_a) * (y - mean_b))
+        .sum::<f64>()
+        / len as f64;
+    let var_b = wb.iter().map(|&y| (y - mean_b) * (y - mean_b)).sum::<f64>() / len as f64;
+    if var_b == 0.0 {
+        return Ok(Value::Float(0.0));
+    }
+    Ok(to_value(cov / var_b))
+}
+
+/// `r_squared(series1, series2, length=20)` = `corr(s1, s2)^2` clipped to
+/// `[0, 1]`.
+///
+/// Population moments over the last `length` calendar samples; strict on
+/// `na`. `var(s1) == 0` or `var(s2) == 0` → `0.0`.
+fn r_squared(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, EvalError> {
+    check_arity(args, 2, 3, "r_squared", span)?;
+    let a = ta::src_val(&args[0]);
+    let b = ta::src_val(&args[1]);
+    let len = period_arg(args, 2, 20, "r_squared", span)?;
+    if len == 0 {
+        return Ok(Value::Na);
+    }
+    let mut st = env.legacy_state(key, || LegacyState::RSquared {
+        a: VecDeque::new(),
+        b: VecDeque::new(),
+    });
+    let LegacyState::RSquared { a: wa, b: wb } = &mut *st else {
+        unreachable!("legacy.r_squared state must be RSquared")
+    };
+    push_window(wa, a, len);
+    push_window(wb, b, len);
+    if wa.len() < len || wb.len() < len || wa.iter().chain(wb.iter()).any(|v| v.is_nan()) {
+        return Ok(Value::Na);
+    }
+    let (mean_a, mean_b) = (mean(wa), mean(wb));
+    let cov = wa
+        .iter()
+        .zip(wb.iter())
+        .map(|(&x, &y)| (x - mean_a) * (y - mean_b))
+        .sum::<f64>()
+        / len as f64;
+    let var_a = wa.iter().map(|&x| (x - mean_a) * (x - mean_a)).sum::<f64>() / len as f64;
+    let var_b = wb.iter().map(|&y| (y - mean_b) * (y - mean_b)).sum::<f64>() / len as f64;
+    if var_a == 0.0 || var_b == 0.0 {
+        return Ok(Value::Float(0.0));
+    }
+    let corr = cov / (var_a * var_b).sqrt();
+    Ok(to_value((corr * corr).clamp(0.0, 1.0)))
+}
+
+/// `kurtosis(source, period=20)` = population excess kurtosis.
+///
+/// `E[(x - mean)^4] / stdev^4 - 3` over the last `period` samples; strict on
+/// `na`; zero stdev → `0.0`.
+fn kurtosis(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, EvalError> {
+    check_arity(args, 1, 2, "kurtosis", span)?;
+    let src = ta::src_val(&args[0]);
+    let len = period_arg(args, 1, 20, "kurtosis", span)?;
+    if len == 0 {
+        return Ok(Value::Na);
+    }
+    let mut st = env.legacy_state(key, || LegacyState::Kurtosis {
+        buf: VecDeque::new(),
+    });
+    let LegacyState::Kurtosis { buf } = &mut *st else {
+        unreachable!("legacy.kurtosis state must be Kurtosis")
+    };
+    push_window(buf, src, len);
+    if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
+        return Ok(Value::Na);
+    }
+    let m = mean(buf);
+    let var = buf.iter().map(|&v| (v - m) * (v - m)).sum::<f64>() / len as f64;
+    let sd = var.sqrt();
+    if sd == 0.0 {
+        return Ok(Value::Float(0.0));
+    }
+    let fourth = buf.iter().map(|&v| (v - m).powi(4)).sum::<f64>() / len as f64;
+    Ok(to_value(fourth / sd.powi(4) - 3.0))
+}
+
+/// `skewness(source, period=20)` = population skewness.
+///
+/// `E[(x - mean)^3] / stdev^3` over the last `period` samples; strict on
+/// `na`; zero stdev → `0.0`.
+fn skewness(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, EvalError> {
+    check_arity(args, 1, 2, "skewness", span)?;
+    let src = ta::src_val(&args[0]);
+    let len = period_arg(args, 1, 20, "skewness", span)?;
+    if len == 0 {
+        return Ok(Value::Na);
+    }
+    let mut st = env.legacy_state(key, || LegacyState::Skewness {
+        buf: VecDeque::new(),
+    });
+    let LegacyState::Skewness { buf } = &mut *st else {
+        unreachable!("legacy.skewness state must be Skewness")
+    };
+    push_window(buf, src, len);
+    if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
+        return Ok(Value::Na);
+    }
+    let m = mean(buf);
+    let var = buf.iter().map(|&v| (v - m) * (v - m)).sum::<f64>() / len as f64;
+    let sd = var.sqrt();
+    if sd == 0.0 {
+        return Ok(Value::Float(0.0));
+    }
+    let third = buf.iter().map(|&v| (v - m).powi(3)).sum::<f64>() / len as f64;
+    Ok(to_value(third / sd.powi(3)))
+}
+
+/// `expected_value(returns, probabilities)` = `sum(r_i * p_i) / sum(p_i)`.
+///
+/// Both arguments are arrays (a scalar is treated as a one-element array,
+/// PYNE-style). Non-numeric/`na` entries count as `0.0`; a zero probability
+/// sum yields `0.0`; mismatched lengths are a spanned error.
+fn expected_value(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 2, 2, "expected_value", span)?;
+    let returns = numeric_vec(&args[0]);
+    let probs = numeric_vec(&args[1]);
+    if returns.len() != probs.len() {
+        return Err(EvalError::at(
+            span,
+            format!(
+                "`expected_value` returns and probabilities must have the same length ({} vs {})",
+                returns.len(),
+                probs.len()
+            ),
+        ));
+    }
+    let total_prob: f64 = probs.iter().filter(|p| !p.is_nan()).sum();
+    if total_prob == 0.0 {
+        return Ok(Value::Float(0.0));
+    }
+    let ev = returns
+        .iter()
+        .zip(probs.iter())
+        .map(|(&r, &p)| {
+            let r = if r.is_nan() { 0.0 } else { r };
+            let p = if p.is_nan() { 0.0 } else { p };
+            r * p
+        })
+        .sum::<f64>();
+    Ok(to_value(ev / total_prob))
+}
+
 // ─────────────────────────── helpers ───────────────────────────
 
 fn new_sma() -> TaState {
@@ -745,6 +1351,109 @@ fn push_pair_window(buf: &mut VecDeque<(f64, f64)>, v: (f64, f64), cap: usize) {
     buf.push_back(v);
     if buf.len() > cap {
         buf.pop_front();
+    }
+}
+
+/// Maximum of the last `n` samples, skipping `na`; `None` when the window is
+/// short or entirely `na` (matches `ta.highest`/PYNE's sliding maximum).
+fn window_max(buf: &VecDeque<f64>, n: usize) -> Option<f64> {
+    if buf.len() < n {
+        return None;
+    }
+    let mut best: Option<f64> = None;
+    for &v in buf.iter().skip(buf.len() - n) {
+        if v.is_nan() {
+            continue;
+        }
+        best = Some(match best {
+            Some(b) => b.max(v),
+            None => v,
+        });
+    }
+    best
+}
+
+/// Minimum of the last `n` samples, skipping `na`; mirror of [`window_max`].
+fn window_min(buf: &VecDeque<f64>, n: usize) -> Option<f64> {
+    if buf.len() < n {
+        return None;
+    }
+    let mut best: Option<f64> = None;
+    for &v in buf.iter().skip(buf.len() - n) {
+        if v.is_nan() {
+            continue;
+        }
+        best = Some(match best {
+            Some(b) => b.min(v),
+            None => v,
+        });
+    }
+    best
+}
+
+fn mean(buf: &VecDeque<f64>) -> f64 {
+    buf.iter().sum::<f64>() / buf.len() as f64
+}
+
+/// Build a `Value::Array` from floats (`NaN` → `na`).
+fn number_array(values: &[f64]) -> Value {
+    Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+        values.iter().map(|&v| to_value(v)).collect(),
+    )))
+}
+
+/// Current true range from the OHLCV context: `max(h-l, |h-prevClose|,
+/// |l-prevClose|)`, `h-l` on the first bar (matches `ta.tr`).
+fn bar_tr(env: &Env) -> f64 {
+    let high = context_value(env, "high");
+    let low = context_value(env, "low");
+    if high.is_nan() || low.is_nan() {
+        return f64::NAN;
+    }
+    let prev_close = context_prev(env, "close");
+    if prev_close.is_nan() {
+        high - low
+    } else {
+        (high - low)
+            .max((high - prev_close).abs())
+            .max((low - prev_close).abs())
+    }
+}
+
+/// The value `name` had one bar ago; `na` when it is not a series or is out
+/// of range.
+fn context_prev(env: &Env, name: &str) -> f64 {
+    match env.get(name) {
+        Some(Value::Series(s)) => s.at(1),
+        _ => f64::NAN,
+    }
+}
+
+/// String argument at `idx`, or `default` when absent/`na`; a non-string is a
+/// spanned error.
+fn string_arg(
+    args: &[Value],
+    idx: usize,
+    default: &str,
+    name: &str,
+    span: Span,
+) -> Result<String, EvalError> {
+    match args.get(idx) {
+        None | Some(Value::Na) => Ok(default.to_string()),
+        Some(Value::Str(s)) => Ok(s.as_ref().to_string()),
+        Some(_) => Err(EvalError::at(
+            span,
+            format!("`{name}` argument #{} must be a string", idx + 1),
+        )),
+    }
+}
+
+/// Flatten an array argument to `f64` (`na`/non-numeric → `NaN`); a scalar is
+/// a one-element vector (PYNE wraps non-list arguments).
+fn numeric_vec(v: &Value) -> Vec<f64> {
+    match v {
+        Value::Array(items) => items.borrow().iter().map(ta::src_val).collect(),
+        other => vec![ta::src_val(other)],
     }
 }
 
@@ -881,7 +1590,7 @@ mod tests {
 
     #[test]
     fn tag_table_matches_names() {
-        assert_eq!(LEGACY_NAMES.len(), 12);
+        assert_eq!(LEGACY_NAMES.len(), 24);
         for name in LEGACY_NAMES {
             assert_eq!(
                 builtin_tag(name),
@@ -898,6 +1607,18 @@ mod tests {
                     "uo" => "legacy.uo",
                     "kst" => "legacy.kst",
                     "klinger" => "legacy.klinger",
+                    "donchian" => "legacy.donchian",
+                    "ichimoku" => "legacy.ichimoku",
+                    "cmf" => "legacy.cmf",
+                    "garman_klass" => "legacy.garman_klass",
+                    "parkinson" => "legacy.parkinson",
+                    "atr_normalized" => "legacy.atr_normalized",
+                    "sma_weighted" => "legacy.sma_weighted",
+                    "beta" => "legacy.beta",
+                    "r_squared" => "legacy.r_squared",
+                    "kurtosis" => "legacy.kurtosis",
+                    "skewness" => "legacy.skewness",
+                    "expected_value" => "legacy.expected_value",
                     _ => unreachable!(),
                 })
             );

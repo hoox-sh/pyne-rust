@@ -302,13 +302,12 @@ fn non_function_binding_loses_to_alias() {
 #[test]
 fn unknown_bare_names_still_error() {
     assert_err_both("not_a_builtin(1)\n", "unknown function `not_a_builtin`");
-    // `donchian` is an `alias` row whose `ta.donchian` target is NOT
-    // implemented; it must stay unresolved rather than map to a missing
-    // function. (`cmo` used to be an example here; the legacy slice 31b now
-    // implements bare `cmo`.)
-    assert_err_both("donchian(high, low, 20)\n", "unknown function `donchian`");
+    // `atr_stop` is still an unimplemented legacy row; it must stay
+    // unresolved rather than map to a missing function. (`cmo` and `donchian`
+    // used to be examples here; legacy slices 31b/32b now implement them.)
+    assert_err_both("atr_stop(1, 2, 3)\n", "unknown function `atr_stop`");
     // `wpr`/`willr` resolve to `ta.wpr` as of slice 31c, so they are no
-    // longer unknown; the remaining 33 targets are covered there.
+    // longer unknown; the remaining targets are covered there.
 }
 
 #[test]
