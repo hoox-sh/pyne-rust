@@ -388,6 +388,8 @@ fn str_of_value(v: &Value) -> String {
         }
         Value::Map(m) => format!("map({})", m.borrow().size()),
         Value::Box(h) => format!("<box {h}>"),
+        Value::Polyline(h) => format!("<polyline {h}>"),
+        Value::Linefill(h) => format!("<linefill {h}>"),
         Value::Series(sr) => crate::ast::py_repr_float(sr.current()),
         Value::Namespace(ns) => format!("<namespace {ns}>"),
         Value::Builtin(tag) => format!("<builtin {tag}>"),
@@ -933,6 +935,32 @@ const BOX_FNS: &[&str] = &[
     "set_border_color",
     "set_border_width",
     "set_extend",
+];
+/// The `polyline.*` surface implemented by [`super::polylines`].
+const POLYLINE_FNS: &[&str] = &[
+    "new",
+    "delete",
+    "copy",
+    "all",
+    "get_points",
+    "set_points",
+    "set_closed",
+    "set_curved",
+    "set_fill_color",
+    "set_force_overlay",
+    "set_line_color",
+    "set_line_style",
+    "set_line_width",
+    "set_xloc",
+];
+/// The `linefill.*` surface implemented by [`super::linefills`].
+const LINEFILL_FNS: &[&str] = &[
+    "new",
+    "delete",
+    "set_color",
+    "get_line1",
+    "get_line2",
+    "all",
 ];
 
 /// `"{ns}.{member}"` as `&'static str`, interned once per member. `members`
@@ -1587,6 +1615,42 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             return Err(EvalError::at(
                 span,
                 format!("unknown member `box.{member}` (supported: {supported})"),
+            ));
+        }
+        // Slice 36c: `polyline.*` drawing objects. No polyline-specific
+        // constants in Pine v6; every member is a builtin tag dispatched to
+        // `polylines::call`.
+        "polyline" => {
+            static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+            if let Some(tag) = interned_tag("polyline", POLYLINE_FNS, &TAGS, member) {
+                return Ok(Value::Builtin(tag));
+            }
+            let supported = POLYLINE_FNS
+                .iter()
+                .map(|m| format!("polyline.{m}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(EvalError::at(
+                span,
+                format!("unknown member `polyline.{member}` (supported: {supported})"),
+            ));
+        }
+        // Slice 36c: `linefill.*` drawing objects. No linefill-specific
+        // constants in Pine v6; every member is a builtin tag dispatched to
+        // `linefills::call`.
+        "linefill" => {
+            static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+            if let Some(tag) = interned_tag("linefill", LINEFILL_FNS, &TAGS, member) {
+                return Ok(Value::Builtin(tag));
+            }
+            let supported = LINEFILL_FNS
+                .iter()
+                .map(|m| format!("linefill.{m}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(EvalError::at(
+                span,
+                format!("unknown member `linefill.{member}` (supported: {supported})"),
             ));
         }
         // Pine `runtime.error(msg)`: aborts the script with the message.

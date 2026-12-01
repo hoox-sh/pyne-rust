@@ -552,6 +552,28 @@ impl<'m> Vm<'m> {
                                 stack.push(v);
                                 continue;
                             }
+                            if crate::eval::is_polyline_tag(tag) {
+                                let v = crate::eval::polylines_call(
+                                    tag,
+                                    positional.into_owned(),
+                                    named,
+                                    span,
+                                    cx.env,
+                                )?;
+                                stack.push(v);
+                                continue;
+                            }
+                            if crate::eval::is_linefill_tag(tag) {
+                                let v = crate::eval::linefills_call(
+                                    tag,
+                                    positional.into_owned(),
+                                    named,
+                                    span,
+                                    cx.env,
+                                )?;
+                                stack.push(v);
+                                continue;
+                            }
                             // `input.*` accepts named args (merged PYNE-style by
                             // call_input); `array.*` maps them onto parameter slots
                             // via its spec table; everything else rejects them

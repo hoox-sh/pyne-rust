@@ -57,10 +57,12 @@ mod alerts;
 mod boxes;
 mod labels;
 pub(crate) mod legacy;
+mod linefills;
 mod lines;
 pub(crate) mod map;
 pub(crate) mod matrix;
 mod plots;
+mod polylines;
 pub mod request;
 mod rng;
 mod strategy;
@@ -73,8 +75,10 @@ mod timestamp;
 pub use alerts::AlertConditionRecord;
 pub use boxes::BoxRecord;
 pub use labels::LabelRecord;
+pub use linefills::LinefillRecord;
 pub use lines::LineRecord;
 pub use plots::{ExportKind, ExportRecord, LibraryInfo, PlotKind, PlotRecord};
+pub use polylines::PolylineRecord;
 pub use strategy::{StrategyResult, StrategyTrade};
 pub use tables::{CellRecord, TableRecord};
 
@@ -280,6 +284,12 @@ pub enum Value {
     /// Distinct from `Int` so `type_name`/display/errors identify drawings;
     /// `set_*`/`delete` mutate the record in place.
     Box(usize),
+    /// A `polyline.*` drawing handle (per-run index into the run's polyline
+    /// table). Distinct from `Int` for the same reasons as [`Value::Box`].
+    Polyline(usize),
+    /// A `linefill.*` drawing handle (per-run index into the run's linefill
+    /// table). Distinct from `Int` for the same reasons as [`Value::Box`].
+    Linefill(usize),
     /// A bar series (OHLCV in this slice). Scalar contexts coerce to `current`.
     Series(std::rc::Rc<Series>),
     /// A builtin namespace (`math`, `str`, `input`).
@@ -327,6 +337,8 @@ impl PartialEq for Value {
             // Drawing handles compare by their per-run id (like line handles,
             // which are plain `Int`s).
             (Value::Box(a), Value::Box(b)) => a == b,
+            (Value::Polyline(a), Value::Polyline(b)) => a == b,
+            (Value::Linefill(a), Value::Linefill(b)) => a == b,
             (Value::Series(a), Value::Series(b)) => a.current() == b.current(),
             (Value::Series(a), other) | (other, Value::Series(a)) => {
                 compare_eq(&Value::Float(a.current()), other)
@@ -348,6 +360,8 @@ impl PartialEq for Value {
             (Value::Matrix(_), _) | (_, Value::Matrix(_)) => false,
             (Value::Map(_), _) | (_, Value::Map(_)) => false,
             (Value::Box(_), _) | (_, Value::Box(_)) => false,
+            (Value::Polyline(_), _) | (_, Value::Polyline(_)) => false,
+            (Value::Linefill(_), _) | (_, Value::Linefill(_)) => false,
             (Value::Namespace(_), _) | (_, Value::Namespace(_)) => false,
             (Value::Builtin(_), _) | (_, Value::Builtin(_)) => false,
             (Value::BoundBuiltin(_), _) | (_, Value::BoundBuiltin(_)) => false,
@@ -422,6 +436,8 @@ impl fmt::Display for Value {
             // PYNE `Map.__repr__` → `map(size)`.
             Value::Map(m) => write!(f, "map({})", m.borrow().size()),
             Value::Box(h) => write!(f, "<box {h}>"),
+            Value::Polyline(h) => write!(f, "<polyline {h}>"),
+            Value::Linefill(h) => write!(f, "<linefill {h}>"),
             Value::Na => write!(f, "na"),
         }
     }
@@ -453,8 +469,13 @@ impl Value {
             | Value::Library(_)
             | Value::LibraryFn(_) => true,
             Value::Array(a) => !a.borrow().is_empty(),
-            // A matrix/map/box object is truthy even when empty (Python object).
-            Value::Matrix(_) | Value::Map(_) | Value::Box(_) => true,
+            // A matrix/map/box/polyline/linefill object is truthy even when
+            // empty (Python object).
+            Value::Matrix(_)
+            | Value::Map(_)
+            | Value::Box(_)
+            | Value::Polyline(_)
+            | Value::Linefill(_) => true,
         }
     }
     fn is_str_like(&self) -> bool {
@@ -724,6 +745,14 @@ pub(crate) struct BarSession {
     /// Recorded `box.*` drawing objects (one record per `box.new`, mutated
     /// in place by `set_*`/`delete`). See [`boxes::BoxRecord`].
     pub(crate) boxes: Vec<boxes::BoxRecord>,
+    /// Recorded `polyline.*` drawing objects (one record per `polyline.new`,
+    /// mutated in place by `set_*`/`delete`). See
+    /// [`polylines::PolylineRecord`].
+    pub(crate) polylines: Vec<polylines::PolylineRecord>,
+    /// Recorded `linefill.*` drawing objects (one record per `linefill.new`,
+    /// mutated in place by `set_color`/`delete`). See
+    /// [`linefills::LinefillRecord`].
+    pub(crate) linefills: Vec<linefills::LinefillRecord>,
     /// Flat state tables for the IR path (the interpreter never touches
     /// them). Created lazily on first IR use, sized to the site slots.
     site_tables: SiteTables,
@@ -763,6 +792,8 @@ impl Default for BarSession {
             labels: Vec::new(),
             tables: Vec::new(),
             boxes: Vec::new(),
+            polylines: Vec::new(),
+            linefills: Vec::new(),
             site_tables: SiteTables::default(),
             strategy: strategy::StrategyState::default(),
             rng: rng::SplitMix64::default(),
@@ -921,6 +952,8 @@ impl Env {
         global.insert("label".to_string(), Value::Namespace("label"));
         global.insert("table".to_string(), Value::Namespace("table"));
         global.insert("box".to_string(), Value::Namespace("box"));
+        global.insert("polyline".to_string(), Value::Namespace("polyline"));
+        global.insert("linefill".to_string(), Value::Namespace("linefill"));
         global.insert("position".to_string(), Value::Namespace("position"));
         global.insert("yloc".to_string(), Value::Namespace("yloc"));
         global.insert("time".to_string(), Value::Int(0));
@@ -1514,6 +1547,8 @@ fn soft_str(v: &Value) -> String {
         }
         Value::Map(m) => format!("map({})", m.borrow().size()),
         Value::Box(h) => format!("<box {h}>"),
+        Value::Polyline(h) => format!("<polyline {h}>"),
+        Value::Linefill(h) => format!("<linefill {h}>"),
     }
 }
 
@@ -2257,6 +2292,14 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         let v = boxes::call(tag, positional, named, call.span, env)?;
                         return Ok(Flow::Value(Some(v)));
                     }
+                    if polylines::is_polyline_tag(tag) {
+                        let v = polylines::call(tag, positional, named, call.span, env)?;
+                        return Ok(Flow::Value(Some(v)));
+                    }
+                    if linefills::is_linefill_tag(tag) {
+                        let v = linefills::call(tag, positional, named, call.span, env)?;
+                        return Ok(Flow::Value(Some(v)));
+                    }
                     // Builtins accept positional args; input.* merges named
                     // args (UI parameters are inert headless) and the
                     // `array.*` family maps them onto parameter slots via its
@@ -2718,6 +2761,8 @@ pub(crate) fn type_name(v: &Value) -> String {
         Value::Matrix(_) => "matrix".into(),
         Value::Map(_) => "map".into(),
         Value::Box(_) => "box".into(),
+        Value::Polyline(_) => "polyline".into(),
+        Value::Linefill(_) => "linefill".into(),
         Value::Series(_) => "series".into(),
         Value::Namespace(_) => "namespace".into(),
         Value::Builtin(_) | Value::BoundBuiltin(..) => "builtin".into(),
@@ -4174,6 +4219,8 @@ pub(crate) fn finish_session(
         labels: sess.labels,
         tables: sess.tables,
         boxes: sess.boxes,
+        polylines: sess.polylines,
+        linefills: sess.linefills,
         strategy,
     }
 }
@@ -4194,7 +4241,10 @@ pub(crate) fn finish_session(
 /// mutated in place by `set_*`/`cell`/`clear`/`delete` — see
 /// [`crate::eval::TableRecord`]), and the recorded `box.*` drawing objects
 /// (`boxes`, one record per `box.new`, mutated in place by `set_*`/`delete` —
-/// see [`crate::eval::BoxRecord`]).
+/// see [`crate::eval::BoxRecord`]), plus the recorded `polyline.*` drawing
+/// objects (`polylines`, one record per `polyline.new`/`polyline.copy`) and
+/// `linefill.*` drawing objects (`linefills`, one record per `linefill.new`),
+/// both mutated in place by their setters and `delete`.
 #[derive(Debug)]
 pub struct EvalOutput {
     pub values: Vec<Value>,
@@ -4219,6 +4269,16 @@ pub struct EvalOutput {
     /// execution order. `set_*`/`delete` mutate a record in place, so a
     /// deleted box stays in the vector with `deleted = true`.
     pub boxes: Vec<boxes::BoxRecord>,
+    /// Recorded `polyline.*` drawing objects (one record per
+    /// `polyline.new`), in execution order. `set_*`/`delete` mutate a record
+    /// in place, so a deleted polyline stays in the vector with
+    /// `deleted = true`.
+    pub polylines: Vec<polylines::PolylineRecord>,
+    /// Recorded `linefill.*` drawing objects (one record per
+    /// `linefill.new`), in execution order. `set_color`/`delete` mutate a
+    /// record in place, so a deleted linefill stays in the vector with
+    /// `deleted = true`.
+    pub linefills: Vec<linefills::LinefillRecord>,
     /// Strategy ledger for the run — present iff the script declared
     /// `strategy(...)`. See [`StrategyResult`].
     pub strategy: Option<StrategyResult>,
@@ -4587,6 +4647,8 @@ pub fn eval_bars_full_with_timeframe_and_options(
         labels: sess.labels,
         tables: sess.tables,
         boxes: sess.boxes,
+        polylines: sess.polylines,
+        linefills: sess.linefills,
         strategy,
     })
 }
@@ -4594,8 +4656,10 @@ pub fn eval_bars_full_with_timeframe_and_options(
 pub(crate) use alerts::call as alerts_call;
 pub(crate) use boxes::{call as boxes_call, is_box_tag};
 pub(crate) use labels::{call as labels_call, is_label_tag};
+pub(crate) use linefills::{call as linefills_call, is_linefill_tag};
 pub(crate) use lines::{call as lines_call, is_line_tag};
 pub(crate) use plots::{call as plots_call, plot_tag, tag_is_plot};
+pub(crate) use polylines::{call as polylines_call, is_polyline_tag};
 pub(crate) use strategy::{call as strategy_call, member as strategy_member};
 pub(crate) use ta::call_site as ta_call_site;
 #[allow(unused_imports)]
