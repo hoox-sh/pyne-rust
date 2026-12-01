@@ -48,7 +48,7 @@
 //!   with PYNE's ROC `(close - close[t-(len-1)]) / close[t-(len-1)] * 100`
 //!   (lookback `len-1`, not `ta.roc`'s `len`); no smoothing.
 //! - `klinger(fast=34, slow=55)`: classic Klinger, `vf = volume *
-//!   |2*(CM/DM - 1)| * trend * 100` with `DM = high-low`,
+//!   |2*(DM/CM - 1)| * trend * 100` with `DM = high-low`,
 //!   `CM = CM_prev + DM` while the `hlc3` trend persists else
 //!   `DM_prev + DM`; `KO = ema(vf, fast) - ema(vf, slow)`. PYNE's `ta.klinger`
 //!   instead EMA-smooths the *cumulative signed volume*, a different
@@ -637,7 +637,7 @@ fn kst(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value,
 /// `hlc3 = (high+low+close)/3`, `trend = sign(hlc3 - prevHlc3)`,
 /// `dm = high-low`, `cm = cm_prev + dm` while the trend is unchanged else
 /// `dm_prev + dm`, and
-/// `vf = volume * |2*(cm/dm - 1)| * trend * 100`; the oscillator is
+/// `vf = volume * |2*(dm/cm - 1)| * trend * 100`; the oscillator is
 /// `ema(vf, fast) - ema(vf, slow)` (SMA-seeded EMAs, like `ta.ema`).
 ///
 /// Divergence from PYNE: `_builtin_ta_klinger` EMA-smooths the *cumulative
@@ -692,10 +692,11 @@ fn klinger(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Va
         Some(_) if trend == *prev_trend => *cm + dm,
         Some(_) => *prev_dm + dm,
     };
+    // Canonical Klinger force: VF = volume * |2*(DM/CM - 1)| * trend * 100.
     let vf = if dm == 0.0 {
         0.0
     } else {
-        volume * (2.0 * (next_cm / dm - 1.0)).abs() * trend * 100.0
+        volume * (2.0 * (dm / next_cm - 1.0)).abs() * trend * 100.0
     };
     *prev_hlc = Some(hlc);
     *prev_trend = trend;

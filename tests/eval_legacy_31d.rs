@@ -371,19 +371,19 @@ fn kst_arity_and_length_errors() {
 
 #[test]
 fn klinger_values() {
-    // hlc3 == close, dm == 3; vf = 1000*|2*(cm/3 - 1)|*trend*100 with
-    // KO = ema(vf,2) - ema(vf,3).
+    // hlc3 == close, dm == 3; canonical vf = 1000*|2*(3/cm - 1)|*trend*100
+    // with KO = ema(vf,2) - ema(vf,3).
     assert_series(
         &run("klinger(2, 3)\n"),
         &[
             "na",
             "na",
-            "100000.0",
-            "100000.0",
-            "-66666.666667",
-            "-105555.555556",
-            "23148.148148",
-            "70216.049383",
+            "27777.777778",
+            "21296.296296",
+            "-28549.382716",
+            "-32896.090535",
+            "16233.710562",
+            "24566.329447",
         ],
     );
 }
@@ -396,18 +396,18 @@ fn klinger_default_never_fills_on_eight_bars() {
 #[test]
 fn klinger_na_bar_does_not_advance_state() {
     // The na bar returns na and leaves the CM/EMA recurrence untouched; the
-    // next bar compares against bar 2, so the force jumps to +600000.
+    // next bar compares against bar 2, so the force jumps to +150000.
     assert_series(
         &run_bars("klinger(2, 3)\n", &bars_na_bar3()),
         &[
             "na",
             "na",
-            "100000.0",
+            "27777.777778",
             "na",
-            "100000.0",
-            "-66666.666667",
-            "-5555.555556",
-            "39814.814815",
+            "21296.296296",
+            "-28549.382716",
+            "5992.798354",
+            "15307.784636",
         ],
     );
 }
