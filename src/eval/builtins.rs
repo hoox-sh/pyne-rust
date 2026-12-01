@@ -4524,7 +4524,7 @@ fn array_field_key(item: &Value, field: Option<&Value>) -> Value {
 
 /// PYNE `_is_descending_order`: bool → itself; negative number → descending;
 /// text containing "desc" → descending.
-fn array_is_descending(v: &Value) -> bool {
+pub(crate) fn array_is_descending(v: &Value) -> bool {
     match v {
         Value::Bool(b) => *b,
         Value::Int(i) => *i < 0,
@@ -4574,7 +4574,7 @@ fn array_sort_args(args: &[Value]) -> (bool, Option<Value>) {
 
 /// Comparator behind `array.sort`/`array.sort_indices`: `na` (and NaN) are
 /// always last, regardless of direction (PYNE `_sort_with_na_last`).
-fn array_sort_cmp(
+pub(crate) fn array_sort_cmp(
     a: &Value,
     b: &Value,
     field: Option<&Value>,

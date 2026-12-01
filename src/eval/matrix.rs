@@ -21,10 +21,28 @@
 //!   addition/subtraction are the two-argument forms `matrix.sum(m1, m2)` /
 //!   `matrix.diff(m1, m2)`; the one-argument `matrix.sum` is the aggregate.
 //!
-//! Only the first batch of builtins lives here (construction, element access,
-//! shape, arithmetic, transpose/copy/fill, aggregates, predicates, row/col).
-//! `matrix.add_row`, `matrix.det`, `matrix.eigenvalues`, … stay in the parity
-//! manifest until a later slice.
+//! Two batches of builtins live here. 34a: construction, element access,
+//! shape, arithmetic, transpose/copy/fill, aggregates, predicates, row/col.
+//! 35a adds row/column mutation (`add_row`, `add_col`, `remove_row`,
+//! `remove_col`, `swap_rows`, `swap_columns`), shape (`reshape`, `concat`,
+//! `submatrix`, `reverse`, `sort`), statistics (`median`, `mode`, `trace`) and
+//! the linear-algebra kernels (`det`, `inv`, `pinv`, `rank`, `kron`, `pow`).
+//! `matrix.eigenvalues`/`eigenvectors` stay in the parity manifest: PYNE takes
+//! numpy's eigenvalues, which are complex for non-symmetric input, so a
+//! faithful port needs a complex QR iteration rather than a symmetric-only
+//! Jacobi solver (a silent divergence would be worse than the gap).
+//!
+//! Linear-algebra convention: no external dependency (Cargo.toml is owned by
+//! the maintainer), so the kernels are hand-rolled f64:
+//! - `det` is LU with partial pivoting (0x0 → 1.0, like numpy);
+//! - `inv` is Gauss-Jordan with partial pivoting; a pivot at or below
+//!   `max|a| * 1e-14` is reported as singular (numpy raises `LinAlgError`);
+//! - `pinv` is a one-sided Jacobi SVD with numpy's `rcond = 1e-15` cutoff;
+//! - `rank` is row-echelon elimination with numpy's
+//!   `max(m, n) * eps * max|a|` tolerance;
+//! - `pow` is binary exponentiation, `kron` the Kronecker product.
+//!
+//! Non-numeric cells read as `0.0` in every kernel (PYNE `_as_float_grid`).
 
 use super::{EvalError, Slot, Value};
 use crate::lexer::Span;
@@ -55,6 +73,27 @@ pub(crate) const MEMBERS: &[(&str, &str)] = &[
     ("is_square", "matrix.is_square"),
     ("row", "matrix.row"),
     ("col", "matrix.col"),
+    // ── slice 35a: mutation, shape, statistics, linear algebra ──
+    ("add_row", "matrix.add_row"),
+    ("add_col", "matrix.add_col"),
+    ("remove_row", "matrix.remove_row"),
+    ("remove_col", "matrix.remove_col"),
+    ("swap_rows", "matrix.swap_rows"),
+    ("swap_columns", "matrix.swap_columns"),
+    ("reshape", "matrix.reshape"),
+    ("concat", "matrix.concat"),
+    ("submatrix", "matrix.submatrix"),
+    ("reverse", "matrix.reverse"),
+    ("sort", "matrix.sort"),
+    ("median", "matrix.median"),
+    ("mode", "matrix.mode"),
+    ("trace", "matrix.trace"),
+    ("det", "matrix.det"),
+    ("inv", "matrix.inv"),
+    ("pinv", "matrix.pinv"),
+    ("rank", "matrix.rank"),
+    ("kron", "matrix.kron"),
+    ("pow", "matrix.pow"),
 ];
 
 /// Resolve a receiver member (`m.get`) to its builtin tag (`matrix.get`).
@@ -164,6 +203,237 @@ impl Matrix {
             }
         }
         true
+    }
+
+    // ── row / column mutation (slice 35a) ───────────────────────────────
+
+    /// Insert `row` at `index`, appending when `index` is `None` or past the
+    /// end. A 0x0 matrix adopts `row.len()` columns (PYNE `Matrix.add_row`).
+    fn add_row(&mut self, row: Vec<Value>, index: Option<i64>) -> Result<(), String> {
+        if self.rows == 0 && self.cols == 0 {
+            self.cols = row.len();
+        } else if row.len() != self.cols {
+            return Err(format!(
+                "Row size {} != matrix columns {}",
+                row.len(),
+                self.cols
+            ));
+        }
+        match index {
+            Some(i) if i < 0 => return Err(format!("Row index {i} out of range")),
+            Some(i) if (i as usize) < self.rows => {
+                let at = i as usize * self.cols;
+                let tail = self.data.split_off(at);
+                self.data.extend(row);
+                self.data.extend(tail);
+            }
+            _ => self.data.extend(row),
+        }
+        self.rows += 1;
+        Ok(())
+    }
+
+    /// Insert `col` at `index`, appending when `index` is `None` or past the
+    /// end. A 0x0 matrix becomes `col.len()`x1 (PYNE `Matrix.add_col`).
+    fn add_col(&mut self, col: Vec<Value>, index: Option<i64>) -> Result<(), String> {
+        if self.rows == 0 && self.cols == 0 {
+            self.rows = col.len();
+            self.cols = usize::from(!col.is_empty());
+            self.data = col;
+            return Ok(());
+        }
+        if col.len() != self.rows {
+            return Err(format!(
+                "Column size {} != matrix rows {}",
+                col.len(),
+                self.rows
+            ));
+        }
+        let at = match index {
+            Some(i) if i < 0 => return Err(format!("Column index {i} out of range")),
+            Some(i) => (i as usize).min(self.cols),
+            None => self.cols,
+        };
+        let cols = self.cols;
+        let mut data = Vec::with_capacity(self.rows * (cols + 1));
+        for (r, value) in col.into_iter().enumerate() {
+            let start = r * cols;
+            data.extend_from_slice(&self.data[start..start + at]);
+            data.push(value);
+            data.extend_from_slice(&self.data[start + at..start + cols]);
+        }
+        self.data = data;
+        self.cols += 1;
+        Ok(())
+    }
+
+    fn remove_row(&mut self, index: i64) -> Result<(), String> {
+        if index < 0 || index as usize >= self.rows {
+            return Err(format!("Row index {index} out of range"));
+        }
+        let at = index as usize * self.cols;
+        self.data.drain(at..at + self.cols);
+        self.rows -= 1;
+        Ok(())
+    }
+
+    fn remove_col(&mut self, index: i64) -> Result<(), String> {
+        if index < 0 || index as usize >= self.cols {
+            return Err(format!("Column index {index} out of range"));
+        }
+        let col = index as usize;
+        for r in (0..self.rows).rev() {
+            self.data.remove(r * self.cols + col);
+        }
+        self.cols -= 1;
+        Ok(())
+    }
+
+    fn swap_rows(&mut self, r1: i64, r2: i64) -> Result<(), String> {
+        if r1 < 0 || r2 < 0 || r1 as usize >= self.rows || r2 as usize >= self.rows {
+            return Err(format!("Row index out of range: {r1}, {r2}"));
+        }
+        let (a, b) = (r1 as usize * self.cols, r2 as usize * self.cols);
+        for c in 0..self.cols {
+            self.data.swap(a + c, b + c);
+        }
+        Ok(())
+    }
+
+    fn swap_cols(&mut self, c1: i64, c2: i64) -> Result<(), String> {
+        if c1 < 0 || c2 < 0 || c1 as usize >= self.cols || c2 as usize >= self.cols {
+            return Err(format!("Column index out of range: {c1}, {c2}"));
+        }
+        let (a, b) = (c1 as usize, c2 as usize);
+        for r in 0..self.rows {
+            self.data.swap(r * self.cols + a, r * self.cols + b);
+        }
+        Ok(())
+    }
+
+    /// Reverse element order: row order first, then each row (PYNE
+    /// `matrix.reverse` — a 180° rotation of the grid).
+    fn reverse(&mut self) {
+        if self.cols == 0 {
+            return;
+        }
+        for r in 0..self.rows / 2 {
+            let (a, b) = (r * self.cols, (self.rows - 1 - r) * self.cols);
+            for c in 0..self.cols {
+                self.data.swap(a + c, b + c);
+            }
+        }
+        for r in 0..self.rows {
+            let start = r * self.cols;
+            self.data[start..start + self.cols].reverse();
+        }
+    }
+
+    /// Sort rows by the cell in `column`; `na` rows always sort last (PYNE
+    /// `matrix.sort`), `reverse` flips the non-`na` order.
+    fn sort_rows(&mut self, column: usize, reverse: bool, field: Option<&Value>) {
+        if self.rows == 0 || self.cols == 0 {
+            return;
+        }
+        let cols = self.cols;
+        let mut rows: Vec<Vec<Value>> = (0..self.rows)
+            .map(|r| self.data[r * cols..(r + 1) * cols].to_vec())
+            .collect();
+        rows.sort_by(|a, b| {
+            super::builtins::array_sort_cmp(&a[column], &b[column], field, reverse)
+        });
+        self.data = rows.into_iter().flatten().collect();
+    }
+
+    /// Half-open `[from_row, to_row) × [from_col, to_col)` copy.
+    fn submatrix(&self, from_row: usize, to_row: usize, from_col: usize, to_col: usize) -> Self {
+        let mut out = Self::new(to_row - from_row, to_col - from_col, Value::Na);
+        for (i, r) in (from_row..to_row).enumerate() {
+            for (j, c) in (from_col..to_col).enumerate() {
+                out.set(i, j, self.get(r, c).clone());
+            }
+        }
+        out
+    }
+
+    /// Same cells, new shape (row-major order preserved).
+    fn reshape(&self, rows: usize, cols: usize) -> Result<Self, String> {
+        if rows.saturating_mul(cols) != self.elements_count() {
+            return Err(format!(
+                "Cannot reshape {} elements to {rows}x{cols}",
+                self.elements_count()
+            ));
+        }
+        let mut out = Self::new(rows, cols, Value::Na);
+        out.data = self.data.clone();
+        Ok(out)
+    }
+
+    /// `axis == 0` stacks rows (column counts must match); `axis == 1`
+    /// stacks columns (row counts must match). The dispatch rejects other
+    /// axes rather than silently treating them as columns.
+    fn concat(&self, other: &Self, axis: i64) -> Result<Self, String> {
+        if axis == 0 {
+            if self.cols != other.cols {
+                return Err("Column count must match for row concatenation".into());
+            }
+            let mut out = Self::new(self.rows + other.rows, self.cols, Value::Na);
+            out.data = self.data.clone();
+            out.data.extend(other.data.iter().cloned());
+            Ok(out)
+        } else {
+            if self.rows != other.rows {
+                return Err("Row count must match for column concatenation".into());
+            }
+            let mut out = Self::new(self.rows, self.cols + other.cols, Value::Na);
+            for r in 0..self.rows {
+                for c in 0..self.cols {
+                    out.set(r, c, self.get(r, c).clone());
+                }
+                for c in 0..other.cols {
+                    out.set(r, self.cols + c, other.get(r, c).clone());
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    fn median(&self) -> Option<f64> {
+        let mut vals: Vec<f64> = numeric_cells(self).collect();
+        if vals.is_empty() {
+            return None;
+        }
+        vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let n = vals.len();
+        Some(if n % 2 == 1 {
+            vals[n / 2]
+        } else {
+            (vals[n / 2 - 1] + vals[n / 2]) / 2.0
+        })
+    }
+
+    /// Most common cell, first-seen winning ties (PYNE `Counter.most_common`).
+    fn mode(&self) -> Value {
+        let mut counts: Vec<(Value, usize)> = Vec::new();
+        for cell in self.cells() {
+            match counts.iter_mut().find(|(v, _)| cell_eq(v, cell)) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((cell.clone(), 1)),
+            }
+        }
+        let mut best: Option<&(Value, usize)> = None;
+        for entry in &counts {
+            if best.is_none_or(|b| entry.1 > b.1) {
+                best = Some(entry);
+            }
+        }
+        best.map(|(v, _)| v.clone()).unwrap_or(Value::Na)
+    }
+
+    fn trace(&self) -> f64 {
+        (0..self.rows.min(self.cols))
+            .filter_map(|i| cell_f64(self.get(i, i)))
+            .sum()
     }
 }
 
@@ -361,6 +631,337 @@ fn scale_cell(cell: &Value, k: CellNum, span: Span) -> Result<Value, EvalError> 
 
 fn numeric_cells(m: &Matrix) -> impl Iterator<Item = f64> + '_ {
     m.cells().filter_map(cell_f64)
+}
+
+/// Cell equality for `matrix.mode`: `na` groups (PYNE stores `None` cells and
+/// `Counter` treats them as one key) and numbers compare by value, so `1` and
+/// `1.0` are the same key like Python's `Counter` (the engine's `Value::eq`
+/// keeps the types apart).
+fn cell_eq(a: &Value, b: &Value) -> bool {
+    if super::builtins::is_na_value(a) && super::builtins::is_na_value(b) {
+        return true;
+    }
+    match (cell_num(a), cell_num(b)) {
+        (Some(CellNum::I(x)), Some(CellNum::I(y))) => x == y,
+        (Some(x), Some(y)) => x.f() == y.f(),
+        (None, None) => a == b,
+        _ => false,
+    }
+}
+
+// ── linear-algebra kernels (slice 35a) ─────────────────────────────────
+
+/// Dense f64 view; non-numeric cells read as `0.0` (PYNE `_as_float_grid`).
+fn float_grid(m: &Matrix) -> Vec<Vec<f64>> {
+    (0..m.rows())
+        .map(|r| {
+            (0..m.cols())
+                .map(|c| cell_f64(m.get(r, c)).unwrap_or(0.0))
+                .collect()
+        })
+        .collect()
+}
+
+fn from_grid(grid: Vec<Vec<f64>>) -> Matrix {
+    let rows = grid.len();
+    let cols = if rows == 0 { 0 } else { grid[0].len() };
+    let mut out = Matrix::new(rows, cols, Value::Na);
+    for (r, row) in grid.into_iter().enumerate() {
+        for (c, x) in row.into_iter().enumerate() {
+            out.set(r, c, Value::Float(x));
+        }
+    }
+    out
+}
+
+fn identity_grid(n: usize) -> Vec<Vec<f64>> {
+    (0..n)
+        .map(|r| (0..n).map(|c| if r == c { 1.0 } else { 0.0 }).collect())
+        .collect()
+}
+
+fn matmul_grid(a: &[Vec<f64>], b: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let n = b.len();
+    let p = if n == 0 { 0 } else { b[0].len() };
+    let mut out = vec![vec![0.0; p]; a.len()];
+    for (i, row) in out.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate() {
+            let mut sum = 0.0;
+            for k in 0..n {
+                sum += a[i][k] * b[k][j];
+            }
+            *cell = sum;
+        }
+    }
+    out
+}
+
+/// LU determinant with partial pivoting; 0x0 → 1.0 (numpy convention).
+#[allow(clippy::needless_range_loop)] // two-row elimination needs both indices
+fn det_grid(mut a: Vec<Vec<f64>>) -> f64 {
+    let n = a.len();
+    if n == 0 {
+        return 1.0;
+    }
+    let mut det = 1.0;
+    for i in 0..n {
+        let mut pivot = i;
+        for r in i + 1..n {
+            if a[r][i].abs() > a[pivot][i].abs() {
+                pivot = r;
+            }
+        }
+        if a[pivot][i] == 0.0 {
+            return 0.0;
+        }
+        if pivot != i {
+            a.swap(pivot, i);
+            det = -det;
+        }
+        det *= a[i][i];
+        for r in i + 1..n {
+            let factor = a[r][i] / a[i][i];
+            if factor != 0.0 {
+                for c in i..n {
+                    a[r][c] -= factor * a[i][c];
+                }
+            }
+        }
+    }
+    det
+}
+
+/// Gauss-Jordan inverse with partial pivoting; `None` when singular.
+#[allow(clippy::needless_range_loop)] // row/row elimination keeps the index math legible
+fn inv_grid(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let n = a.len();
+    if n == 0 {
+        return Some(Vec::new());
+    }
+    let mut aug: Vec<Vec<f64>> = (0..n)
+        .map(|r| {
+            let mut row = a[r].clone();
+            row.extend((0..n).map(|c| if r == c { 1.0 } else { 0.0 }));
+            row
+        })
+        .collect();
+    let max_abs = a
+        .iter()
+        .flatten()
+        .fold(0.0f64, |scale, x| scale.max(x.abs()));
+    let tol = (max_abs * 1e-14).max(f64::MIN_POSITIVE);
+    let width = 2 * n;
+    for i in 0..n {
+        let mut pivot = i;
+        for r in i + 1..n {
+            if aug[r][i].abs() > aug[pivot][i].abs() {
+                pivot = r;
+            }
+        }
+        if aug[pivot][i].abs() <= tol {
+            return None;
+        }
+        aug.swap(pivot, i);
+        let lead = aug[i][i];
+        for cell in aug[i].iter_mut() {
+            *cell /= lead;
+        }
+        for r in 0..n {
+            if r == i {
+                continue;
+            }
+            let factor = aug[r][i];
+            if factor != 0.0 {
+                for c in 0..width {
+                    aug[r][c] -= factor * aug[i][c];
+                }
+            }
+        }
+    }
+    Some(aug.into_iter().map(|row| row[n..].to_vec()).collect())
+}
+
+/// Moore-Penrose pseudoinverse via one-sided Jacobi SVD.
+///
+/// Rotates the columns of `A` until pairwise orthogonal; the column norms are
+/// the singular values, the accumulated rotations give `V`, and `A V` gives
+/// `Σ U`. Singular values at or below `1e-15 * σmax` are dropped (numpy's
+/// default `rcond`), which is what makes rank-deficient input work.
+fn pinv_grid(a: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let m = a.len();
+    let n = if m == 0 { 0 } else { a[0].len() };
+    if m == 0 || n == 0 {
+        return Vec::new();
+    }
+    let mut u = a.to_vec();
+    let mut v = identity_grid(n);
+    for _ in 0..60 {
+        let mut off = 0.0f64;
+        for p in 0..n.saturating_sub(1) {
+            for q in p + 1..n {
+                let (mut alpha, mut beta, mut gamma) = (0.0f64, 0.0f64, 0.0f64);
+                for row in &u {
+                    alpha += row[p] * row[p];
+                    beta += row[q] * row[q];
+                    gamma += row[p] * row[q];
+                }
+                off += gamma * gamma;
+                if gamma == 0.0 || gamma.abs() <= 1e-16 * (alpha * beta).sqrt() {
+                    continue;
+                }
+                let zeta = (beta - alpha) / (2.0 * gamma);
+                let t = if zeta >= 0.0 {
+                    1.0 / (zeta + (1.0 + zeta * zeta).sqrt())
+                } else {
+                    -1.0 / (-zeta + (1.0 + zeta * zeta).sqrt())
+                };
+                let c = 1.0 / (1.0 + t * t).sqrt();
+                let s = c * t;
+                for row in u.iter_mut() {
+                    let (up, uq) = (row[p], row[q]);
+                    row[p] = c * up - s * uq;
+                    row[q] = s * up + c * uq;
+                }
+                for row in v.iter_mut() {
+                    let (vp, vq) = (row[p], row[q]);
+                    row[p] = c * vp - s * vq;
+                    row[q] = s * vp + c * vq;
+                }
+            }
+        }
+        if off <= 1e-30 {
+            break;
+        }
+    }
+    let sigma: Vec<f64> = (0..n)
+        .map(|j| (0..m).map(|r| u[r][j] * u[r][j]).sum::<f64>().sqrt())
+        .collect();
+    let sigma_max = sigma.iter().cloned().fold(0.0f64, f64::max);
+    let cutoff = sigma_max * 1e-15;
+    let mut out = vec![vec![0.0; m]; n];
+    for k in 0..n {
+        if sigma[k] <= cutoff {
+            continue;
+        }
+        let scale = 1.0 / (sigma[k] * sigma[k]);
+        for (i, row) in out.iter_mut().enumerate() {
+            let vik = v[i][k] * scale;
+            for (j, cell) in row.iter_mut().enumerate() {
+                *cell += vik * u[j][k];
+            }
+        }
+    }
+    out
+}
+
+/// Row-echelon rank with numpy's `max(m, n) * eps * max|a|` tolerance.
+#[allow(clippy::needless_range_loop)] // row/row elimination keeps the index math legible
+fn rank_grid(mut a: Vec<Vec<f64>>, rows: usize, cols: usize) -> usize {
+    if rows == 0 || cols == 0 {
+        return 0;
+    }
+    let max_abs = a
+        .iter()
+        .flatten()
+        .fold(0.0f64, |scale, x| scale.max(x.abs()));
+    if max_abs == 0.0 {
+        return 0;
+    }
+    let tol = max_abs * rows.max(cols) as f64 * f64::EPSILON;
+    let mut rank = 0;
+    let mut pivot_row = 0;
+    for col in 0..cols {
+        let mut pivot = pivot_row;
+        for r in pivot_row + 1..rows {
+            if a[r][col].abs() > a[pivot][col].abs() {
+                pivot = r;
+            }
+        }
+        if a[pivot][col].abs() <= tol {
+            continue;
+        }
+        a.swap(pivot, pivot_row);
+        let lead = a[pivot_row][col];
+        for r in 0..rows {
+            if r == pivot_row {
+                continue;
+            }
+            let factor = a[r][col] / lead;
+            if factor != 0.0 {
+                for c in col..cols {
+                    a[r][c] -= factor * a[pivot_row][c];
+                }
+            }
+        }
+        rank += 1;
+        pivot_row += 1;
+        if pivot_row == rows {
+            break;
+        }
+    }
+    rank
+}
+
+/// Binary exponentiation on a square grid; `n == 0` is the identity.
+fn pow_grid(a: &[Vec<f64>], n: u64) -> Vec<Vec<f64>> {
+    let mut result = identity_grid(a.len());
+    let mut base = a.to_vec();
+    let mut e = n;
+    while e > 0 {
+        if e & 1 == 1 {
+            result = matmul_grid(&result, &base);
+        }
+        e >>= 1;
+        if e > 0 {
+            base = matmul_grid(&base, &base);
+        }
+    }
+    result
+}
+
+/// Kronecker product; empty operands keep their zero dimension.
+fn kron_grid(a: &Matrix, b: &Matrix) -> Matrix {
+    let (ar, ac) = (a.rows(), a.cols());
+    let (br, bc) = (b.rows(), b.cols());
+    let mut out = Matrix::new(ar * br, ac * bc, Value::Na);
+    for i in 0..ar {
+        for j in 0..ac {
+            let x = cell_f64(a.get(i, j)).unwrap_or(0.0);
+            for k in 0..br {
+                for l in 0..bc {
+                    let y = cell_f64(b.get(k, l)).unwrap_or(0.0);
+                    out.set(i * br + k, j * bc + l, Value::Float(x * y));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Integer argument that PYNE's `_expect_int` rejects `na` for (indices in
+/// mutation/linear-algebra calls, as opposed to the soft accessors).
+fn required_int(v: &Value, what: &str, span: Span) -> Result<i64, EvalError> {
+    int_arg(v, what, span)?
+        .ok_or_else(|| EvalError::at(span, format!("{what} must be int (got na)")))
+}
+
+/// Optional index: absent or `na` falls back to `default` (PYNE's
+/// `x if len > i and x is not None else default`).
+fn optional_int(v: Option<&Value>, default: i64, what: &str, span: Span) -> Result<i64, EvalError> {
+    match v {
+        None => Ok(default),
+        Some(v) => Ok(int_arg(v, what, span)?.unwrap_or(default)),
+    }
+}
+
+fn array_arg(v: &Value, what: &str, span: Span) -> Result<Vec<Value>, EvalError> {
+    match v {
+        Value::Array(items) => Ok(items.borrow().clone()),
+        other => Err(EvalError::at(
+            span,
+            format!("{what}: expected an array, got {}", super::type_name(other)),
+        )),
+    }
 }
 
 fn check_fill_arity(args: &[Value], span: Span) -> Result<(), EvalError> {
@@ -653,6 +1254,281 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
                     .collect()
             };
             Ok(Value::Array(Rc::new(RefCell::new(cells))))
+        }
+        // ── slice 35a: row / column mutation ────────────────────────────
+        "add_row" => {
+            arity("matrix.add_row", args, 1, 3, span)?;
+            let m = expect_matrix(&args[0], "matrix.add_row", span)?;
+            let (index, data): (Option<i64>, Option<Vec<Value>>) = match args.len() {
+                1 => (None, None),
+                2 => match &args[1] {
+                    Value::Array(items) => (None, Some(items.borrow().clone())),
+                    other => (Some(required_int(other, "matrix.add_row row", span)?), None),
+                },
+                _ => (
+                    Some(required_int(&args[1], "matrix.add_row row", span)?),
+                    Some(array_arg(&args[2], "matrix.add_row", span)?),
+                ),
+            };
+            let mut m = m.borrow_mut();
+            let row = data.unwrap_or_else(|| vec![Value::Na; m.cols()]);
+            m.add_row(row, index)
+                .map_err(|e| EvalError::at(span, format!("matrix.add_row: {e}")))?;
+            Ok(Value::Na)
+        }
+        "add_col" => {
+            arity("matrix.add_col", args, 1, 3, span)?;
+            let m = expect_matrix(&args[0], "matrix.add_col", span)?;
+            let (index, data): (Option<i64>, Option<Vec<Value>>) = match args.len() {
+                1 => (None, None),
+                2 => match &args[1] {
+                    Value::Array(items) => (None, Some(items.borrow().clone())),
+                    other => (
+                        Some(required_int(other, "matrix.add_col column", span)?),
+                        None,
+                    ),
+                },
+                _ => (
+                    Some(required_int(&args[1], "matrix.add_col column", span)?),
+                    Some(array_arg(&args[2], "matrix.add_col", span)?),
+                ),
+            };
+            let mut m = m.borrow_mut();
+            let col = data.unwrap_or_else(|| vec![Value::Na; m.rows()]);
+            m.add_col(col, index)
+                .map_err(|e| EvalError::at(span, format!("matrix.add_col: {e}")))?;
+            Ok(Value::Na)
+        }
+        "remove_row" => {
+            arity("matrix.remove_row", args, 2, 2, span)?;
+            let m = expect_matrix(&args[0], "matrix.remove_row", span)?;
+            let index = required_int(&args[1], "matrix.remove_row index", span)?;
+            m.borrow_mut()
+                .remove_row(index)
+                .map_err(|e| EvalError::at(span, format!("matrix.remove_row: {e}")))?;
+            Ok(Value::Na)
+        }
+        "remove_col" => {
+            arity("matrix.remove_col", args, 2, 2, span)?;
+            let m = expect_matrix(&args[0], "matrix.remove_col", span)?;
+            let index = required_int(&args[1], "matrix.remove_col index", span)?;
+            m.borrow_mut()
+                .remove_col(index)
+                .map_err(|e| EvalError::at(span, format!("matrix.remove_col: {e}")))?;
+            Ok(Value::Na)
+        }
+        "swap_rows" => {
+            arity("matrix.swap_rows", args, 3, 3, span)?;
+            let m = expect_matrix(&args[0], "matrix.swap_rows", span)?;
+            let r1 = required_int(&args[1], "matrix.swap_rows row1", span)?;
+            let r2 = required_int(&args[2], "matrix.swap_rows row2", span)?;
+            m.borrow_mut()
+                .swap_rows(r1, r2)
+                .map_err(|e| EvalError::at(span, format!("matrix.swap_rows: {e}")))?;
+            Ok(Value::Na)
+        }
+        "swap_columns" => {
+            arity("matrix.swap_columns", args, 3, 3, span)?;
+            let m = expect_matrix(&args[0], "matrix.swap_columns", span)?;
+            let c1 = required_int(&args[1], "matrix.swap_columns col1", span)?;
+            let c2 = required_int(&args[2], "matrix.swap_columns col2", span)?;
+            m.borrow_mut()
+                .swap_cols(c1, c2)
+                .map_err(|e| EvalError::at(span, format!("matrix.swap_columns: {e}")))?;
+            Ok(Value::Na)
+        }
+        // ── slice 35a: shape ────────────────────────────────────────────
+        "reshape" => {
+            arity("matrix.reshape", args, 3, 3, span)?;
+            let m = expect_matrix(&args[0], "matrix.reshape", span)?;
+            let rows = required_int(&args[1], "matrix.reshape rows", span)?;
+            let cols = required_int(&args[2], "matrix.reshape columns", span)?;
+            if rows < 0 || cols < 0 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "matrix.reshape: rows and columns must be non-negative, got {rows}x{cols}"
+                    ),
+                ));
+            }
+            let out = m
+                .borrow()
+                .reshape(rows as usize, cols as usize)
+                .map_err(|e| EvalError::at(span, format!("matrix.reshape: {e}")))?;
+            Ok(Value::Matrix(Rc::new(RefCell::new(out))))
+        }
+        "concat" => {
+            arity("matrix.concat", args, 2, 3, span)?;
+            let a = expect_matrix(&args[0], "matrix.concat", span)?;
+            let b = expect_matrix(&args[1], "matrix.concat", span)?;
+            let axis = match args.get(2) {
+                None => 0,
+                Some(v) => required_int(v, "matrix.concat axis", span)?,
+            };
+            if axis != 0 && axis != 1 {
+                return Err(EvalError::at(
+                    span,
+                    format!("matrix.concat: axis must be 0 (rows) or 1 (columns), got {axis}"),
+                ));
+            }
+            let out = a
+                .borrow()
+                .concat(&b.borrow(), axis)
+                .map_err(|e| EvalError::at(span, format!("matrix.concat: {e}")))?;
+            Ok(Value::Matrix(Rc::new(RefCell::new(out))))
+        }
+        "submatrix" => {
+            arity("matrix.submatrix", args, 1, 5, span)?;
+            let m = expect_matrix(&args[0], "matrix.submatrix", span)?;
+            let m = m.borrow();
+            let from_row = optional_int(args.get(1), 0, "matrix.submatrix from_row", span)?;
+            let to_row = optional_int(
+                args.get(2),
+                m.rows() as i64,
+                "matrix.submatrix to_row",
+                span,
+            )?;
+            let from_col = optional_int(args.get(3), 0, "matrix.submatrix from_col", span)?;
+            let to_col = optional_int(
+                args.get(4),
+                m.cols() as i64,
+                "matrix.submatrix to_col",
+                span,
+            )?;
+            let (rows, cols) = (m.rows() as i64, m.cols() as i64);
+            if !(0 <= from_row && from_row <= to_row && to_row <= rows) {
+                return Err(EvalError::at(
+                    span,
+                    format!("matrix.submatrix: invalid row range {from_row}:{to_row}"),
+                ));
+            }
+            if !(0 <= from_col && from_col <= to_col && to_col <= cols) {
+                return Err(EvalError::at(
+                    span,
+                    format!("matrix.submatrix: invalid column range {from_col}:{to_col}"),
+                ));
+            }
+            let out = m.submatrix(
+                from_row as usize,
+                to_row as usize,
+                from_col as usize,
+                to_col as usize,
+            );
+            Ok(Value::Matrix(Rc::new(RefCell::new(out))))
+        }
+        "reverse" => {
+            arity("matrix.reverse", args, 1, 1, span)?;
+            let m = expect_matrix(&args[0], "matrix.reverse", span)?;
+            m.borrow_mut().reverse();
+            Ok(Value::Na)
+        }
+        "sort" => {
+            arity("matrix.sort", args, 1, 4, span)?;
+            let m = expect_matrix(&args[0], "matrix.sort", span)?;
+            let column = optional_int(args.get(1), 0, "matrix.sort column", span)?;
+            let reverse = args
+                .get(2)
+                .is_some_and(super::builtins::array_is_descending);
+            let field = args.get(3).cloned();
+            let mut m = m.borrow_mut();
+            if m.rows() > 0 && (column < 0 || column as usize >= m.cols()) {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "matrix.sort: column index {column} out of range (columns {})",
+                        m.cols()
+                    ),
+                ));
+            }
+            m.sort_rows(column.max(0) as usize, reverse, field.as_ref());
+            Ok(Value::Na)
+        }
+        // ── slice 35a: statistics ───────────────────────────────────────
+        "median" => {
+            arity("matrix.median", args, 1, 1, span)?;
+            let m = expect_matrix(&args[0], "matrix.median", span)?;
+            Ok(match m.borrow().median() {
+                Some(x) => Value::Float(x),
+                None => Value::Na,
+            })
+        }
+        "mode" => {
+            arity("matrix.mode", args, 1, 1, span)?;
+            let m = expect_matrix(&args[0], "matrix.mode", span)?;
+            Ok(m.borrow().mode())
+        }
+        "trace" => {
+            arity("matrix.trace", args, 1, 1, span)?;
+            let m = expect_matrix(&args[0], "matrix.trace", span)?;
+            Ok(Value::Float(m.borrow().trace()))
+        }
+        // ── slice 35a: linear algebra ───────────────────────────────────
+        "det" => {
+            arity("matrix.det", args, 1, 1, span)?;
+            let m = expect_matrix(&args[0], "matrix.det", span)?;
+            let m = m.borrow();
+            if !m.is_square() {
+                return Err(EvalError::at(span, "matrix.det requires a square matrix"));
+            }
+            Ok(Value::Float(det_grid(float_grid(&m))))
+        }
+        "inv" => {
+            arity("matrix.inv", args, 1, 1, span)?;
+            let m = expect_matrix(&args[0], "matrix.inv", span)?;
+            let m = m.borrow();
+            if !m.is_square() {
+                return Err(EvalError::at(span, "matrix.inv requires a square matrix"));
+            }
+            let out = inv_grid(&float_grid(&m)).ok_or_else(|| {
+                EvalError::at(span, "matrix.inv: matrix is singular (not invertible)")
+            })?;
+            Ok(Value::Matrix(Rc::new(RefCell::new(from_grid(out)))))
+        }
+        "pinv" => {
+            arity("matrix.pinv", args, 1, 1, span)?;
+            let m = expect_matrix(&args[0], "matrix.pinv", span)?;
+            let m = m.borrow();
+            // The pseudoinverse is n x m; an empty operand keeps both dims.
+            if m.rows() == 0 || m.cols() == 0 {
+                return Ok(Value::Matrix(Rc::new(RefCell::new(Matrix::new(
+                    m.cols(),
+                    m.rows(),
+                    Value::Na,
+                )))));
+            }
+            let out = pinv_grid(&float_grid(&m));
+            Ok(Value::Matrix(Rc::new(RefCell::new(from_grid(out)))))
+        }
+        "rank" => {
+            arity("matrix.rank", args, 1, 1, span)?;
+            let m = expect_matrix(&args[0], "matrix.rank", span)?;
+            let m = m.borrow();
+            let rank = rank_grid(float_grid(&m), m.rows(), m.cols());
+            Ok(Value::Int(rank as i64))
+        }
+        "kron" => {
+            arity("matrix.kron", args, 2, 2, span)?;
+            let a = expect_matrix(&args[0], "matrix.kron", span)?;
+            let b = expect_matrix(&args[1], "matrix.kron", span)?;
+            let out = kron_grid(&a.borrow(), &b.borrow());
+            Ok(Value::Matrix(Rc::new(RefCell::new(out))))
+        }
+        "pow" => {
+            arity("matrix.pow", args, 2, 2, span)?;
+            let m = expect_matrix(&args[0], "matrix.pow", span)?;
+            let n = required_int(&args[1], "matrix.pow exponent", span)?;
+            if n < 0 {
+                return Err(EvalError::at(
+                    span,
+                    "matrix.pow exponent must be non-negative",
+                ));
+            }
+            let m = m.borrow();
+            if !m.is_square() {
+                return Err(EvalError::at(span, "matrix.pow requires a square matrix"));
+            }
+            let out = pow_grid(&float_grid(&m), n as u64);
+            Ok(Value::Matrix(Rc::new(RefCell::new(from_grid(out)))))
         }
         other => Err(EvalError::at(
             span,
