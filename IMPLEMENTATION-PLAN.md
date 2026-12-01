@@ -16,13 +16,13 @@ Non-goals: bit-exact reproduction of PYNE internals (e.g. its Python object mode
 | Measure | Value |
 |---|---|
 | PYNE registered builtins (pynescript 0.7.6, `BuiltinEvaluator._build_builtin_map()`) | 942 |
-| Implemented | **942 (all 942 PYNE 0.7.6 names; slices through 39a/39b/39c)**, includes `time` as a bar-seeded series global |
+| Implemented | **942 (all 942 PYNE 0.7.6 names; slices through 40a/40b/40c — implementation, not just presence: strategy semantics, IR `legacy.*`, IR `enum`/`export type`/for-in)**, includes `time` as a bar-seeded series global |
 | Stub | 0 |
 | Missing (phased 1–7) | **0** |
 | Host-dependent | 0 — provider/record implementations, not stubs (owner ruling 2026-12-01) |
 | Out of scope | 0 — owner ruling 2026-12-01: all 942 names are in scope; the 116 formerly-`out_of_scope` and 25 formerly-`host_dependent` names are plain `missing` and phased |
 | Check: 942 + 0 + 0 + 0 + 0 = 942 | machine-checked by `parity_manifest.py --check` |
-| Test suite | `cargo test` 2995 passed/0 failed; `--all-features` 3066/0/3 ignored (timing gates) |
+| Test suite | `cargo test` 3042 passed/0 failed; `--all-features` 3113/0/3 ignored (timing gates) |
 | Smoke corpus | not runnable here (`/tmp/pyne-libs` absent); last recorded 19/20 |
 
 Verification gates that must stay green on every slice:
@@ -163,6 +163,9 @@ Acceptance: record-model parity with line/label/table discipline (records in `Ev
 | 34 | **39a (delivered 2026-12-01, cherry-picked `b30ba89`)** | the last 17 `ta.*` names (`bid_ask_imbalance`, `breakout_detection`, `contrarian_signal`, `correlation_filter`, `divergence_detector`, `economic_impact_score`, `employment_cycle_indicator`, `gdp_growth_proxy`, `inflation_proxy_indicator`, `intelligent_strategy_synthesizer`, `momentum_divergence`, `multi_timeframe_signal`, `signal_confluence`, `spread_analysis`, `volume_profile_high`, `volume_profile_low`, `volume_weighted_momentum`) — **ta.* complete (165/165)** | both engines; `tests/eval_ta_39a.rs` |
 | 35 | **39c (delivered 2026-12-01, cherry-picked `193f761`)** | the last `matrix.*` members (`avg_row`/`avg_col`/`max_row`/`max_col`/`min_row`/`min_col`, `copy_row`/`col`, `fill_row`/`col`/`fill_diagonal`, `reverse_rows`/`reverse_cols`, `sort_indices`, `mode_all`/`mode_col`/`mode_row`, `eigenvalues`/`eigenvectors` — matrix 74/74) and the last `ticker.*` names (`inherit`, `modify`, `new`, `standard` — 9/9) | both engines; `tests/eval_matrix_39c.rs`, `tests/eval_ticker_39c.rs` |
 | 36 | **39b (delivered 2026-12-01, cherry-picked `dba7805`)** | the last 22 bare names (incl. `offset`, `max_bars_back`, `plotarrow`, and the PYNE extension heuristics) — **bare namespace complete (240/240)** | both engines; `tests/eval_legacy_39b.rs` |
+| 37 | **40a (delivered 2026-12-01, cherry-picked `edaaafa`)** | IR `legacy.*` lowering — `legacy::call` dispatched from IR `CallDyn` (same span-keyed state/memo as the interpreter); `tests/ir_legacy_40a.rs` | both engines; IR ⊂ parity |
+| 38 | **40b (delivered 2026-12-01, cherry-picked `e33c8bc`)** | strategy order surface completed: `entry` `limit`/`stop`/`qty_percent`, `exit` `limit`/`stop`/`trail_price`/`trail_points`/`trail_offset`, commission (`percent`/`cash_per_contract`/`cash_per_order`, entry+exit), `slippage` ticks, `margin_long`/`margin_short` → `leverage`/`capital_held`/`margin_liquidation_price`, exit brackets OCA-cancel; per-leg entry commission | both engines; `tests/eval_strategy_40b.rs` |
+| 39 | **40c (delivered 2026-12-01, cherry-picked `c4548e3`)** | IR `enum` declarations + member access, `export type`, `for…in` `[index, value]` destructuring with `break`/`continue` (non-array iterables are a runtime error, matching the interpreter) | both engines; `tests/ir_language_40c.rs` |
 | 9 | 30b | strategy Wave 3b: `closedtrades.*`/`opentrades.*` accessors (~18 names) | both engines |
 | 10 | 30c | strategy Wave 3c: aggregates (`avg_trade*`, `grossprofit*`, `grossloss*`, `netprofit_percent`, `max_drawdown*`, `max_runup*`, `leverage`) | both engines |
 
@@ -172,6 +175,7 @@ Not met yet. Required: (1) Phases 1, 2, 4 complete, 3 complete or explicitly des
 
 ## Changelog
 
+- 2026-12-01: 40a (`edaaafa`) gave the IR a `legacy.*` lowering (`legacy::call` shared with the interpreter); 40b (`e33c8bc`) completed the strategy order surface (`entry`/`exit` limit/stop/trail, `qty_percent`, commissions/slippage/margin, OCA-cancel brackets); 40c (`c4548e3`) added IR `enum` declarations, `export type`, and `[index, value]` for-in destructuring. Manifest unchanged: **942/942/0/0/0**; remaining work is semantic, not coverage (IR/JIT tier-1 limits, `process_orders_on_close`, OCA spanning exit/raw, margin-call, smoke corpus re-run). Tests: 3042 default / 3113 `--all-features` (3 ignored timing gates).
 - 2026-12-01: **942/942 completion.** 39a (`b30ba89`) closed the last 17 `ta.*` names; 39c (`193f761`) closed `matrix.*` (74/74) and `ticker.*` (9/9); 39b (`dba7805`) closed the last 22 bare names. Manifest: **942 implemented / 0 stubs / 0 missing / 0 host_dependent / 0 out_of_scope** — every registered PYNE 0.7.6 name resolves. Remaining work is semantic, not coverage: IR `legacy.*` lowering, `enum`/`export type`/for-in destructuring in the IR, strategy `exit` limit/stop/trailing semantics, commissions/slippage/margin, and host-wire-up of the alert/log/footprint record surfaces. Tests: 2995 default / 3066 `--all-features` (3 ignored timing gates).
 - 2026-12-01: 38a (`d293501`) delivered 18 PYNE-extension `ta.*` names; 38b (`69fee595`) delivered 22 bare extension names as PYNE-parity bare legacy heuristics; 38c (`744bb53`) completed the drawing surface (13 `array.new_*` object constructors, `line.*`/`label.*`/`table.*`; `line`/`label`/`table`/`array` all complete). Manifest: **880 implemented / 0 stubs / 62 missing / 0 host_dependent / 0 out_of_scope** (+63 from `missing`). Tests: 2909 default / 2980 `--all-features` (3 ignored timing gates).
 - 2026-12-01: 37a (`8ece1a5`) delivered 20 PYNE-extension `ta.*` names; 37b (`6baf865`) delivered 20 bare extension names as PYNE-parity legacy heuristics; 37c (`4b96dcd`) delivered the host provider surface (`alert`/`log.*`/`footprint.*`/`volume_row.*` + `request.footprint`; PYNE-parity zero-arg `alert()` soft no-op). Manifest: **817 implemented / 0 stubs / 125 missing / 0 host_dependent / 0 out_of_scope** (+64 from `missing`; the `alert` registry name is implemented once and counted once — 20+20+24 new). Tests: 2828 default / 2899 `--all-features` (3 ignored timing gates).
