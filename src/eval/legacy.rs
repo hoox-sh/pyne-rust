@@ -82,6 +82,36 @@
 //! - `expected_value(returns, probabilities)` = `sum(r*p) / sum(p)` over the
 //!   two arrays; mismatched lengths are a spanned error, zero total → `0.0`.
 //!
+//! Batch 4 adds the documented re-adjudicated trio and nine real legacy
+//! indicators that were still missing (see the per-function doc comments):
+//!
+//! - `stoch_smooth(period=14, smooth_k=3, smooth_d=3)`: Lane's slow
+//!   stochastic `[%K, %D]`, SMA-slowed (PYNE wrongly used `EMA(EMA)`).
+//! - `rsi_divergence(source, rsi_length=14, pivot_length=5)`: regular
+//!   price/RSI divergence on confirmed pivots (`-1` bearish, `1` bullish,
+//!   `0` none).
+//! - `momentum_divergence(source, momentum_length=10, pivot_length=5)`: the
+//!   same pivot engine on `ta.mom` (`source - source[n]`).
+//! - `fractal(period=2)`: Bill Williams fractal flags `[up, down]`.
+//! - `zigzag(deviation=5.0)`: percentage-deviation zigzag; the value is the
+//!   last confirmed swing price (staircase), `na` before the first reversal.
+//! - `engulfing()`: bullish/bearish engulfing `-1`/`0`/`1`.
+//! - `hammer()`: shape-only hammer `1.0`/`0.0`.
+//! - `inside_bar_pattern()`: inside bar `1.0`/`0.0`.
+//! - `double_top_bottom(tolerance=0.02, pivot_length=3)`: double top `-1`,
+//!   double bottom `1`, within a relative tolerance of the confirmed pivots.
+//! - `gap_detector()`: gap up `1`, gap down `-1`, else `0`.
+//! - `cumulative_delta()`: cumulative signed volume using the bar midpoint
+//!   (the OHLCV proxy from the parity survey; true delta needs bid/ask).
+//! - `atr_stop(multiplier=2.0, period=14)`: `[long_stop, short_stop]` =
+//!   `close -/+ multiplier * ta.atr(period)`.
+//!
+//! Two names the survey listed as candidates are **not** reimplemented here:
+//! `percentrank` and `pivot_point_levels` already resolve as bare aliases to
+//! `ta.percentrank` / `ta.pivot_point_levels` in `builtins.rs` + `ta.rs`, so a
+//! legacy copy would shadow working behaviour. The slot went to
+//! `cumulative_delta` and `atr_stop` instead.
+//!
 //! State is per call site, keyed by the call's span start (the same identity
 //! `ta.*` uses), and the per-bar memo mirrors `ta.rs`: a site evaluated twice
 //! in one bar returns the cached value without advancing state. The legacy
@@ -139,6 +169,18 @@ pub(crate) const LEGACY_NAMES: &[&str] = &[
     "kurtosis",
     "skewness",
     "expected_value",
+    "stoch_smooth",
+    "rsi_divergence",
+    "momentum_divergence",
+    "fractal",
+    "zigzag",
+    "engulfing",
+    "hammer",
+    "inside_bar_pattern",
+    "double_top_bottom",
+    "gap_detector",
+    "cumulative_delta",
+    "atr_stop",
 ];
 
 /// Tag for a bare legacy indicator (`"ao"` → `"legacy.ao"`), or `None`.
@@ -171,6 +213,18 @@ pub(crate) fn builtin_tag(name: &str) -> Option<&'static str> {
         "kurtosis" => "legacy.kurtosis",
         "skewness" => "legacy.skewness",
         "expected_value" => "legacy.expected_value",
+        "stoch_smooth" => "legacy.stoch_smooth",
+        "rsi_divergence" => "legacy.rsi_divergence",
+        "momentum_divergence" => "legacy.momentum_divergence",
+        "fractal" => "legacy.fractal",
+        "zigzag" => "legacy.zigzag",
+        "engulfing" => "legacy.engulfing",
+        "hammer" => "legacy.hammer",
+        "inside_bar_pattern" => "legacy.inside_bar_pattern",
+        "double_top_bottom" => "legacy.double_top_bottom",
+        "gap_detector" => "legacy.gap_detector",
+        "cumulative_delta" => "legacy.cumulative_delta",
+        "atr_stop" => "legacy.atr_stop",
         _ => unreachable!("LEGACY_NAMES and the tag table must stay in sync"),
     })
 }
@@ -251,6 +305,63 @@ pub(crate) enum LegacyState {
     Kurtosis { buf: VecDeque<f64> },
     /// `skewness`: source window of `period` samples.
     Skewness { buf: VecDeque<f64> },
+    /// `stoch_smooth`: paired high/low windows plus the `%K` and `%D` SMA legs.
+    StochSmooth {
+        highs: VecDeque<f64>,
+        lows: VecDeque<f64>,
+        k: TaState,
+        d: TaState,
+    },
+    /// `rsi_divergence`: Wilder RSI state plus the shared pivot ring.
+    RsiDivergence { rsi: TaState, track: PivotTrack },
+    /// `momentum_divergence`: source ring for `ta.mom` plus the pivot ring.
+    MomentumDivergence {
+        src_ring: VecDeque<f64>,
+        track: PivotTrack,
+    },
+    /// `fractal`: price-only pivot ring.
+    Fractal { track: PivotTrack },
+    /// `zigzag`: direction (`0` unknown, `1` up, `-1` down), the current
+    /// extreme and the last confirmed swing price (`NaN` until set).
+    Zigzag { dir: i8, extreme: f64, last: f64 },
+    /// `engulfing`: previous bar's open/close.
+    Engulfing {
+        prev_open: Option<f64>,
+        prev_close: Option<f64>,
+    },
+    /// `inside_bar_pattern`: previous bar's high/low.
+    InsideBar {
+        prev_high: Option<f64>,
+        prev_low: Option<f64>,
+    },
+    /// `double_top_bottom`: price-only pivot ring.
+    DoubleTopBottom { track: PivotTrack },
+    /// `gap_detector`: previous bar's high/low.
+    GapDetector {
+        prev_high: Option<f64>,
+        prev_low: Option<f64>,
+    },
+    /// `cumulative_delta`: running signed volume.
+    CumulativeDelta { cum: f64 },
+    /// `atr_stop`: Wilder ATR state over true range.
+    AtrStop { atr: TaState },
+}
+
+/// Shared pivot-confirmation ring for `fractal`, the two divergence detectors
+/// and `double_top_bottom`.
+///
+/// Each sample is `(high, low, oscillator)`; the oscillator is `0.0` for the
+/// price-only patterns. A pivot at the ring's centre is confirmed only when
+/// the ring holds `2*period + 1` samples, so a pivot is reported `period` bars
+/// after it occurs. Ties break the pivot (strict `>` / `<`), and any `na`
+/// high/low in the window suppresses the confirmation.
+#[derive(Debug, Default)]
+pub(crate) struct PivotTrack {
+    ring: VecDeque<(f64, f64, f64)>,
+    /// Most recent confirmed pivot high: `(price, oscillator)`.
+    last_high: Option<(f64, f64)>,
+    /// Most recent confirmed pivot low: `(price, oscillator)`.
+    last_low: Option<(f64, f64)>,
 }
 
 /// Entry point. `name` is the bare indicator name (`"ao"`, not `"legacy.ao"`).
@@ -304,6 +415,18 @@ fn dispatch(
         "kurtosis" => kurtosis(args, span, env, key),
         "skewness" => skewness(args, span, env, key),
         "expected_value" => expected_value(args, span),
+        "stoch_smooth" => stoch_smooth(args, span, env, key),
+        "rsi_divergence" => rsi_divergence(args, span, env, key),
+        "momentum_divergence" => momentum_divergence(args, span, env, key),
+        "fractal" => fractal(args, span, env, key),
+        "zigzag" => zigzag(args, span, env, key),
+        "engulfing" => engulfing(args, span, env, key),
+        "hammer" => hammer(args, span, env),
+        "inside_bar_pattern" => inside_bar_pattern(args, span, env, key),
+        "double_top_bottom" => double_top_bottom(args, span, env, key),
+        "gap_detector" => gap_detector(args, span, env, key),
+        "cumulative_delta" => cumulative_delta(args, span, env, key),
+        "atr_stop" => atr_stop(args, span, env, key),
         _ => Err(EvalError::at(
             span,
             format!("unknown legacy builtin `{name}`"),
@@ -1313,6 +1436,577 @@ fn expected_value(args: &[Value], span: Span) -> Result<Value, EvalError> {
     Ok(to_value(ev / total_prob))
 }
 
+// ─────────────────────── batch 4: patterns / divergence ───────────────────────
+
+/// `stoch_smooth(period=14, smooth_k=3, smooth_d=3)` = Lane's slow stochastic
+/// `[%K, %D]`.
+///
+/// Raw `%K = 100 * (close - lowest(low, period)) / (highest(high, period) -
+/// lowest(low, period))`; `%K = SMA(raw, smooth_k)`; `%D = SMA(%K, smooth_d)`.
+/// A flat high/low window (`highest == lowest`) yields raw `%K = 50.0`.
+///
+/// Returns `na` until the `period`-bar high/low window is full, then a
+/// two-element array whose components are `na` while their SMA legs warm up.
+/// An `na` close returns `na` without advancing the SMA legs.
+/// This is the documented slow stochastic; PYNE's `EMA(EMA(...))` is wrong.
+fn stoch_smooth(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 0, 3, "stoch_smooth", span)?;
+    let period = period_arg(args, 0, 14, "stoch_smooth", span)?;
+    let smooth_k = period_arg(args, 1, 3, "stoch_smooth", span)?;
+    let smooth_d = period_arg(args, 2, 3, "stoch_smooth", span)?;
+    if period == 0 || smooth_k == 0 || smooth_d == 0 {
+        return Ok(Value::Na);
+    }
+    let high = context_value(env, "high");
+    let low = context_value(env, "low");
+    let close = context_value(env, "close");
+    let mut st = env.legacy_state(key, || LegacyState::StochSmooth {
+        highs: VecDeque::new(),
+        lows: VecDeque::new(),
+        k: new_sma(),
+        d: new_sma(),
+    });
+    let LegacyState::StochSmooth { highs, lows, k, d } = &mut *st else {
+        unreachable!("legacy.stoch_smooth state must be StochSmooth")
+    };
+    push_window(highs, high, period);
+    push_window(lows, low, period);
+    if highs.len() < period || lows.len() < period {
+        return Ok(Value::Na);
+    }
+    let (Some(hh), Some(ll)) = (window_max(highs, period), window_min(lows, period)) else {
+        return Ok(Value::Na);
+    };
+    if close.is_nan() {
+        return Ok(Value::Na);
+    }
+    let raw = if hh == ll {
+        50.0
+    } else {
+        100.0 * (close - ll) / (hh - ll)
+    };
+    let k_v = ta::sma_step(k, raw, smooth_k);
+    let d_v = match &k_v {
+        Value::Float(f) => ta::sma_step(d, *f, smooth_d),
+        _ => Value::Na,
+    };
+    Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+        vec![k_v, d_v],
+    ))))
+}
+
+/// `rsi_divergence(source=close, rsi_length=14, pivot_length=5)` = regular
+/// price/RSI divergence on confirmed pivots.
+///
+/// A pivot is the centre of a symmetric `2*pivot_length + 1` window that is
+/// strictly the highest high (pivot high) or lowest low (pivot low). Bearish
+/// (`-1`): the new pivot high is above the previous pivot high while RSI is
+/// below its previous pivot-high value. Bullish (`1`): the new pivot low is
+/// below the previous pivot low while RSI is above its previous pivot-low
+/// value. Returns `na` until the pivot ring is full, then `-1`/`0`/`1`.
+fn rsi_divergence(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 0, 3, "rsi_divergence", span)?;
+    let src = match args.first() {
+        Some(v) => ta::src_val(v),
+        None => context_value(env, "close"),
+    };
+    let rsi_len = period_arg(args, 1, 14, "rsi_divergence", span)?;
+    let pivot = period_arg(args, 2, 5, "rsi_divergence", span)?;
+    if rsi_len == 0 || pivot == 0 {
+        return Ok(Value::Na);
+    }
+    let high = context_value(env, "high");
+    let low = context_value(env, "low");
+    let need = 2 * pivot + 1;
+    let mut st = env.legacy_state(key, || LegacyState::RsiDivergence {
+        rsi: new_rsi(),
+        track: PivotTrack::default(),
+    });
+    let LegacyState::RsiDivergence { rsi, track } = &mut *st else {
+        unreachable!("legacy.rsi_divergence state must be RsiDivergence")
+    };
+    let osc = match ta::rsi_step(rsi, src, rsi_len) {
+        Value::Float(f) => f,
+        _ => f64::NAN,
+    };
+    push_triple(&mut track.ring, (high, low, osc), need);
+    if track.ring.len() < need {
+        return Ok(Value::Na);
+    }
+    let Some((center, is_high, is_low)) = pivot_center(&track.ring, pivot) else {
+        return Ok(Value::Na);
+    };
+    let (ch, cl, co) = track.ring[center];
+    Ok(Value::Float(pivot_divergence_signal(
+        track, ch, cl, co, is_high, is_low,
+    )))
+}
+
+/// `momentum_divergence(source=close, momentum_length=10, pivot_length=5)` =
+/// the same pivot engine as [`rsi_divergence`] on `ta.mom`
+/// (`osc = source - source[momentum_length]`).
+fn momentum_divergence(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 0, 3, "momentum_divergence", span)?;
+    let src = match args.first() {
+        Some(v) => ta::src_val(v),
+        None => context_value(env, "close"),
+    };
+    let mom_len = period_arg(args, 1, 10, "momentum_divergence", span)?;
+    let pivot = period_arg(args, 2, 5, "momentum_divergence", span)?;
+    if mom_len == 0 || pivot == 0 {
+        return Ok(Value::Na);
+    }
+    let high = context_value(env, "high");
+    let low = context_value(env, "low");
+    let need = 2 * pivot + 1;
+    let mut st = env.legacy_state(key, || LegacyState::MomentumDivergence {
+        src_ring: VecDeque::new(),
+        track: PivotTrack::default(),
+    });
+    let LegacyState::MomentumDivergence { src_ring, track } = &mut *st else {
+        unreachable!("legacy.momentum_divergence state must be MomentumDivergence")
+    };
+    push_window(src_ring, src, mom_len + 1);
+    let osc = if src_ring.len() > mom_len {
+        let base = src_ring[src_ring.len() - 1 - mom_len];
+        if base.is_nan() || src.is_nan() {
+            f64::NAN
+        } else {
+            src - base
+        }
+    } else {
+        f64::NAN
+    };
+    push_triple(&mut track.ring, (high, low, osc), need);
+    if track.ring.len() < need {
+        return Ok(Value::Na);
+    }
+    let Some((center, is_high, is_low)) = pivot_center(&track.ring, pivot) else {
+        return Ok(Value::Na);
+    };
+    let (ch, cl, co) = track.ring[center];
+    Ok(Value::Float(pivot_divergence_signal(
+        track, ch, cl, co, is_high, is_low,
+    )))
+}
+
+/// Shared regular-divergence comparison for the two detectors. Updates the
+/// last confirmed pivots and returns `-1` (bearish), `1` (bullish) or `0`.
+fn pivot_divergence_signal(
+    track: &mut PivotTrack,
+    ch: f64,
+    cl: f64,
+    co: f64,
+    is_high: bool,
+    is_low: bool,
+) -> f64 {
+    let mut signal = 0.0;
+    if is_high && !co.is_nan() {
+        if let Some((ph, po)) = track.last_high {
+            if ch > ph && co < po {
+                signal = -1.0;
+            }
+        }
+        track.last_high = Some((ch, co));
+    }
+    if is_low && !co.is_nan() {
+        if let Some((pl, po)) = track.last_low {
+            if cl < pl && co > po {
+                signal = 1.0;
+            }
+        }
+        track.last_low = Some((cl, co));
+    }
+    signal
+}
+
+/// `fractal(period=2)` = Bill Williams fractal flags `[up, down]`.
+///
+/// `up = 1.0` when the bar `period` bars ago was strictly the highest high of
+/// its `2*period + 1` window; `down = 1.0` when it was strictly the lowest
+/// low. Returns `na` until the window is full, then a two-element `0`/`1`
+/// array (a bar may be neither or, rarely, both).
+fn fractal(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, EvalError> {
+    check_arity(args, 0, 1, "fractal", span)?;
+    let period = period_arg(args, 0, 2, "fractal", span)?;
+    if period == 0 {
+        return Ok(Value::Na);
+    }
+    let high = context_value(env, "high");
+    let low = context_value(env, "low");
+    let need = 2 * period + 1;
+    let mut st = env.legacy_state(key, || LegacyState::Fractal {
+        track: PivotTrack::default(),
+    });
+    let LegacyState::Fractal { track } = &mut *st else {
+        unreachable!("legacy.fractal state must be Fractal")
+    };
+    push_triple(&mut track.ring, (high, low, 0.0), need);
+    if track.ring.len() < need {
+        return Ok(Value::Na);
+    }
+    let Some((_, is_high, is_low)) = pivot_center(&track.ring, period) else {
+        return Ok(Value::Na);
+    };
+    Ok(number_array(&[
+        if is_high { 1.0 } else { 0.0 },
+        if is_low { 1.0 } else { 0.0 },
+    ]))
+}
+
+/// `zigzag(deviation=5.0)` = percentage-deviation zigzag on `close`.
+///
+/// The line starts in an up leg at the first close. In an up leg it tracks the
+/// running high and reverses when close falls `deviation` percent below that
+/// high; in a down leg it tracks the running low and reverses when close rises
+/// `deviation` percent above it. The value is the last confirmed swing price
+/// (a staircase), `na` until the first reversal. A non-positive or non-finite
+/// deviation is a spanned error.
+fn zigzag(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, EvalError> {
+    check_arity(args, 0, 1, "zigzag", span)?;
+    let deviation = number_arg(args, 0, 5.0, "zigzag", span)?;
+    if !deviation.is_finite() || deviation <= 0.0 {
+        return Err(EvalError::at(
+            span,
+            "`zigzag` deviation must be a positive number".to_string(),
+        ));
+    }
+    let close = context_value(env, "close");
+    let mut st = env.legacy_state(key, || LegacyState::Zigzag {
+        dir: 0,
+        extreme: f64::NAN,
+        last: f64::NAN,
+    });
+    let LegacyState::Zigzag { dir, extreme, last } = &mut *st else {
+        unreachable!("legacy.zigzag state must be Zigzag")
+    };
+    if close.is_nan() {
+        return Ok(Value::Na);
+    }
+    if *dir == 0 {
+        *dir = 1;
+        *extreme = close;
+    } else if *dir == 1 {
+        if close > *extreme {
+            *extreme = close;
+        } else if close <= *extreme * (1.0 - deviation / 100.0) {
+            *last = *extreme;
+            *dir = -1;
+            *extreme = close;
+        }
+    } else if close < *extreme {
+        *extreme = close;
+    } else if close >= *extreme * (1.0 + deviation / 100.0) {
+        *last = *extreme;
+        *dir = 1;
+        *extreme = close;
+    }
+    Ok(to_value(*last))
+}
+
+/// `engulfing()` = bullish (`1`) / bearish (`-1`) engulfing, else `0`.
+///
+/// Bullish: the previous bar is bearish, the current bar is bullish, and the
+/// current body covers the previous body (`open <= prev_close` and
+/// `close >= prev_open`). Bearish mirrors it. `na` on the first bar or on an
+/// `na` open/close; the previous bar is only updated from finite values.
+fn engulfing(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, EvalError> {
+    check_arity(args, 0, 0, "engulfing", span)?;
+    let open = context_value(env, "open");
+    let close = context_value(env, "close");
+    let mut st = env.legacy_state(key, || LegacyState::Engulfing {
+        prev_open: None,
+        prev_close: None,
+    });
+    let LegacyState::Engulfing {
+        prev_open,
+        prev_close,
+    } = &mut *st
+    else {
+        unreachable!("legacy.engulfing state must be Engulfing")
+    };
+    if open.is_nan() || close.is_nan() {
+        return Ok(Value::Na);
+    }
+    let result = match (*prev_open, *prev_close) {
+        (Some(po), Some(pc)) => {
+            let bullish = pc < po && close > open && open <= pc && close >= po;
+            let bearish = pc > po && close < open && open >= pc && close <= po;
+            if bullish {
+                1.0
+            } else if bearish {
+                -1.0
+            } else {
+                0.0
+            }
+        }
+        _ => f64::NAN,
+    };
+    *prev_open = Some(open);
+    *prev_close = Some(close);
+    Ok(to_value(result))
+}
+
+/// `hammer()` = shape-only hammer `1.0` / `0.0`.
+///
+/// A hammer has a real body (`0 < body <= 0.34 * range`), a lower shadow at
+/// least twice the body, and an upper shadow no larger than
+/// `max(body, 0.1 * range)`. Trend context is deliberately ignored (that is
+/// what distinguishes a hammer from a hanging man). `na` on an `na` OHLC bar.
+fn hammer(args: &[Value], span: Span, env: &Env) -> Result<Value, EvalError> {
+    check_arity(args, 0, 0, "hammer", span)?;
+    let open = context_value(env, "open");
+    let high = context_value(env, "high");
+    let low = context_value(env, "low");
+    let close = context_value(env, "close");
+    if open.is_nan() || high.is_nan() || low.is_nan() || close.is_nan() {
+        return Ok(Value::Na);
+    }
+    let body = (close - open).abs();
+    let range = high - low;
+    if range <= 0.0 || body <= 0.0 {
+        return Ok(Value::Float(0.0));
+    }
+    let lower = open.min(close) - low;
+    let upper = high - open.max(close);
+    let is_hammer = lower >= 2.0 * body && upper <= body.max(0.1 * range) && body <= 0.34 * range;
+    Ok(Value::Float(if is_hammer { 1.0 } else { 0.0 }))
+}
+
+/// `inside_bar_pattern()` = inside bar `1.0` / `0.0`.
+///
+/// Inside bar: `high < prev_high && low > prev_low`. `na` on the first bar or
+/// an `na` high/low; the previous bar is only updated from finite values.
+fn inside_bar_pattern(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 0, 0, "inside_bar_pattern", span)?;
+    let high = context_value(env, "high");
+    let low = context_value(env, "low");
+    let mut st = env.legacy_state(key, || LegacyState::InsideBar {
+        prev_high: None,
+        prev_low: None,
+    });
+    let LegacyState::InsideBar {
+        prev_high,
+        prev_low,
+    } = &mut *st
+    else {
+        unreachable!("legacy.inside_bar_pattern state must be InsideBar")
+    };
+    if high.is_nan() || low.is_nan() {
+        return Ok(Value::Na);
+    }
+    let result = match (*prev_high, *prev_low) {
+        (Some(ph), Some(pl)) => {
+            if high < ph && low > pl {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        _ => f64::NAN,
+    };
+    *prev_high = Some(high);
+    *prev_low = Some(low);
+    Ok(to_value(result))
+}
+
+/// `double_top_bottom(tolerance=0.02, pivot_length=3)` = double top (`-1`) /
+/// double bottom (`1`) / none (`0`).
+///
+/// Uses the same confirmed-pivot engine as the divergence detectors. A double
+/// top is two consecutive pivot highs within `tolerance * |price|` of each
+/// other; a double bottom is the mirror on pivot lows. Returns `na` until the
+/// pivot ring is full, then `-1`/`0`/`1`.
+fn double_top_bottom(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 0, 2, "double_top_bottom", span)?;
+    let tolerance = number_arg(args, 0, 0.02, "double_top_bottom", span)?;
+    let pivot = period_arg(args, 1, 3, "double_top_bottom", span)?;
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        return Err(EvalError::at(
+            span,
+            "`double_top_bottom` tolerance must be a non-negative number".to_string(),
+        ));
+    }
+    if pivot == 0 {
+        return Ok(Value::Na);
+    }
+    let high = context_value(env, "high");
+    let low = context_value(env, "low");
+    let need = 2 * pivot + 1;
+    let mut st = env.legacy_state(key, || LegacyState::DoubleTopBottom {
+        track: PivotTrack::default(),
+    });
+    let LegacyState::DoubleTopBottom { track } = &mut *st else {
+        unreachable!("legacy.double_top_bottom state must be DoubleTopBottom")
+    };
+    push_triple(&mut track.ring, (high, low, 0.0), need);
+    if track.ring.len() < need {
+        return Ok(Value::Na);
+    }
+    let Some((center, is_high, is_low)) = pivot_center(&track.ring, pivot) else {
+        return Ok(Value::Na);
+    };
+    let (ch, cl, _) = track.ring[center];
+    let mut signal = 0.0;
+    if is_high {
+        if let Some((ph, _)) = track.last_high {
+            if (ch - ph).abs() <= tolerance * ch.abs() {
+                signal = -1.0;
+            }
+        }
+        track.last_high = Some((ch, 0.0));
+    }
+    if is_low {
+        if let Some((pl, _)) = track.last_low {
+            if (cl - pl).abs() <= tolerance * cl.abs() {
+                signal = 1.0;
+            }
+        }
+        track.last_low = Some((cl, 0.0));
+    }
+    Ok(Value::Float(signal))
+}
+
+/// `gap_detector()` = gap up `1` / gap down `-1` / none `0`.
+///
+/// Gap up: `low > prev_high`; gap down: `high < prev_low`. `na` on the first
+/// bar or an `na` high/low; the previous bar is only updated from finite
+/// values.
+fn gap_detector(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 0, 0, "gap_detector", span)?;
+    let high = context_value(env, "high");
+    let low = context_value(env, "low");
+    let mut st = env.legacy_state(key, || LegacyState::GapDetector {
+        prev_high: None,
+        prev_low: None,
+    });
+    let LegacyState::GapDetector {
+        prev_high,
+        prev_low,
+    } = &mut *st
+    else {
+        unreachable!("legacy.gap_detector state must be GapDetector")
+    };
+    if high.is_nan() || low.is_nan() {
+        return Ok(Value::Na);
+    }
+    let result = match (*prev_high, *prev_low) {
+        (Some(ph), Some(pl)) => {
+            if low > ph {
+                1.0
+            } else if high < pl {
+                -1.0
+            } else {
+                0.0
+            }
+        }
+        _ => f64::NAN,
+    };
+    *prev_high = Some(high);
+    *prev_low = Some(low);
+    Ok(to_value(result))
+}
+
+/// `cumulative_delta()` = running signed volume.
+///
+/// Per bar: `+volume` when `close > (high + low) / 2`, `-volume` when
+/// `close < mid`, `0` when equal. This is the OHLCV proxy from the parity
+/// survey; true order-flow delta needs bid/ask or tick data. An `na` OHLCV bar
+/// returns `na` without changing the running sum.
+fn cumulative_delta(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 0, 0, "cumulative_delta", span)?;
+    let high = context_value(env, "high");
+    let low = context_value(env, "low");
+    let close = context_value(env, "close");
+    let volume = context_value(env, "volume");
+    let mut st = env.legacy_state(key, || LegacyState::CumulativeDelta { cum: 0.0 });
+    let LegacyState::CumulativeDelta { cum } = &mut *st else {
+        unreachable!("legacy.cumulative_delta state must be CumulativeDelta")
+    };
+    if high.is_nan() || low.is_nan() || close.is_nan() || volume.is_nan() {
+        return Ok(Value::Na);
+    }
+    let mid = (high + low) * 0.5;
+    if close > mid {
+        *cum += volume;
+    } else if close < mid {
+        *cum -= volume;
+    }
+    Ok(Value::Float(*cum))
+}
+
+/// `atr_stop(multiplier=2.0, period=14)` = `[long_stop, short_stop]`.
+///
+/// `long_stop = close - multiplier * ta.atr(period)` and
+/// `short_stop = close + multiplier * ta.atr(period)`. Reuses the engine's
+/// Wilder ATR kernel, so the warm-up matches `ta.atr`; `na` until ATR seeds,
+/// or on an `na` close. A non-finite multiplier is a spanned error.
+fn atr_stop(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, EvalError> {
+    check_arity(args, 0, 2, "atr_stop", span)?;
+    let multiplier = number_arg(args, 0, 2.0, "atr_stop", span)?;
+    let period = period_arg(args, 1, 14, "atr_stop", span)?;
+    if !multiplier.is_finite() {
+        return Err(EvalError::at(
+            span,
+            "`atr_stop` multiplier must be a finite number".to_string(),
+        ));
+    }
+    if period == 0 {
+        return Ok(Value::Na);
+    }
+    let close = context_value(env, "close");
+    let tr = bar_tr(env);
+    let mut st = env.legacy_state(key, || LegacyState::AtrStop {
+        atr: new_smoothed(),
+    });
+    let LegacyState::AtrStop { atr } = &mut *st else {
+        unreachable!("legacy.atr_stop state must be AtrStop")
+    };
+    let atr_v = ta::smoothed_step(atr, tr, period, false);
+    match atr_v {
+        Value::Float(f) if !close.is_nan() => Ok(number_array(&[
+            close - multiplier * f,
+            close + multiplier * f,
+        ])),
+        _ => Ok(Value::Na),
+    }
+}
+
 // ─────────────────────────── helpers ───────────────────────────
 
 fn new_sma() -> TaState {
@@ -1352,6 +2046,43 @@ fn push_pair_window(buf: &mut VecDeque<(f64, f64)>, v: (f64, f64), cap: usize) {
     if buf.len() > cap {
         buf.pop_front();
     }
+}
+
+fn push_triple(ring: &mut VecDeque<(f64, f64, f64)>, v: (f64, f64, f64), cap: usize) {
+    ring.push_back(v);
+    if ring.len() > cap {
+        ring.pop_front();
+    }
+}
+
+/// If `ring` holds a full `2*period + 1` window, return
+/// `(center_index, is_high_pivot, is_low_pivot)`.
+///
+/// The centre is strictly the highest high and/or lowest low of the window
+/// (ties break the pivot); any `na` high/low in the window returns `None`.
+fn pivot_center(ring: &VecDeque<(f64, f64, f64)>, period: usize) -> Option<(usize, bool, bool)> {
+    if ring.len() < 2 * period + 1 {
+        return None;
+    }
+    let center = ring.len() - 1 - period;
+    let (ch, cl, _) = ring[center];
+    let mut is_high = true;
+    let mut is_low = true;
+    for (i, &(h, l, _)) in ring.iter().enumerate() {
+        if h.is_nan() || l.is_nan() {
+            return None;
+        }
+        if i == center {
+            continue;
+        }
+        if ch <= h {
+            is_high = false;
+        }
+        if cl >= l {
+            is_low = false;
+        }
+    }
+    Some((center, is_high, is_low))
 }
 
 /// Maximum of the last `n` samples, skipping `na`; `None` when the window is
@@ -1590,7 +2321,7 @@ mod tests {
 
     #[test]
     fn tag_table_matches_names() {
-        assert_eq!(LEGACY_NAMES.len(), 24);
+        assert_eq!(LEGACY_NAMES.len(), 36);
         for name in LEGACY_NAMES {
             assert_eq!(
                 builtin_tag(name),
@@ -1619,6 +2350,18 @@ mod tests {
                     "kurtosis" => "legacy.kurtosis",
                     "skewness" => "legacy.skewness",
                     "expected_value" => "legacy.expected_value",
+                    "stoch_smooth" => "legacy.stoch_smooth",
+                    "rsi_divergence" => "legacy.rsi_divergence",
+                    "momentum_divergence" => "legacy.momentum_divergence",
+                    "fractal" => "legacy.fractal",
+                    "zigzag" => "legacy.zigzag",
+                    "engulfing" => "legacy.engulfing",
+                    "hammer" => "legacy.hammer",
+                    "inside_bar_pattern" => "legacy.inside_bar_pattern",
+                    "double_top_bottom" => "legacy.double_top_bottom",
+                    "gap_detector" => "legacy.gap_detector",
+                    "cumulative_delta" => "legacy.cumulative_delta",
+                    "atr_stop" => "legacy.atr_stop",
                     _ => unreachable!(),
                 })
             );
