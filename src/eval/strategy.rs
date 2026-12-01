@@ -95,15 +95,34 @@
 //! is derived) feeds `strategy.leverage`, `capital_held` and
 //! `margin_liquidation_price` (`entry × (1 ∓ 1/leverage)`).
 //!
-//! Out of scope (documented divergences from PYNE): OCA groups spanning
-//! `strategy.exit` and raw orders, and pyramiding beyond PYNE's
-//! `pyramiding = 0` default (same-direction re-entry while in position is
-//! dropped at placement; same-bar entries placed while flat merge VWAP like
-//! PYNE's single-leg merge). `pyramiding > 0` appends legs up to the declared
-//! cap. Pine's `when=` kwarg is accepted and ignored (PYNE v6 parity — `when`
-//! was removed in v6 and is ignored there too); `comment_profit`/
-//! `comment_loss`/`alert_profit`/`alert_loss` are accepted and ignored the
-//! same way; any other unknown kwarg is an error naming the supported set.
+//! OCA groups span `strategy.exit` and raw `strategy.order`: pass the same
+//! `oca_name` to both. An exit bracket without `oca_name` defaults its group
+//! to its own `id` (PYNE behaviour); its legs are always cancel-type. A fill
+//! in one member cancels every sibling, or subtracts the filled quantity for
+//! `strategy.oca.reduce`.
+//!
+//! `when=` is honoured on `entry`/`close`/`close_all`/`exit`/`order`/
+//! `cancel`/`cancel_all`: a falsy value makes the call a no-op before it
+//! touches the book (PYNE v6 accepts and ignores it; this engine implements
+//! the documented v5 behaviour). `comment_profit`/`comment_loss` set the
+//! limit / stop leg comment of a bracket (`comment` is the fallback; a
+//! single-leg exit uses the matching key). `alert_profit`/`alert_loss`/
+//! `alert_message` are parsed and validated but this engine has no
+//! order-fill alert delivery channel, so they emit nothing (documented).
+//! Any other unknown kwarg is an error naming the supported set.
+//!
+//! `strategy(..., process_orders_on_close=true)` fills market orders placed
+//! during bar N at bar N's **close** (after the script body) instead of bar
+//! N+1's open; resting stop/limit orders keep the next-bar rule.
+//! `pyramiding` (default 0) caps same-direction legs at `pyramiding + 1`;
+//! `pyramiding = 0` keeps PYNE's single-leg VWAP merge.
+//!
+//! Margin calls: with `leverage > 1`, a bar whose adverse extreme reaches
+//! `strategy.margin_liquidation_price` force-closes the whole position at
+//! that price (or at the open on a gap), records the trade with exit id
+//! `margin_call`, and cancels every resting order. At 1x there is no
+//! liquidation (the read is `na`). PYNE 0.7.6 models the read only.
+//!
 //! `strategy.entry(qty_percent=…)` is a project extension (PYNE ignores the
 //! kwarg); it sizes from equity rather than from a target position.
 //!
@@ -404,6 +423,11 @@ pub(crate) struct StrategyState {
     max_contracts_held_short: f64,
     /// `strategy(..., leverage=…)`, `1.0` when unset.
     leverage: f64,
+    /// Set when `end_bar` filled orders at the close: the bar's series slots
+    /// are rewritten at the top of the next bar, so the fill bar's trailing
+    /// script output keeps the pre-fill snapshot while later history reads
+    /// the settled values (TradingView ordering).
+    pending_series_settle: bool,
     /// `strategy(..., commission_type=…)`, normalized to `percent` /
     /// `cash_per_order` / `cash_per_contract`.
     commission_type: String,
@@ -411,6 +435,15 @@ pub(crate) struct StrategyState {
     commission_value: f64,
     /// `strategy(..., slippage=…)` in ticks; applied adversely to every fill.
     slippage_ticks: i64,
+    /// `strategy(..., process_orders_on_close=…)`: fill market orders placed
+    /// on this bar at this bar's close, after the script body.
+    process_orders_on_close: bool,
+    /// Bar index / time of the bar currently being evaluated (set by
+    /// [`StrategyState::begin_bar`]); lets `end_bar` settle close fills
+    /// without changing its call signature (the IR and JIT call it with the
+    /// close alone).
+    cur_bar_index: usize,
+    cur_bar_time: i64,
     /// `strategy(..., margin_long=…)` / `margin_short=…` (percent of
     /// notional). `leverage` wins when both are declared; otherwise leverage
     /// is derived as `100 / margin`.
@@ -525,9 +558,13 @@ impl StrategyState {
             max_contracts_held_long: 0.0,
             max_contracts_held_short: 0.0,
             leverage: 1.0,
+            pending_series_settle: false,
             commission_type: "percent".to_string(),
             commission_value: 0.0,
             slippage_ticks: 0,
+            process_orders_on_close: false,
+            cur_bar_index: 0,
+            cur_bar_time: 0,
             margin_long: 100.0,
             margin_short: 100.0,
             risk_allow_entry_in: AllowEntry::All,
@@ -1006,6 +1043,22 @@ impl StrategyState {
         low: f64,
         close: f64,
     ) {
+        // Settle the previous bar's close fills into its series slots now:
+        // its trailing output was already unboxed, so this only affects
+        // history reads from this bar onward.
+        if self.pending_series_settle {
+            self.pending_series_settle = false;
+            if self.series_live {
+                let equity = self
+                    .equity_curve
+                    .last()
+                    .copied()
+                    .unwrap_or(self.initial_capital);
+                self.emit_bar_series(equity, self.last_open_profit, true);
+            }
+        }
+        self.cur_bar_index = bar_index;
+        self.cur_bar_time = bar_time;
         self.roll_day(bar_time);
         let mut orders = std::mem::take(&mut self.pending);
         let mut unfilled = std::mem::take(&mut self.pending_scratch);
@@ -1074,6 +1127,10 @@ impl StrategyState {
         }
         self.pending_scratch = orders;
         self.pending = unfilled;
+        // Forced liquidation: with leverage > 1 a bar whose adverse extreme
+        // reaches the liquidation price closes the whole position before the
+        // per-bar snapshot (so `position_size` reads flat on that bar).
+        self.enforce_margin_call(open, high, low);
         // Mark to market at this bar's close and push the per-bar series.
         let open_profit = self.open_profit(close);
         let equity = self.initial_capital + self.net_profit + open_profit;
@@ -1082,121 +1139,292 @@ impl StrategyState {
         self.track_extreme(equity);
 
         if self.series_live {
-            let signed = self.signed_size();
-            push_slot(&self.buf_position_size, Slot::Float(signed));
-            push_slot(
-                &self.buf_avg_price,
-                match self.avg_price() {
-                    Some(p) => Slot::Float(p),
-                    None => Slot::Na,
-                },
-            );
-            push_slot(&self.buf_equity, Slot::Float(equity));
-            push_slot(&self.buf_netprofit, Slot::Float(self.net_profit));
-            push_slot(&self.buf_openprofit, Slot::Float(open_profit));
-            push_slot(&self.buf_closedtrades, Slot::Int(self.trades.len() as i64));
-            push_slot(&self.buf_opentrades, Slot::Int(self.legs.len() as i64));
-            push_slot(&self.buf_wintrades, Slot::Int(self.win_trades as i64));
-            push_slot(&self.buf_losstrades, Slot::Int(self.loss_trades as i64));
-            push_slot(&self.buf_eventrades, Slot::Int(self.event_trades as i64));
-            // Performance percentages are of initial capital (PYNE).
-            push_slot(
-                &self.buf_netprofit_pct,
-                Slot::Float(self.pct_of_initial(self.net_profit)),
-            );
-            push_slot(
-                &self.buf_openprofit_pct,
-                Slot::Float(self.pct_of_initial(open_profit)),
-            );
-            push_slot(&self.buf_grossprofit, Slot::Float(self.gross_profit));
-            push_slot(
-                &self.buf_grossprofit_pct,
-                Slot::Float(self.pct_of_initial(self.gross_profit)),
-            );
-            push_slot(&self.buf_grossloss, Slot::Float(self.gross_loss));
-            push_slot(
-                &self.buf_grossloss_pct,
-                Slot::Float(self.pct_of_initial(self.gross_loss)),
-            );
-            let avg_trade = self.avg_trade();
-            let avg_win = self.avg_winning_trade();
-            let avg_loss = self.avg_losing_trade();
-            push_slot(&self.buf_avg_trade, Slot::Float(avg_trade));
-            push_slot(
-                &self.buf_avg_trade_pct,
-                Slot::Float(self.pct_of_initial(avg_trade)),
-            );
-            push_slot(&self.buf_avg_winning, Slot::Float(avg_win));
-            push_slot(
-                &self.buf_avg_winning_pct,
-                Slot::Float(self.pct_of_initial(avg_win)),
-            );
-            push_slot(&self.buf_avg_losing, Slot::Float(avg_loss));
-            push_slot(
-                &self.buf_avg_losing_pct,
-                Slot::Float(self.pct_of_initial(avg_loss)),
-            );
-            push_slot(&self.buf_max_drawdown, Slot::Float(self.max_drawdown));
-            push_slot(
-                &self.buf_max_drawdown_pct,
-                Slot::Float(self.max_drawdown_percent),
-            );
-            push_slot(&self.buf_max_runup, Slot::Float(self.max_runup));
-            push_slot(&self.buf_max_runup_pct, Slot::Float(self.max_runup_percent));
-            push_slot(
-                &self.buf_max_contracts_all,
-                Slot::Float(self.max_contracts_held_all),
-            );
-            push_slot(
-                &self.buf_max_contracts_long,
-                Slot::Float(self.max_contracts_held_long),
-            );
-            push_slot(
-                &self.buf_max_contracts_short,
-                Slot::Float(self.max_contracts_held_short),
-            );
-            push_slot(&self.buf_capital_held, Slot::Float(self.capital_held()));
-            push_slot(
-                &self.buf_liquidation,
-                match self.margin_liquidation_price() {
-                    p if p.is_finite() => Slot::Float(p),
-                    _ => Slot::Na,
-                },
-            );
+            self.emit_bar_series(equity, open_profit, false);
         }
     }
 
-    /// Settle the per-bar snapshot after the script body ran. Only the
-    /// equity figures can move mid-bar (a `strategy(...)` declaration may
-    /// raise `initial_capital` after `begin_bar` already snapshotted bar 0);
-    /// positions and net profit cannot change here (fills happen only in
-    /// `begin_bar`). Overwrites this bar's equity/openprofit slots in place.
+    /// Write (or overwrite, when `overwrite` is set) this bar's strategy
+    /// series slots from the current state. `begin_bar` pushes them before
+    /// the body; `end_bar` overwrites them after an end-of-bar close fill so
+    /// the next bar's history reads the settled values while the script body
+    /// of the fill bar saw the pre-fill snapshot (TradingView semantics).
+    fn emit_bar_series(&self, equity: f64, open_profit: f64, overwrite: bool) {
+        let signed = self.signed_size();
+        write_slot(&self.buf_position_size, Slot::Float(signed), overwrite);
+        write_slot(
+            &self.buf_avg_price,
+            match self.avg_price() {
+                Some(p) => Slot::Float(p),
+                None => Slot::Na,
+            },
+            overwrite,
+        );
+        write_slot(&self.buf_equity, Slot::Float(equity), overwrite);
+        write_slot(&self.buf_netprofit, Slot::Float(self.net_profit), overwrite);
+        write_slot(&self.buf_openprofit, Slot::Float(open_profit), overwrite);
+        write_slot(
+            &self.buf_closedtrades,
+            Slot::Int(self.trades.len() as i64),
+            overwrite,
+        );
+        write_slot(
+            &self.buf_opentrades,
+            Slot::Int(self.legs.len() as i64),
+            overwrite,
+        );
+        write_slot(
+            &self.buf_wintrades,
+            Slot::Int(self.win_trades as i64),
+            overwrite,
+        );
+        write_slot(
+            &self.buf_losstrades,
+            Slot::Int(self.loss_trades as i64),
+            overwrite,
+        );
+        write_slot(
+            &self.buf_eventrades,
+            Slot::Int(self.event_trades as i64),
+            overwrite,
+        );
+        // Performance percentages are of initial capital (PYNE).
+        write_slot(
+            &self.buf_netprofit_pct,
+            Slot::Float(self.pct_of_initial(self.net_profit)),
+            overwrite,
+        );
+        write_slot(
+            &self.buf_openprofit_pct,
+            Slot::Float(self.pct_of_initial(open_profit)),
+            overwrite,
+        );
+        write_slot(
+            &self.buf_grossprofit,
+            Slot::Float(self.gross_profit),
+            overwrite,
+        );
+        write_slot(
+            &self.buf_grossprofit_pct,
+            Slot::Float(self.pct_of_initial(self.gross_profit)),
+            overwrite,
+        );
+        write_slot(&self.buf_grossloss, Slot::Float(self.gross_loss), overwrite);
+        write_slot(
+            &self.buf_grossloss_pct,
+            Slot::Float(self.pct_of_initial(self.gross_loss)),
+            overwrite,
+        );
+        let avg_trade = self.avg_trade();
+        let avg_win = self.avg_winning_trade();
+        let avg_loss = self.avg_losing_trade();
+        write_slot(&self.buf_avg_trade, Slot::Float(avg_trade), overwrite);
+        write_slot(
+            &self.buf_avg_trade_pct,
+            Slot::Float(self.pct_of_initial(avg_trade)),
+            overwrite,
+        );
+        write_slot(&self.buf_avg_winning, Slot::Float(avg_win), overwrite);
+        write_slot(
+            &self.buf_avg_winning_pct,
+            Slot::Float(self.pct_of_initial(avg_win)),
+            overwrite,
+        );
+        write_slot(&self.buf_avg_losing, Slot::Float(avg_loss), overwrite);
+        write_slot(
+            &self.buf_avg_losing_pct,
+            Slot::Float(self.pct_of_initial(avg_loss)),
+            overwrite,
+        );
+        write_slot(
+            &self.buf_max_drawdown,
+            Slot::Float(self.max_drawdown),
+            overwrite,
+        );
+        write_slot(
+            &self.buf_max_drawdown_pct,
+            Slot::Float(self.max_drawdown_percent),
+            overwrite,
+        );
+        write_slot(&self.buf_max_runup, Slot::Float(self.max_runup), overwrite);
+        write_slot(
+            &self.buf_max_runup_pct,
+            Slot::Float(self.max_runup_percent),
+            overwrite,
+        );
+        write_slot(
+            &self.buf_max_contracts_all,
+            Slot::Float(self.max_contracts_held_all),
+            overwrite,
+        );
+        write_slot(
+            &self.buf_max_contracts_long,
+            Slot::Float(self.max_contracts_held_long),
+            overwrite,
+        );
+        write_slot(
+            &self.buf_max_contracts_short,
+            Slot::Float(self.max_contracts_held_short),
+            overwrite,
+        );
+        write_slot(
+            &self.buf_capital_held,
+            Slot::Float(self.capital_held()),
+            overwrite,
+        );
+        write_slot(
+            &self.buf_liquidation,
+            match self.margin_liquidation_price() {
+                p if p.is_finite() => Slot::Float(p),
+                _ => Slot::Na,
+            },
+            overwrite,
+        );
+    }
+
+    /// Settle the per-bar snapshot after the script body ran. Two things can
+    /// move it: a `strategy(...)` declaration may raise `initial_capital`
+    /// after `begin_bar` snapshotted bar 0, and — when
+    /// `process_orders_on_close` is set — market orders placed during this
+    /// bar fill at this bar's close. Both overwrite the bar's series slots
+    /// in place and redo the equity extremes.
     pub(crate) fn end_bar(&mut self, close: f64) {
-        if !self.decl_capital_dirty {
-            // Nothing that feeds the equity mark changed since `begin_bar`
-            // snapshotted it this bar (fills happen only in `begin_bar`,
-            // and no declaration changed `initial_capital` this bar).
+        let mut filled = false;
+        if self.process_orders_on_close && !self.pending.is_empty() {
+            filled = self.fill_orders_on_close(close);
+        }
+        let capital_dirty = std::mem::take(&mut self.decl_capital_dirty);
+        if !filled && !capital_dirty {
+            // Nothing that feeds the snapshot changed after `begin_bar`.
             return;
         }
-        self.decl_capital_dirty = false;
         let open_profit = self.open_profit(close);
         let equity = self.initial_capital + self.net_profit + open_profit;
         self.last_open_profit = open_profit;
         if let Some(last) = self.equity_curve.last_mut() {
             *last = equity;
         }
-        if self.series_live {
-            if let Some(slot) = self.buf_equity.borrow_mut().last_mut() {
-                *slot = Slot::Float(equity);
+        if capital_dirty {
+            // Bar 0's snapshot predates the declaration: correct it in place
+            // so the bar's own output sees the declared capital.
+            if self.series_live {
+                self.emit_bar_series(equity, open_profit, true);
             }
-            if let Some(slot) = self.buf_openprofit.borrow_mut().last_mut() {
-                *slot = Slot::Float(open_profit);
+        } else {
+            // Close fills are settled into the previous bar's slots at the
+            // top of the next bar, keeping this bar's trailing output
+            // pre-fill (TradingView evaluates the script before the close).
+            self.pending_series_settle = true;
+        }
+        // The bar's final equity is only known now; rebuild the extremes from
+        // the curve so a pre-fill sample cannot skew the drawdown/runup.
+        self.recompute_extremes();
+    }
+
+    /// `process_orders_on_close`: fill market orders placed during the
+    /// current bar at its close. Resting stop/limit orders keep the
+    /// next-bar rule, and exit orders stay reduce-only. Returns whether any
+    /// order filled.
+    fn fill_orders_on_close(&mut self, close: f64) -> bool {
+        let mut orders = std::mem::take(&mut self.pending);
+        let mut keep = std::mem::take(&mut self.pending_scratch);
+        keep.clear();
+        let bar_index = self.cur_bar_index;
+        let bar_time = self.cur_bar_time;
+        let mut filled = false;
+        while !orders.is_empty() {
+            let order = orders.remove(0);
+            if order.kind != OrderKind::Market || order.placed_bar != bar_index {
+                keep.push(order);
+                continue;
+            }
+            // Exit orders are reduce-only (same rule as `begin_bar`).
+            if !order.is_entry && !order.is_raw {
+                let signed = self.signed_size();
+                let reduces = match order.direction {
+                    Direction::Short => signed > 0.0,
+                    Direction::Long => signed < 0.0,
+                    Direction::Flat => false,
+                };
+                if !reduces {
+                    keep.push(order);
+                    continue;
+                }
+            }
+            if !order.qty.is_finite() || order.qty <= 0.0 {
+                continue; // invalid qty never fills
+            }
+            let price = round_tick(
+                self.apply_slippage(close, order.direction),
+                RoundMode::Nearest,
+            );
+            let group = order.oca.clone();
+            let reduce = order.oca_reduce;
+            let qty = order.qty;
+            self.fill_order(
+                order,
+                FillCtx {
+                    price,
+                    bar_index,
+                    bar_time,
+                },
+            );
+            self.day_filled_orders += 1;
+            filled = true;
+            if let Some(group) = group {
+                if reduce {
+                    reduce_oca(&mut orders, &mut keep, &group, qty);
+                } else {
+                    cancel_oca(&mut orders, &mut keep, &group);
+                }
             }
         }
-        // The declared capital is the drawdown/runup baseline; bar 0 was
-        // snapshotted before the declaration ran, so redo the extremes now
-        // that `initial_capital` is final.
-        self.recompute_extremes();
+        self.pending_scratch = orders;
+        self.pending = keep;
+        filled
+    }
+
+    /// Forced liquidation (TradingView margin call; PYNE 0.7.6 only models
+    /// the read). With `leverage > 1`, a bar whose adverse extreme reaches
+    /// [`Self::margin_liquidation_price`] closes the whole position at that
+    /// price (or at the open when the bar gapped through it), records the
+    /// trade under exit id `margin_call`, and cancels every resting order so
+    /// a stale bracket cannot hit a later re-entry.
+    fn enforce_margin_call(&mut self, open: f64, high: f64, low: f64) -> bool {
+        if self.legs.is_empty() {
+            return false;
+        }
+        let liq = self.margin_liquidation_price();
+        if !liq.is_finite() {
+            return false;
+        }
+        let (triggered, raw) = match self.direction {
+            Direction::Long => (low <= liq, if open < liq { open } else { liq }),
+            Direction::Short => (high >= liq, if open > liq { open } else { liq }),
+            Direction::Flat => return false,
+        };
+        if !triggered {
+            return false;
+        }
+        let price = round_tick(
+            self.apply_slippage(raw, self.direction.opposite()),
+            RoundMode::Nearest,
+        );
+        let qty = self.position_size();
+        let exit_id: Rc<str> = Rc::from("margin_call");
+        let comment: Rc<str> = Rc::from("margin call");
+        self.close_position(
+            qty,
+            FillCtx {
+                price,
+                bar_index: self.cur_bar_index,
+                bar_time: self.cur_bar_time,
+            },
+            &exit_id,
+            &comment,
+            None,
+        );
+        self.pending.clear();
+        true
     }
 
     /// Ratchet a trailing stop from this bar's favorable extreme (PYNE
@@ -1672,8 +1900,15 @@ fn round_order_price(price: f64, mark: f64) -> f64 {
 }
 
 #[inline(always)]
-fn push_slot(buf: &std::rc::Rc<std::cell::RefCell<Vec<Slot>>>, slot: Slot) {
-    buf.borrow_mut().push(slot);
+fn write_slot(buf: &std::rc::Rc<std::cell::RefCell<Vec<Slot>>>, slot: Slot, overwrite: bool) {
+    let mut buf = buf.borrow_mut();
+    if overwrite {
+        if let Some(last) = buf.last_mut() {
+            *last = slot;
+            return;
+        }
+    }
+    buf.push(slot);
 }
 
 /// OCA-cancel: drop every resting sibling of `group` (both the orders still
@@ -1810,7 +2045,30 @@ pub(crate) fn apply_declaration(
     if let Some(v) = opt("slippage") {
         state.slippage_ticks = parse_number(v).map(|f| f as i64).unwrap_or(0);
     }
+    // `process_orders_on_close` is a soft boolean (PYNE leaves it unmodelled;
+    // TradingView: market orders fill at the placement bar's close).
+    if let Some(v) = opt("process_orders_on_close") {
+        state.process_orders_on_close = soft_bool(v);
+    }
     Ok(())
+}
+
+/// Soft boolean for declaration kwargs: booleans and numbers follow Pine
+/// truthiness; a non-empty non-`"false"` string is true (PYNE's sanitizer
+/// leaves unresolved identifiers as strings, which must not abort the run).
+fn soft_bool(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::Int(i) => *i != 0,
+        Value::Float(f) => f.is_finite() && *f != 0.0,
+        Value::Na => false,
+        Value::Str(s) => !matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "" | "false" | "0" | "na" | "nan" | "none"
+        ),
+        Value::Series(s) => soft_bool(&s.current_value()),
+        _ => false,
+    }
 }
 
 fn parse_number(v: &Value) -> Option<f64> {
@@ -2171,6 +2429,9 @@ pub(crate) fn call(
                 ],
                 span,
             )?;
+            if !when_allows(&named) {
+                return Ok(Value::Na);
+            }
             let id = string_arg(args, &named, 0, "id", "entry");
             let direction = entry_direction(args, &named, span)?;
             // Entry order levels (PYNE `_handle_strategy_entry`): positional
@@ -2239,6 +2500,9 @@ pub(crate) fn call(
         }
         "strategy.close" => {
             check_named(&named, &["id", "qty", "comment"], span)?;
+            if !when_allows(&named) {
+                return Ok(Value::Na);
+            }
             let id = string_arg(args, &named, 0, "id", "close");
             let qty = close_qty(args, &named, span)?;
             let comment = opt_string(&named, "comment", span)?;
@@ -2270,6 +2534,9 @@ pub(crate) fn call(
         }
         "strategy.close_all" => {
             check_named(&named, &["comment"], span)?;
+            if !when_allows(&named) {
+                return Ok(Value::Na);
+            }
             let comment = opt_string(&named, "comment", span)?;
             if st.legs.is_empty() {
                 return Ok(Value::Na);
@@ -2313,6 +2580,9 @@ pub(crate) fn call(
                 ],
                 span,
             )?;
+            if !when_allows(&named) {
+                return Ok(Value::Na);
+            }
             let id = string_arg(args, &named, 0, "id", "order");
             let Some(direction) = order_direction(args, &named) else {
                 // PYNE emits `invalid_direction` and places no order.
@@ -2372,6 +2642,9 @@ pub(crate) fn call(
         }
         "strategy.cancel" => {
             check_named(&named, &["id"], span)?;
+            if !when_allows(&named) {
+                return Ok(Value::Na);
+            }
             let id = string_arg(args, &named, 0, "id", "");
             // Exact-id cancel (PYNE keyed book): unknown ids are a no-op.
             st.pending.retain(|o| o.id.as_ref() != id.as_ref());
@@ -2379,6 +2652,9 @@ pub(crate) fn call(
         }
         "strategy.cancel_all" => {
             check_named(&named, &[], span)?;
+            if !when_allows(&named) {
+                return Ok(Value::Na);
+            }
             st.pending.clear();
             Ok(Value::Na)
         }
@@ -2402,9 +2678,14 @@ pub(crate) fn call(
                     "trail_price",
                     "trail_points",
                     "trail_offset",
+                    "oca_name",
+                    "alert_message",
                 ],
                 span,
             )?;
+            if !when_allows(&named) {
+                return Ok(Value::Na);
+            }
             let named_get =
                 |key: &str| named.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
             let base = string_arg(args, &named, 0, "id", "exit");
@@ -2568,6 +2849,25 @@ pub(crate) fn call(
             let limit_px = limit_px.map(|p| round_order_price(p, mark));
             let stop_px = stop_px.map(|p| round_order_price(p, mark));
             let comment = opt_string(&named, "comment", span)?;
+            // Per-leg comments: the limit leg is the profit order, the
+            // stop/trail leg the loss order; `comment` is the fallback.
+            let comment_profit = opt_string_or(&named, "comment_profit", &comment, span)?;
+            let comment_loss = opt_string_or(&named, "comment_loss", &comment, span)?;
+            // Alert messages are validated like comments but not delivered:
+            // this engine has no order-fill alert channel (documented).
+            for key in ["alert_profit", "alert_loss", "alert_message"] {
+                let _ = opt_string(&named, key, span)?;
+            }
+            // `oca_name` lets an exit bracket join a group shared with raw
+            // `strategy.order` calls. Without it the bracket keeps PYNE's
+            // default group (the exit id).
+            let oca_name = opt_name_arg(
+                named_get("oca_name")
+                    .or_else(|| args.get(11).cloned())
+                    .as_ref(),
+            );
+            let bracket_group = oca_name.clone().unwrap_or_else(|| base.clone());
+            let single_group = oca_name.clone();
             let side = st.direction.opposite();
             // One exit order per id: drop any resting legs of this exit.
             st.pending
@@ -2577,7 +2877,8 @@ pub(crate) fn call(
                       limit_price: Option<f64>,
                       stop_price: Option<f64>,
                       oca: Option<Rc<str>>,
-                      trail: Option<(f64, Option<f64>)>| PendingOrder {
+                      trail: Option<(f64, Option<f64>)>,
+                      comment: Rc<str>| PendingOrder {
                 id,
                 exit_id: Some(base.clone()),
                 direction: side,
@@ -2593,15 +2894,16 @@ pub(crate) fn call(
                 trail_activation: trail.and_then(|(_, a)| a),
                 trail_active: trail.is_none_or(|(_, a)| a.is_none()),
                 qty,
-                comment: comment.clone(),
+                comment,
                 placed_bar: bar_index,
             };
             let trail = trail_offset_px.map(|o| (o, trail_activation));
             if let Some(l) = limit_px {
                 if stop_px.is_some() || has_trail {
                     // Two-leg bracket: limit first (it wins same-bar ties),
-                    // both legs share the OCA-cancel group `base`. A trail
-                    // replaces the fixed stop when no `stop` is set.
+                    // both legs share the OCA-cancel group (the explicit
+                    // `oca_name`, else `base`). A trail replaces the fixed
+                    // stop when no `stop` is set.
                     let stop_id = if stop_px.is_some() {
                         Rc::from(format!("{base}:stop"))
                     } else {
@@ -2612,16 +2914,18 @@ pub(crate) fn call(
                         OrderKind::Limit,
                         Some(l),
                         None,
-                        Some(base.clone()),
+                        Some(bracket_group.clone()),
                         None,
+                        comment_profit.clone(),
                     ));
                     st.pending.push(mk(
                         stop_id,
                         OrderKind::Stop,
                         None,
                         stop_px,
-                        Some(base.clone()),
+                        Some(bracket_group.clone()),
                         trail,
+                        comment_loss.clone(),
                     ));
                 } else {
                     st.pending.push(mk(
@@ -2629,8 +2933,9 @@ pub(crate) fn call(
                         OrderKind::Limit,
                         Some(l),
                         None,
+                        single_group.clone(),
                         None,
-                        None,
+                        comment_profit.clone(),
                     ));
                 }
             } else if has_trail {
@@ -2640,15 +2945,30 @@ pub(crate) fn call(
                     OrderKind::Stop,
                     None,
                     stop_px,
-                    None,
+                    single_group.clone(),
                     trail,
+                    comment_loss.clone(),
                 ));
             } else if let Some(s) = stop_px {
-                st.pending
-                    .push(mk(base.clone(), OrderKind::Stop, None, Some(s), None, None));
+                st.pending.push(mk(
+                    base.clone(),
+                    OrderKind::Stop,
+                    None,
+                    Some(s),
+                    single_group.clone(),
+                    None,
+                    comment_loss.clone(),
+                ));
             } else {
-                st.pending
-                    .push(mk(base.clone(), OrderKind::Market, None, None, None, None));
+                st.pending.push(mk(
+                    base.clone(),
+                    OrderKind::Market,
+                    None,
+                    None,
+                    single_group,
+                    None,
+                    comment.clone(),
+                ));
             }
             Ok(Value::Na)
         }
@@ -2923,6 +3243,24 @@ fn opt_string(named: &[(String, Value)], key: &str, span: Span) -> Result<Rc<str
     }
 }
 
+/// Like [`opt_string`], but `na` / missing falls back to `fallback` instead
+/// of the empty string (`comment_profit`/`comment_loss` inherit `comment`).
+fn opt_string_or(
+    named: &[(String, Value)],
+    key: &str,
+    fallback: &Rc<str>,
+    span: Span,
+) -> Result<Rc<str>, EvalError> {
+    match named.iter().find(|(k, _)| k == key).map(|(_, v)| v) {
+        None | Some(Value::Na) => Ok(Rc::clone(fallback)),
+        Some(Value::Str(s)) | Some(Value::Color(s)) => Ok(s.clone()),
+        Some(other) => Err(EvalError::at(
+            span,
+            format!("`{key}` must be a string, got {}", super::type_name(other)),
+        )),
+    }
+}
+
 /// Named argument wins over the positional slot (PYNE call binding).
 fn arg_or_named<'a>(
     args: &'a [Value],
@@ -3027,6 +3365,15 @@ fn parse_direction(raw: &Value) -> Option<Direction> {
         Value::Float(f) if *f == 1.0 => Some(Direction::Long),
         Value::Float(f) if *f == -1.0 => Some(Direction::Short),
         _ => None,
+    }
+}
+
+/// `when=` gate (Pine v5 order functions; PYNE v6 accepts and ignores it).
+/// Missing → allowed. `na` / `false` / `0` / `""` → no-op.
+fn when_allows(named: &[(String, Value)]) -> bool {
+    match named.iter().find(|(k, _)| k == "when").map(|(_, v)| v) {
+        None => true,
+        Some(v) => v.truthy(),
     }
 }
 

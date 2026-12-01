@@ -103,11 +103,14 @@ fn capital_held_tracks_open_notional_and_leverage() {
     let ir = run_ir(&src);
     assert_eq!(ir.values, out.values, "IR parity for capital_held 1x");
 
-    let src = open_trade_src("strategy.opentrades.capital_held", 10.0);
+    // 5x keeps the 90-point liquidation floor below the tape's 88 low, so the
+    // position survives to bar 3 (the 10x case is covered by the margin-call
+    // tests in `eval_strategy_41b.rs`).
+    let src = open_trade_src("strategy.opentrades.capital_held", 5.0);
     let out = run(&src);
-    assert_series(&out, &[0.0, 20.0, 20.0, 20.0], "capital_held 10x");
+    assert_series(&out, &[0.0, 40.0, 40.0, 40.0], "capital_held 5x");
     let ir = run_ir(&src);
-    assert_eq!(ir.values, out.values, "IR parity for capital_held 10x");
+    assert_eq!(ir.values, out.values, "IR parity for capital_held 5x");
 }
 
 #[test]

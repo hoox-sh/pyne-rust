@@ -361,11 +361,21 @@ if bar_index == 0
     strategy.entry("L", strategy.long)
 strategy.margin_liquidation_price
 "#;
-    // Flat → na; long at 100 with 10x → 100 * (1 − 1/10) = 90.
+    // Flat → na; long at 100 with 10x → 100 * (1 − 1/10) = 90. Bar 3's low
+    // (88) reaches the liquidation price, so the position is force-closed and
+    // the read is na again from that bar.
     let out = run(src);
     let v = series_f64(&out);
     assert!(v[0].is_nan(), "flat liquidation price is na");
-    assert_eq!(&v[1..], &[90.0, 90.0, 90.0]);
+    assert_eq!(&v[1..3], &[90.0, 90.0]);
+    assert!(
+        v[3].is_nan(),
+        "bar 3 low 88 reaches the 90 liquidation price"
+    );
+    let st = out.strategy.expect("strategy result");
+    assert_eq!(st.trades.len(), 1);
+    assert_eq!(st.trades[0].exit_id.as_ref(), "margin_call");
+    assert_eq!(st.trades[0].exit_price, 90.0);
 
     let out = run(r#"
 strategy("t", initial_capital=10000, default_qty_type="fixed", default_qty_value=2, leverage=10)
