@@ -39,9 +39,15 @@
 //!   (PYNE's `fetch_fundamental` contract).
 //! - `request.seed(seed)` — reseeds the run's PRNG (affects later
 //!   `math.random` calls). Returns `na` like PYNE.
-//! - `request.footprint` — **not implemented** (needs a footprint object
-//!   model, which this engine does not have). Always `na`; classified
-//!   `host_dependent` in `parity/gaps.json`.
+//! - `request.footprint(num_ticks, va_percentage?, imbalance_percent?,
+//!   symbol?)` — the current bar's order-flow footprint from the run's
+//!   [`FootprintProvider`](crate::eval::FootprintProvider). The default
+//!   provider derives deterministic rows from the bar's OHLCV+volume; a host
+//!   with real order-flow data wires its own provider. A provider refusal or
+//!   an empty footprint yields `na`. The returned
+//!   [`Value::Footprint`](crate::eval::Value::Footprint) exposes the
+//!   `footprint.*` methods (`poc`, `vah`, `val`, `rows`, volumes, `delta`,
+//!   `get_row_by_price`).
 //!
 //! ## Divergences from PYNE (documented)
 //!
@@ -53,7 +59,8 @@
 //! - No `gaps`/`lookahead` "policy metadata" side channel is recorded; only
 //!   the values are produced.
 //! - Bar times are epoch **seconds** engine-wide (PYNE: ms).
-//! - `footprint` returns `na` always (see above).
+//! - `request.footprint` is provider-backed; the default derivation is a
+//!   documented chart-bar approximation, not exchange order flow.
 //!
 //! The same handlers run in the interpreter and in the IR (`CallDyn`).
 
@@ -968,17 +975,123 @@ pub fn call_seed(
     Ok(Value::Na)
 }
 
-/// `request.footprint(num_ticks, va_percentage?, symbol?)` — not implemented:
-/// the engine has no footprint/volume-row value model. Always `na` (never a
-/// fabricated value); see PARITY.md / gaps.json (`host_dependent`).
+/// One `request.footprint` scalar argument: `na`/missing → `None`, a numeric
+/// scalar or numeric series → `Some`.
+fn footprint_number(v: Option<&Value>, name: &str, span: Span) -> Result<Option<f64>, EvalError> {
+    match v {
+        None | Some(Value::Na) => Ok(None),
+        Some(Value::Int(i)) => Ok(Some(*i as f64)),
+        Some(Value::Float(f)) => Ok(Some(*f)),
+        Some(Value::Bool(b)) => Ok(Some(*b as i64 as f64)),
+        Some(Value::Series(s)) => match s.current_slot() {
+            Slot::Na => Ok(None),
+            Slot::Int(i) => Ok(Some(i as f64)),
+            Slot::Bool(b) => Ok(Some(b as i64 as f64)),
+            Slot::Float(f) => Ok(Some(f)),
+        },
+        Some(other) => Err(EvalError::at(
+            span,
+            format!(
+                "request.footprint: `{name}` must be a number, got {}",
+                super::type_name(other)
+            ),
+        )),
+    }
+}
+
+/// `request.footprint(num_ticks, va_percentage?, imbalance_percent?, symbol?)`
+/// — the current chart bar's order-flow footprint from the run's
+/// [`FootprintProvider`](super::host::FootprintProvider).
+///
+/// The provider returns one footprint per chart bar; the engine caches the
+/// series per request and returns the entry at `bar_index` as a
+/// [`Value::Footprint`](super::Value::Footprint). A provider refusal or an
+/// empty row list yields `na` (the `request.*` no-data contract). The
+/// default [`DerivedFootprintProvider`](super::host::DerivedFootprintProvider)
+/// derives rows from the bar's OHLCV+volume, so a plain run is never `na`.
 pub fn call_footprint(
     args: Vec<Value>,
     named: Vec<(String, Value)>,
     span: Span,
     env: &mut Env,
 ) -> Result<Value, EvalError> {
-    let _ = (args, named, span, env);
-    Ok(Value::Na)
+    let args = bind("request.footprint", args, named, span)?;
+    let num_ticks = match footprint_number(args.first(), "num_ticks", span)? {
+        Some(v) if v.is_finite() && v.fract() == 0.0 && v >= 1.0 => v as usize,
+        _ => {
+            return Err(EvalError::at(
+                span,
+                "request.footprint: `num_ticks` is required and must be a positive integer"
+                    .to_string(),
+            ))
+        }
+    };
+    let va_percentage = footprint_number(args.get(1), "va_percentage", span)?
+        .unwrap_or(super::host::DEFAULT_VA_PERCENTAGE);
+    if !(0.0..=100.0).contains(&va_percentage) {
+        return Err(EvalError::at(
+            span,
+            format!(
+                "request.footprint: `va_percentage` must be between 0 and 100, got {va_percentage}"
+            ),
+        ));
+    }
+    let mut imbalance_percent = super::host::DEFAULT_IMBALANCE_PERCENT;
+    let mut symbol = chart_symbol(env);
+    match args.get(2) {
+        Some(Value::Str(s)) | Some(Value::Color(s)) => symbol = s.to_string(),
+        other => {
+            if let Some(v) = footprint_number(other, "imbalance_percent", span)? {
+                imbalance_percent = v;
+            }
+        }
+    }
+    if let Some(v) = args.get(3) {
+        symbol = symbol_arg(Some(v), &symbol, span)?;
+    }
+    if !imbalance_percent.is_finite() || imbalance_percent <= 0.0 {
+        return Err(EvalError::at(
+            span,
+            format!(
+                "request.footprint: `imbalance_percent` must be positive, got {imbalance_percent}"
+            ),
+        ));
+    }
+
+    let Some(sess_rc) = env.session_rc() else {
+        return Ok(Value::Na);
+    };
+    let Some(chart) = sess_rc.borrow().chart_bars.clone() else {
+        return Ok(Value::Na);
+    };
+    let key = super::host::FootprintKey::new(&symbol, num_ticks, va_percentage, imbalance_percent);
+    let cached = sess_rc.borrow().footprint_cache.get(&key);
+    let series = match cached {
+        Some(series) => series,
+        None => {
+            let provider = sess_rc.borrow().footprint_provider.clone();
+            let request = super::host::FootprintRequest {
+                symbol: symbol.clone(),
+                num_ticks,
+                va_percentage,
+                imbalance_percent,
+            };
+            let fetched = provider
+                .footprint_series(&request, chart.as_slice())
+                .ok()
+                .map(std::rc::Rc::new);
+            sess_rc
+                .borrow_mut()
+                .footprint_cache
+                .insert(key, fetched.clone());
+            fetched
+        }
+    };
+    let i = env.bar_index();
+    match series.and_then(|s| s.get(i).cloned().flatten()) {
+        Some(fp) if !fp.rows.is_empty() => Ok(Value::Footprint(std::rc::Rc::new(fp))),
+        _ => Ok(Value::Na),
+    }
 }
 
 // ─────────────────────── named-arg plumbing ───────────────────────
@@ -1026,6 +1139,7 @@ const SEED_SPEC: &[ParamSpec] = &[p("seed", OptKind::Any, false)];
 const FOOTPRINT_SPEC: &[ParamSpec] = &[
     p("num_ticks", OptKind::Any, false),
     p("va_percentage", OptKind::Any, false),
+    p("imbalance_percent", OptKind::Any, false),
     p("symbol", OptKind::Any, false),
 ];
 

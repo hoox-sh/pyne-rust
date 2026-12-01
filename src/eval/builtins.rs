@@ -394,6 +394,18 @@ fn str_of_value(v: &Value) -> String {
             "chart.point(time={}, index={}, price={})",
             p.time, p.index, p.price
         ),
+        Value::Footprint(fp) => format!(
+            "footprint(symbol={:?}, rows={}, poc={}, vah={}, val={})",
+            fp.symbol,
+            fp.rows.len(),
+            fp.poc,
+            fp.vah,
+            fp.val
+        ),
+        Value::VolumeRow(row) => format!(
+            "volume_row(price={}, buy={}, sell={})",
+            row.price, row.buy_volume, row.sell_volume
+        ),
         Value::Series(sr) => crate::ast::py_repr_float(sr.current()),
         Value::Namespace(ns) => format!("<namespace {ns}>"),
         Value::Builtin(tag) => format!("<builtin {tag}>"),
@@ -1713,6 +1725,67 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 format!("unknown member `runtime.{member}` (supported: error)"),
             ));
         }
+        // Host-provider surface (slice 37c): alert frequency constants, the
+        // `log.*` recorders and the static spellings of the footprint /
+        // volume-row methods. The receiver-method forms resolve through the
+        // value kinds in `eval::mod`.
+        "alert" => {
+            return match member {
+                "freq_all" => Ok(Value::Str(intern_const(super::host::ALERT_FREQ_ALL))),
+                "freq_once_per_bar" => {
+                    Ok(Value::Str(intern_const(super::host::ALERT_FREQ_ONCE_PER_BAR)))
+                }
+                "freq_once_per_bar_close" => Ok(Value::Str(intern_const(
+                    super::host::ALERT_FREQ_ONCE_PER_BAR_CLOSE,
+                ))),
+                _ => Err(EvalError::at(
+                    span,
+                    format!(
+                        "unknown member `alert.{member}` (supported: freq_all, freq_once_per_bar, freq_once_per_bar_close)"
+                    ),
+                )),
+            };
+        }
+        "log" => {
+            const LOG_FNS: &[&str] = &["info", "warning", "error"];
+            static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+            if let Some(tag) = interned_tag("log", LOG_FNS, &TAGS, member) {
+                return Ok(Value::Builtin(tag));
+            }
+            return Err(EvalError::at(
+                span,
+                format!("unknown member `log.{member}` (supported: info, warning, error)"),
+            ));
+        }
+        "footprint" => {
+            static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+            if let Some(tag) = interned_tag("footprint", super::host::FOOTPRINT_MEMBERS, &TAGS, member)
+            {
+                return Ok(Value::Builtin(tag));
+            }
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `footprint.{member}` (supported: {})",
+                    super::host::FOOTPRINT_MEMBERS.join(", ")
+                ),
+            ));
+        }
+        "volume_row" => {
+            static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+            if let Some(tag) =
+                interned_tag("volume_row", super::host::VOLUME_ROW_MEMBERS, &TAGS, member)
+            {
+                return Ok(Value::Builtin(tag));
+            }
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `volume_row.{member}` (supported: {})",
+                    super::host::VOLUME_ROW_MEMBERS.join(", ")
+                ),
+            ));
+        }
         "request" => {
             const MEMBERS: &[&str] = &[
                 "security",
@@ -2013,6 +2086,7 @@ pub fn global_builtin(name: &str) -> Option<&'static str> {
         "string" => Some("string"),
         "iff" => Some("iff"),
         "alertcondition" => Some("alertcondition"),
+        "alert" => Some("alert"),
         "timestamp" => Some("timestamp"),
         _ => bare_alias(name),
     }
@@ -2385,6 +2459,12 @@ pub fn call_builtin(
     span: Span,
     env: &mut Env,
 ) -> Result<Value, EvalError> {
+    // Host-provider surface (`alert`, `log.*`, `footprint.*`,
+    // `volume_row.*`) lives in its own module. Receiver methods arrive here
+    // through `BoundBuiltin` with the receiver prepended.
+    if super::host::is_host_tag(tag) {
+        return super::host::call(tag, args, span, env);
+    }
     // `matrix.*` lives in its own module; the namespace/receiver tables above
     // hand out the `matrix.<member>` tags and the kernels are pure.
     if let Some(member) = tag.strip_prefix("matrix.") {

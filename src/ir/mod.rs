@@ -890,6 +890,7 @@ fn eval_bars_module_vm(
     {
         let mut sess = session.borrow_mut();
         sess.request_provider = std::sync::Arc::clone(&options.request_provider);
+        sess.footprint_provider = std::sync::Arc::clone(&options.footprint_provider);
         sess.chart_bars = Some(std::rc::Rc::new(bars.to_vec()));
     }
     let import_state = std::rc::Rc::new(std::cell::RefCell::new(crate::library::ImportState::new(

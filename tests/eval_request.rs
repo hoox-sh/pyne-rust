@@ -528,12 +528,16 @@ fn unknown_request_member_errors() {
 }
 
 #[test]
-fn request_footprint_is_na() {
+fn request_footprint_default_derives_rows() {
     let (got, _) = run_both(
         "x = request.footprint(100, 70)\nx\n",
         Arc::new(MockProvider::default()),
     );
-    assert!(got.iter().all(is_na));
+    assert!(
+        got.iter()
+            .all(|v| matches!(v, Value::Footprint(fp) if fp.rows.len() == 100)),
+        "default provider must derive a footprint, got {got:?}"
+    );
 }
 
 #[test]

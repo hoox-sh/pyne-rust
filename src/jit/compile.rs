@@ -1121,6 +1121,8 @@ fn empty_output() -> EvalOutput {
         library: None,
         exports: Vec::new(),
         alerts: Vec::new(),
+        alert_events: Vec::new(),
+        logs: Vec::new(),
         lines: Vec::new(),
         labels: Vec::new(),
         tables: Vec::new(),

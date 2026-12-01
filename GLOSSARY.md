@@ -48,6 +48,16 @@ Terms for the pyne-rust port. Use these exactly.
 - **Linefill record** — one recorded `linefill.new` drawing object for a run: handle, creation bar, last-mutation bar, the two referenced line handles (`line1`/`line2`), verbatim `color`, and a `deleted` flag. `set_color`/`delete` mutate the record in place; deleted linefills keep their record, and `linefill.all` returns only live handles. Exposed as `EvalOutput.linefills`; rendering is a host concern. _Avoid:_ fill (ambiguous with `plot.fill`).
 - **Linefill handle** — the per-run `Value::Linefill` id `linefill.new` returns; indexes the run's linefill table inside `EvalOutput.linefills`. Valid only within the run and carried as its own value kind (never a bare `Int`). _Avoid:_ linefill id, fill handle.
 
+## Host-provider vocabulary
+
+Terms for the record/provider surface behind `alert`, `log.*`, `footprint.*` and `volume_row.*`.
+
+- **Footprint record** — one bar's order-flow ladder returned by `request.footprint`: symbol, rows ordered low→high, value-area percentage, imbalance threshold, and the derived `poc`/`vah`/`val`/`total_volume`/`buy_volume`/`sell_volume`/`delta`. Carried as `Value::Footprint` and read through the `footprint.*` methods. _Avoid:_ volume profile (that is the row family's shape), footprint object.
+- **Volume row** — one price row of a footprint: midpoint `price`, `up_price`/`down_price` bounds, `buy_volume`/`sell_volume`, and the owning imbalance threshold. Carried as `Value::VolumeRow` and read through `volume_row.*` or `footprint.rows()`. _Avoid:_ footprint row (that is the record term), bucket.
+- **Alert event** — one recorded `alert(message, freq)` call: bar, message, and the validated `freq` wire value (`all`/`once_per_bar`/`once_per_bar_close`), exposed as `EvalOutput.alert_events`. The engine records and never sends; the host applies frequency gating and delivery. _Avoid:_ alert (ambiguous with `alertcondition`), notification.
+- **Log record** — one recorded `log.info`/`log.warning`/`log.error` call: bar, level and message, exposed as `EvalOutput.logs`. The engine never writes to a console or log sink. _Avoid:_ print, debug output.
+- **Footprint provider** — the host seam behind `request.footprint`: `FootprintProvider::footprint_series` returns one footprint (or `None`) per chart bar, cached per `(symbol, num_ticks, va_percentage, imbalance_percent)`. The default `DerivedFootprintProvider` derives deterministic rows from each bar's OHLCV+volume. _Avoid:_ order-flow feed, data source (too broad).
+
 ## Benchmarking vocabulary
 
 Terms for the benchmark harness. Use these exactly.

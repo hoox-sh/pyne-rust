@@ -56,6 +56,7 @@ pub use rng::DEFAULT_RANDOM_SEED;
 mod alerts;
 mod boxes;
 pub(crate) mod chart_points;
+pub mod host;
 mod labels;
 pub(crate) mod legacy;
 mod linefills;
@@ -76,6 +77,10 @@ mod timestamp;
 pub use alerts::AlertConditionRecord;
 pub use boxes::BoxRecord;
 pub use chart_points::ChartPoint;
+pub use host::{
+    AlertEventRecord, DerivedFootprintProvider, Footprint, FootprintError, FootprintProvider,
+    FootprintRequest, FootprintRow, LogLevel, LogRecord,
+};
 pub use labels::LabelRecord;
 pub use linefills::LinefillRecord;
 pub use lines::LineRecord;
@@ -295,6 +300,13 @@ pub enum Value {
     /// A `chart.point` value (immutable time/index/price triple). `Rc` so
     /// clones are cheap and `Value` stays 24 bytes; no per-run table.
     ChartPoint(std::rc::Rc<chart_points::ChartPoint>),
+    /// One bar's order-flow footprint (`request.footprint`), a value with
+    /// reference semantics. `Rc` so clones are cheap.
+    Footprint(std::rc::Rc<host::Footprint>),
+    /// One price row of a footprint (`footprint.rows()` / value model for
+    /// `volume_row.*`), carried as its own value kind so the methods are
+    /// unambiguous.
+    VolumeRow(std::rc::Rc<host::FootprintRow>),
     /// A bar series (OHLCV in this slice). Scalar contexts coerce to `current`.
     Series(std::rc::Rc<Series>),
     /// A builtin namespace (`math`, `str`, `input`).
@@ -347,6 +359,8 @@ impl PartialEq for Value {
             // Points are values: field-by-field (na fields never compare
             // equal, same rule as every other `Value`).
             (Value::ChartPoint(a), Value::ChartPoint(b)) => a == b,
+            (Value::Footprint(a), Value::Footprint(b)) => a == b,
+            (Value::VolumeRow(a), Value::VolumeRow(b)) => a == b,
             (Value::Series(a), Value::Series(b)) => a.current() == b.current(),
             (Value::Series(a), other) | (other, Value::Series(a)) => {
                 compare_eq(&Value::Float(a.current()), other)
@@ -371,6 +385,8 @@ impl PartialEq for Value {
             (Value::Polyline(_), _) | (_, Value::Polyline(_)) => false,
             (Value::Linefill(_), _) | (_, Value::Linefill(_)) => false,
             (Value::ChartPoint(_), _) | (_, Value::ChartPoint(_)) => false,
+            (Value::Footprint(_), _) | (_, Value::Footprint(_)) => false,
+            (Value::VolumeRow(_), _) | (_, Value::VolumeRow(_)) => false,
             (Value::Namespace(_), _) | (_, Value::Namespace(_)) => false,
             (Value::Builtin(_), _) | (_, Value::Builtin(_)) => false,
             (Value::BoundBuiltin(_), _) | (_, Value::BoundBuiltin(_)) => false,
@@ -452,6 +468,20 @@ impl fmt::Display for Value {
                 "chart.point(time={}, index={}, price={})",
                 p.time, p.index, p.price
             ),
+            Value::Footprint(fp) => write!(
+                f,
+                "footprint(symbol={:?}, rows={}, poc={}, vah={}, val={})",
+                fp.symbol,
+                fp.rows.len(),
+                fp.poc,
+                fp.vah,
+                fp.val
+            ),
+            Value::VolumeRow(row) => write!(
+                f,
+                "volume_row(price={}, buy={}, sell={})",
+                row.price, row.buy_volume, row.sell_volume
+            ),
             Value::Na => write!(f, "na"),
         }
     }
@@ -490,7 +520,9 @@ impl Value {
             | Value::Box(_)
             | Value::Polyline(_)
             | Value::Linefill(_)
-            | Value::ChartPoint(_) => true,
+            | Value::ChartPoint(_)
+            | Value::Footprint(_)
+            | Value::VolumeRow(_) => true,
         }
     }
     fn is_str_like(&self) -> bool {
@@ -747,6 +779,12 @@ pub(crate) struct BarSession {
     /// Recorded `alertcondition(...)` calls, in execution order (one record
     /// per call, per bar). No alert runtime — hosts consume the records.
     pub(crate) alerts: Vec<alerts::AlertConditionRecord>,
+    /// Recorded `alert(...)` delivery events, in execution order (one record
+    /// per call, per bar). The engine never sends; the host gates by `freq`.
+    pub(crate) alert_events: Vec<host::AlertEventRecord>,
+    /// Recorded `log.*` calls, in execution order (one record per call, per
+    /// bar). The engine never writes to stdout/stderr.
+    pub(crate) logs: Vec<host::LogRecord>,
     /// Recorded `line.*` drawing objects (one record per `line.new`,
     /// mutated in place by `set_*`/`delete`). See [`lines::LineRecord`].
     pub(crate) lines: Vec<lines::LineRecord>,
@@ -787,6 +825,11 @@ pub(crate) struct BarSession {
     pub(crate) chart_symbol: Option<String>,
     /// Per-run caches for request resolution (provider bars, alignments).
     pub(crate) request_cache: request::RequestCache,
+    /// Host-provided order-flow source for `request.footprint`. Defaults to
+    /// [`host::DerivedFootprintProvider`] (OHLCV-derived rows).
+    pub(crate) footprint_provider: std::sync::Arc<dyn host::FootprintProvider>,
+    /// Per-run memo of provider-backed footprint series.
+    pub(crate) footprint_cache: host::FootprintCache,
 }
 
 impl Default for BarSession {
@@ -803,6 +846,8 @@ impl Default for BarSession {
             library: None,
             exports: Vec::new(),
             alerts: Vec::new(),
+            alert_events: Vec::new(),
+            logs: Vec::new(),
             lines: Vec::new(),
             labels: Vec::new(),
             tables: Vec::new(),
@@ -816,6 +861,8 @@ impl Default for BarSession {
             chart_bars: None,
             chart_symbol: None,
             request_cache: request::RequestCache::new(),
+            footprint_provider: std::sync::Arc::new(host::DerivedFootprintProvider),
+            footprint_cache: host::FootprintCache::new(),
         }
     }
 }
@@ -949,6 +996,10 @@ impl Env {
         global.insert("ticker".to_string(), Value::Namespace("ticker"));
         global.insert("request".to_string(), Value::Namespace("request"));
         global.insert("runtime".to_string(), Value::Namespace("runtime"));
+        global.insert("alert".to_string(), Value::Namespace("alert"));
+        global.insert("log".to_string(), Value::Namespace("log"));
+        global.insert("footprint".to_string(), Value::Namespace("footprint"));
+        global.insert("volume_row".to_string(), Value::Namespace("volume_row"));
         global.insert("color".to_string(), Value::Namespace("color"));
         global.insert("format".to_string(), Value::Namespace("format"));
         global.insert("currency".to_string(), Value::Namespace("currency"));
@@ -1568,6 +1619,18 @@ fn soft_str(v: &Value) -> String {
         Value::ChartPoint(p) => format!(
             "chart.point(time={}, index={}, price={})",
             p.time, p.index, p.price
+        ),
+        Value::Footprint(fp) => format!(
+            "footprint(symbol={:?}, rows={}, poc={}, vah={}, val={})",
+            fp.symbol,
+            fp.rows.len(),
+            fp.poc,
+            fp.vah,
+            fp.val
+        ),
+        Value::VolumeRow(row) => format!(
+            "volume_row(price={}, buy={}, sell={})",
+            row.price, row.buy_volume, row.sell_volume
         ),
     }
 }
@@ -2296,6 +2359,16 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         let v = alerts::call(positional, named, call.span, env)?;
                         return Ok(Flow::Value(Some(v)));
                     }
+                    if host::is_host_tag(tag) {
+                        if !named.is_empty() {
+                            return Err(EvalError::at(
+                                call.span,
+                                format!("builtin `{tag}` does not accept named arguments"),
+                            ));
+                        }
+                        let v = host::call(tag, &positional, call.span, env)?;
+                        return Ok(Flow::Value(Some(v)));
+                    }
                     if lines::is_line_tag(tag) {
                         let v = lines::call(tag, positional, named, call.span, env)?;
                         return Ok(Flow::Value(Some(v)));
@@ -2520,6 +2593,38 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         format!(
                             "unknown member `{}` on chart.point (supported: time, index, price)",
                             a.attr
+                        ),
+                    )),
+                },
+                Value::Footprint(fp) => match host::footprint_method_tag(&a.attr) {
+                    Some(tag) => Ok(Flow::Value(Some(Value::BoundBuiltin(std::rc::Rc::new(
+                        BoundBuiltinDef {
+                            receiver: Value::Footprint(fp),
+                            name: tag,
+                        },
+                    ))))),
+                    None => Err(EvalError::at(
+                        a.span,
+                        format!(
+                            "unknown member `{}` on footprint (supported: {})",
+                            a.attr,
+                            host::FOOTPRINT_MEMBERS.join(", ")
+                        ),
+                    )),
+                },
+                Value::VolumeRow(row) => match host::volume_row_method_tag(&a.attr) {
+                    Some(tag) => Ok(Flow::Value(Some(Value::BoundBuiltin(std::rc::Rc::new(
+                        BoundBuiltinDef {
+                            receiver: Value::VolumeRow(row),
+                            name: tag,
+                        },
+                    ))))),
+                    None => Err(EvalError::at(
+                        a.span,
+                        format!(
+                            "unknown member `{}` on volume_row (supported: {})",
+                            a.attr,
+                            host::VOLUME_ROW_MEMBERS.join(", ")
                         ),
                     )),
                 },
@@ -2798,6 +2903,8 @@ pub(crate) fn type_name(v: &Value) -> String {
         Value::Polyline(_) => "polyline".into(),
         Value::Linefill(_) => "linefill".into(),
         Value::ChartPoint(_) => "chart.point".into(),
+        Value::Footprint(_) => "footprint".into(),
+        Value::VolumeRow(_) => "volume_row".into(),
         Value::Series(_) => "series".into(),
         Value::Namespace(_) => "namespace".into(),
         Value::Builtin(_) | Value::BoundBuiltin(..) => "builtin".into(),
@@ -4250,6 +4357,8 @@ pub(crate) fn finish_session(
         library: sess.library,
         exports: sess.exports,
         alerts: sess.alerts,
+        alert_events: sess.alert_events,
+        logs: sess.logs,
         lines: sess.lines,
         labels: sess.labels,
         tables: sess.tables,
@@ -4287,6 +4396,13 @@ pub struct EvalOutput {
     pub library: Option<plots::LibraryInfo>,
     pub exports: Vec<plots::ExportRecord>,
     pub alerts: Vec<alerts::AlertConditionRecord>,
+    /// Recorded `alert(...)` delivery events, one per executed call (per
+    /// bar), in execution order. The engine never sends: the host applies
+    /// the recorded `freq` and performs delivery.
+    pub alert_events: Vec<host::AlertEventRecord>,
+    /// Recorded `log.info`/`log.warning`/`log.error` calls, one per executed
+    /// call (per bar), in execution order. The engine never writes logs.
+    pub logs: Vec<host::LogRecord>,
     /// Recorded `line.*` drawing objects (one record per `line.new`), in
     /// execution order. `set_*`/`delete` mutate a record in place, so a
     /// deleted line stays in the vector with `deleted = true`.
@@ -4359,6 +4475,12 @@ pub struct EvalOptions {
     /// `MockRequestProvider`-style test double) here. `Arc` so one provider
     /// instance can be shared across runs.
     pub request_provider: std::sync::Arc<dyn RequestProvider>,
+    /// Order-flow source for `request.footprint` / `volume_row.*`. Defaults
+    /// to [`DerivedFootprintProvider`], which derives deterministic rows
+    /// from each chart bar's OHLCV+volume. Hosts with real order-flow data
+    /// wire their own [`FootprintProvider`] here. `Arc` so one provider can
+    /// be shared across runs.
+    pub footprint_provider: std::sync::Arc<dyn FootprintProvider>,
 }
 
 impl Default for EvalOptions {
@@ -4369,6 +4491,7 @@ impl Default for EvalOptions {
             input_overrides: std::collections::HashMap::new(),
             backend: Backend::from_env(),
             request_provider: std::sync::Arc::new(NoopRequestProvider),
+            footprint_provider: std::sync::Arc::new(DerivedFootprintProvider),
         }
     }
 }
@@ -4388,6 +4511,7 @@ impl EvalOptions {
             input_overrides: std::collections::HashMap::new(),
             backend: Backend::Vm,
             request_provider: std::sync::Arc::new(NoopRequestProvider),
+            footprint_provider: std::sync::Arc::new(DerivedFootprintProvider),
         }
     }
 
@@ -4401,6 +4525,15 @@ impl EvalOptions {
     /// Options with a [`RequestProvider`] for `request.*` builtins.
     pub fn with_request_provider(mut self, provider: std::sync::Arc<dyn RequestProvider>) -> Self {
         self.request_provider = provider;
+        self
+    }
+
+    /// Options with a [`FootprintProvider`] for `request.footprint`.
+    pub fn with_footprint_provider(
+        mut self,
+        provider: std::sync::Arc<dyn FootprintProvider>,
+    ) -> Self {
+        self.footprint_provider = provider;
         self
     }
 }
@@ -4500,6 +4633,7 @@ pub fn eval_bars_full_with_timeframe_and_options(
     {
         let mut sess = session.borrow_mut();
         sess.request_provider = std::sync::Arc::clone(&options.request_provider);
+        sess.footprint_provider = std::sync::Arc::clone(&options.footprint_provider);
         sess.chart_bars = Some(std::rc::Rc::new(bars.to_vec()));
     }
     // Pine derived source series (hl2/hlc3/ohlc4/hlcc4), per-bar OHLCV combos.
@@ -4678,6 +4812,8 @@ pub fn eval_bars_full_with_timeframe_and_options(
         library: sess.library,
         exports: sess.exports,
         alerts: sess.alerts,
+        alert_events: sess.alert_events,
+        logs: sess.logs,
         lines: sess.lines,
         labels: sess.labels,
         tables: sess.tables,
@@ -4691,6 +4827,7 @@ pub fn eval_bars_full_with_timeframe_and_options(
 pub(crate) use alerts::call as alerts_call;
 pub(crate) use boxes::{call as boxes_call, is_box_tag};
 pub(crate) use chart_points::{call as chart_points_call, is_tag as is_chart_point_tag};
+pub(crate) use host::{call as host_call, is_host_tag};
 pub(crate) use labels::{call as labels_call, is_label_tag};
 pub(crate) use linefills::{call as linefills_call, is_linefill_tag};
 pub(crate) use lines::{call as lines_call, is_line_tag};

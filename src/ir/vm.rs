@@ -508,6 +508,19 @@ impl<'m> Vm<'m> {
                                 stack.push(v);
                                 continue;
                             }
+                            if crate::eval::is_host_tag(tag) {
+                                if !named.is_empty() {
+                                    return Err(EvalError {
+                                        message: format!(
+                                            "builtin `{tag}` does not accept named arguments"
+                                        ),
+                                        span: Some(span),
+                                    });
+                                }
+                                let v = crate::eval::host_call(tag, &positional, span, cx.env)?;
+                                stack.push(v);
+                                continue;
+                            }
                             if crate::eval::is_label_tag(tag) {
                                 let v = crate::eval::labels_call(
                                     tag,
@@ -1690,6 +1703,44 @@ impl<'m> Vm<'m> {
                                 }
                             }
                         }
+                        Value::Footprint(fp) => {
+                            match crate::eval::host::footprint_method_tag(attr) {
+                                Some(tag) => stack.push(Value::BoundBuiltin(std::rc::Rc::new(
+                                    crate::eval::BoundBuiltinDef {
+                                        receiver: Value::Footprint(fp.clone()),
+                                        name: tag,
+                                    },
+                                ))),
+                                None => {
+                                    return Err(EvalError {
+                                        message: format!(
+                                            "unknown member `{attr}` on footprint (supported: {})",
+                                            crate::eval::host::FOOTPRINT_MEMBERS.join(", ")
+                                        ),
+                                        span: Some(span),
+                                    })
+                                }
+                            }
+                        }
+                        Value::VolumeRow(row) => {
+                            match crate::eval::host::volume_row_method_tag(attr) {
+                                Some(tag) => stack.push(Value::BoundBuiltin(std::rc::Rc::new(
+                                    crate::eval::BoundBuiltinDef {
+                                        receiver: Value::VolumeRow(row.clone()),
+                                        name: tag,
+                                    },
+                                ))),
+                                None => {
+                                    return Err(EvalError {
+                                        message: format!(
+                                            "unknown member `{attr}` on volume_row (supported: {})",
+                                            crate::eval::host::VOLUME_ROW_MEMBERS.join(", ")
+                                        ),
+                                        span: Some(span),
+                                    })
+                                }
+                            }
+                        }
                         Value::Int(_)
                         | Value::Float(_)
                         | Value::Bool(_)
@@ -1854,6 +1905,7 @@ impl<'m> Vm<'m> {
                         "study" => Some(Value::Builtin("study")),
                         "strategy" => Some(Value::Builtin("strategy")),
                         "alertcondition" => Some(Value::Builtin("alertcondition")),
+                        "alert" => Some(Value::Builtin("alert")),
                         "timestamp" => Some(Value::Builtin("timestamp")),
                         // Bare v3/v4 alias targets (`sma` → `ta.sma`, `abs`
                         // → `math.abs`, `security` → `request.security`, …):
