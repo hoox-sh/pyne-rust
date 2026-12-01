@@ -84,7 +84,7 @@ Print the span fields directly when you need machine-readable locations;
 | `syntax error at L:C` | Grammar mismatch | Compare with a fixture in `tests/fixtures/parser/` |
 | `expected INDENT` | Block body not indented by 4 spaces | Indent the body |
 | `undefined name \`x\`` | Read before assignment | Initialize `x` or guard the read |
-| `unknown member \`ta.foo\`` | Builtin not implemented | Check [Known divergences and limits](/pyne-rust/docs/reference/missing-features) |
+| `unknown member \`ta.foo\`` | Unregistered name | Check [Known divergences and limits](/pyne-rust/docs/reference/missing-features) |
 | `builtin \`array.get\` does not accept named arguments` | Named args not wired for that builtin | Use positional args, or a builtin that supports names |
 | `no library search paths configured` | `import` without paths | Set `EvalOptions::library_paths` |
 | `library 'ns/name/1' not found` | Wrong path/name/version | Check the search path and exact version |

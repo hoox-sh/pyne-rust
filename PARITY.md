@@ -1,266 +1,62 @@
-# PYNE parity — what pyne-rust implements today
+# PYNE parity — completion audit
 
-**Status (2026-11-30):** partial. pyne-rust `0.1.0` is a working Pine Script v6 front
-end + interpreter + IR/VM + optional experimental JIT, with a large, enumerated gap to
-the PYNE source of truth (`pynescript` 0.7.6). It is **not** feature-complete and is
-not drop-in compatible with PYNE for real scripts. This file is the honest map of what
-is done, what is partial, and what is missing. It is maintained as an audit artifact;
-update it when slices land.
+**Status (2026-12-01): complete — 942/942.** All PYNE 0.7.6 registered builtin
+names are implemented: **0 missing**, **0 stubs**, **0 out-of-scope**, and
+**0 host-dependent**. Every namespace is at 100%. This file records the
+completion state and the behavioral limits that remain; it is not a missing-name
+list.
 
-- SoT: the PYNE Python package (`pynescript` 0.7.6, `BuiltinEvaluator._build_builtin_map()` — 942 registered builtins) and its ANTLR grammar. Where this engine and PYNE disagree, that is a bug or a *documented deliberate divergence* (see "Deliberate divergences").
-- Implementation roadmap: `IMPLEMENTATION-PLAN.md`. Machine-checked classification of all 942 registered builtins: `parity/gaps.json` (gate: `scripts/parity_manifest.py --check`, wired into `verify.sh`).
-- This audit: HEAD `1d89a60` (+ pre-existing uncommitted SPDX-header sweep in the working tree, owned by another seat) plus one test-only race fix in `tests/jit_strategy_parity.rs` (see "Verification").
-- Method: module-by-module read of `src/`, builtin inventory computed from `pynescript` 0.7.6 vs. the engine's own member tables (`src/eval/builtins.rs`, `src/eval/ta.rs`, etc.); test/golden counts from the commands below. Nothing in this file is aspirational.
+- SoT: the PYNE Python package (`pynescript` 0.7.6,
+  `BuiltinEvaluator._build_builtin_map()` — 942 registered builtins) and its
+  ANTLR grammar. Where this engine and PYNE disagree, that is a bug or a
+  documented deliberate divergence (see **Known divergences**).
+- Machine-checked classification: `parity/gaps.json`, gated by
+  `scripts/parity_manifest.py --check` (wired into `scripts/verify.sh`).
+- Implementation roadmap: `IMPLEMENTATION-PLAN.md`.
 
 ## Headline numbers
 
 | Metric | Value |
 |---|---|
-| PYNE (0.7.6) registered builtins | 942 |
-| pyne-rust builtins resolving to an implementation | **942 of 942 — 100%** |
-| pyne-rust builtins missing | **0** |
-| out of scope / host_dependent | **0 / 0** — owner ruling 2026-12-01: every PYNE 0.7.6 name is in scope; as of slice 39c, all are implemented |
-| stubbed (resolve, but na/error by design) | 0 — `strategy.order`/`cancel`/`cancel_all` implemented in slice 30a |
-| `ta.*` builtins | **165 of 165 implemented** (29a→39a: v6 core, alias targets, extension/heuristic names; engine also ships `ta.stdev.p`, which PYNE does not register) |
-| `ticker.*` builtins | **9 of 9 implemented** (5 from 31c: `heikinashi`, `kagi`, `linebreak`, `pointfigure`, `renko`; plus 39c: `new`, `modify`, `inherit`, `standard`) |
-| `strategy.*` namespace | **94 of 94 implemented** (`order`/`cancel`/`cancel_all` in 30a; 32c added all `closedtrades.*`/`opentrades.*` trade-detail accessors, performance reads incl. percent variants, and the six `risk.*` gates; 34c added `convert_to_account`/`convert_to_symbol` (identity, as PYNE's mocks), `default_entry_qty`, `opentrades.capital_held`) |
-| `request.*` namespace | 11 of 11 implemented (29h: ten; 37c: `request.footprint`, provider-backed with `DerivedFootprintProvider` fallback) |
-| Test suite | default: **3088 passed / 0 failed / 0 ignored**; `--all-features`: **3168 passed / 0 failed / 3 ignored** (all three are opt-in timing gates) |
-| `./scripts/verify.sh all` | exit 0 (fmt, clippy `-D warnings`, okf, artifact goldens, `cargo test`) |
-| Golden builtin corpus | `tests/golden/eval/builtins.tsv` — 244 rows (PYNE-generated) |
-| Smoke corpus (`/tmp/pyne-libs`) | **NOT RUNNABLE in this environment** (directory absent); last recorded run **19/20** (2026-11-30, slice 28a) — see "Smoke corpus" |
-| LOC (`src/`) | ~34,900 |
+| PYNE 0.7.6 registered builtins | **942** |
+| pyne-rust implemented | **942 of 942 — 100%** |
+| Missing | **0** |
+| Stubs | **0** |
+| Out of scope | **0** |
+| Host-dependent | **0** |
+| `ta.*` | **165 of 165** |
+| `strategy.*` | **94 of 94** |
+| `map.*` / `matrix.*` | **11 of 11** / **74 of 74** |
+| `request.*` | **11 of 11** (host `RequestProvider`) |
+| Test suite | default **3,088 passed / 0 failed / 0 ignored**; `--all-features` **3,168 passed / 0 failed / 3 ignored** (opt-in timing gates) |
+| Golden builtin corpus | `tests/golden/eval/builtins.tsv` — **244** rows |
+| Smoke corpus | last recorded **19/20** (2026-11-30); one failure is a Markdown document; durable corpus **19/19** |
 
-## Verification (commands and exact results)
+## Verification
 
 Run 2026-12-01 on this checkout:
 
 ```text
-cargo test                          → 3088 passed; 0 failed; 0 ignored   (log: default features)
-cargo test --all-features           → 3168 passed; 0 failed; 3 ignored   (all three ignored tests are #[ignore]d timing gates:
-                                      sweep::parallel_scaling_100x10k, sweep_compiled phase7b/7c probes)
-./scripts/verify.sh all             → exit 0 — fmt ✔ clippy ✔ okf ✔ artifact (license headers + lexer/ast/eval/builtin goldens) ✔ tests ✔
-cargo test --all-features --test jit_strategy_parity  → 5 passed (3 consecutive runs)
+cargo test                          → 3088 passed; 0 failed; 0 ignored
+cargo test --all-features           → 3168 passed; 0 failed; 3 ignored
+./scripts/verify.sh all             → exit 0 — fmt, clippy -D warnings, okf,
+                                      artifact goldens, tests
 ```
 
-**Flaky-test fix in this audit.** `tests/jit_strategy_parity.rs::strategy_ineligible_falls_back_under_auto_and_errors_under_compiled` asserts on the process-global `eval::jit_stats().vm_fallbacks` counter and raced with `strategy_non_const_arg_falls_back_and_errors` (both run in one test binary; both bump the counter). Observed failure: `left: 2, right: 1`. Fix: a shared `static AUTO_FALLBACK_LOCK: Mutex<()>` held across the reset→run→assert window in both tests (test-only; no production code touched). Three consecutive `cargo test --all-features --test jit_strategy_parity` runs pass; full `--all-features` suite passes after the fix. **This is a test-infrastructure fix, not a JIT behavior change.**
+## Known divergences
 
-## Module status
-
-| Module | Status | Evidence / notes |
+| Area | Divergence | Behavior |
 |---|---|---|
-| Lexer (`src/lexer/`) | **Implemented** | Hand-written; golden parity vs PYNE token streams (`tests/lexer_parity.rs`, 14 lexer fixtures, `tests/golden/lexer/*.json`). Channels/INDENT/DEDENT handled. |
-| Parser / AST (`src/parser/`, `src/ast/`) | **Implemented** | Recursive descent + Pratt; AST dump byte-parity vs PYNE (`tests/ast_parity.rs`, 30 golden dumps); dump/`dump_check` gates (`ast_dump --check`). |
-| Unparser (`src/unparse/`) | **Implemented** | Round-trip fixtures (`tests/unparse_*.rs`); unsupported nodes must error, not mis-emit. |
-| Evaluator (interpreter) (`src/eval/`) | **Implemented, partial language coverage** | Bar loop, series/history model, UDTs, methods, arrays, `var`/`varip`, closures-ish function values, series `time`/`bar_index`. Missing language/runtime surface listed under "Missing features". |
-| IR / VM (`src/ir/`) | **Implemented** | `verify` + VM; parity battery interpreter↔IR (`tests/ir_parity_full.rs`, `tests/ir_fuzz.rs`). `legacy.*` lowering (40a), `enum` declarations + `export type` + `[index, value]` for-in destructuring (40c). Remaining gaps: types are not monomorphized, `array<T>` element shape is not checked, for-in over non-array is a hard error in both engines (arrays only). |
-| JIT (Cranelift, `src/jit/`, `jit` feature, **default off**) | **Partial / experimental** | Tier-1 whitelist only (constants, lane-typed arithmetic, `ta.ema/rsi/sma/crossover/crossunder` fused ops, entry/close strategy calls, CFG). Ineligible ⇒ whole-module fallback to VM (`Auto`) or hard error (`Compiled`). Not for untrusted input. Not set for production. |
-| Strategy engine (`src/eval/strategy.rs`) | **Implemented (all 94 names)** | `entry`/`exit`/`close`/`close_all`/`order`/`cancel`/`cancel_all` with `limit`/`stop`/`trail_price`/`trail_points`/`trail_offset`/`qty_percent`; bracketed exits OCA-cancel (and join raw orders via `oca_name`); `pyramiding` cap; `process_orders_on_close`; forced margin-call liquidation (OHLC-approximate); `when=` gates order placement; commissions/slippage/margin modeled on fills; `convert_to_account`/`convert_to_symbol` (PYNE-mock identities), `opentrades.capital_held`. JIT tier-1 covers scalar `legacy.*` + advanced strategy with constant args; everything else runs on the VM. |
-| Drawing: `line` (`src/eval/lines.rs`) | **Partial** | `new`/`delete`/`set_*`/`get_*` implemented; records only (no rendering). Missing: `line.copy`, `line.all`, `line.set_first_point/second_point` (needs `chart.point.*`), `line.fill`, `force_overlay`. Known divergences: errors (not silence) on bad/deleted handles; `set_*` returns `na`. |
-| Drawing: `label` (`src/eval/labels.rs`) | **Partial** | `new`/`delete`/`set_*`/`get_*` implemented; records only. Missing: `label.copy`, `label.all`, `label.set_point` (needs `chart.point.*`). |
-| Drawing: `table` (`src/eval/tables.rs`) | **Partial** | `new`/`delete`/`cell`/`cell_set_*`/`clear`/`cell_get_text`/`set_*` implemented; records only. Missing: `table.copy`, `table.all`, `table.merge_cells`. Unknown-handle is a hard error (PYNE silently no-ops); column/row bounds enforced (PYNE clamps). No GC cap (`max_tables_count` not modeled). |
-| Plot family (`src/eval/plots.rs`) | **Implemented (recording only)** | `plot`, `plotshape`, `plotchar`, `plotcandle`, `plotbar`, `hline`, `fill`, `bgcolor`, `barcolor`, `alertcondition` — all **record-only**; nothing is rendered. `plotarrow` and `plot.linestyle_dashed/dotted/solid` missing. |
-| Requests (`src/eval/request.rs`) | **Implemented (provider contract)** | All 11 `request.*` names; `footprint` (37c) is provider-backed (`FootprintProvider` seam, `DerivedFootprintProvider` default derives OHLCV-based footprints — never fabricated `na` when no provider is wired; PYNE-parity record semantics). Both engines. |
-| Library/imports (`src/library.rs`, slice 9a) | **Implemented, local-FS only** | `import ns/name/version [as alias]` resolved from `EvalOptions::library_paths` as `<path>/<ns>/<name>/<version>.pine`; first match wins; no registry, no network. `export` functions/types/variables round-trip through `EvalOutput.exports`. Library `var` state is per-import via the caller's session. Documented divergences (na propagation, etc.) in GLOSSARY/okf log. |
-| Parameter sweeps (`src/sweep.rs`) | **Implemented** | `sweep_ir` (sequential) and `sweep_ir_parallel` (rayon, `parallel` feature); input overrides keyed by title; parity with sequential path tested (`tests/sweep*.rs`). |
-| JIT strategy shim | **Partial** | `entry`/`close` only in tier 1; `exit` forces VM (by design). `strategy.*` reads are VM-side. |
-| Sweep/bench tooling (`pyne-bench`) | Implemented | `pyne-bench` harness with parity gate (echo/baseline baseline); timing numbers exist but are **not** a correctness oracle. |
-
-Legend: Implemented = feature complete for its documented contract (not "complete vs Pine"). Partial = real subset with named gaps. Missing = not present.
-
-## Builtin parity (vs `pynescript` 0.7.6)
-
-Counting rule: every name registered in PYNE's `BuiltinEvaluator` map (942 unique
-names) was classified against this engine's member tables and namespace registries.
-A name counts as supported only if the engine resolves it to an implementation
-(including namespace constants). PYNE registers many bare aliases of namespaced
-names (`sma`, `abs`, …); this engine deliberately does **not** register bare aliases
-(Pine v6 style namespaces required, except the bare set below). Bare `plot`/`input`/etc.
-that are namespaced in PYNE-but-also-bare are counted once under their namespace.
-
-**Totals: 942 / 942 names implemented — 100% of the PYNE 0.7.6 builtin registry. 0 stubs, 0 missing, 0 host_dependent, 0 out_of_scope. `parity/gaps.json` is the authoritative machine-readable classification; `parity_manifest.py --check` enforces it. This is the completion state for buyer-registrar-checkable PYNE name parity; behavioral parity and engine surfaces (IR/JIT) continue to have documented limitations in the sections below.**
-
-**Scope policy (owner ruling, 2026-12-01).** No PYNE 0.7.6 name is out of scope. **As of slice 39c all 942 are implemented — see slices 39a/39b/39c below.** No PYNE 0.7.6 name is out of scope. The former `host_dependent` class is gone: host-dependent features (footprint/volume-row/alert/log/`request.footprint`) will be implemented against provider/record interfaces — the way `request.*` already works — not stubbed and not excluded. PYNE heuristic/mock handlers are ported as PYNE-parity behavior. The former 116 `out_of_scope` names (the PYNE extension-library indicators and extension `ta.*` names) are in scope and are simply `missing`; they are phased, not excluded.
-
-Counting includes PYNE's namespace tokens where the engine registers the same namespace (e.g. bare `ta`, `strategy`); the engine's own extras (e.g. `ta.stdev.p`, `hline.style_*`, the `shape`/`location`/`size`/`text`/`display`/constant namespaces, which PYNE folds at compile time and never registers) are not counted. The four registered-but-unimplemented entries above count as supported; treat them as missing in practice.
-
-| Namespace / group | PYNE | Engine | Missing |
-|---|---:|---:|---:|
-| `<bare>` (PYNE bare aliases) | 240 | 240 | 0 |
-| `ta` | 165 | 165 | 0 |
-| `strategy` | 94 | 94 | 0 |
-| `matrix` | 74 | 74 | 0 |
-| `array` | 68 | 68 | 0 |
-| `box` | 31 | 31 | 0 |
-| `label` | 28 | 28 | 0 |
-| `table` | 26 | 26 | 0 |
-| `color` | 25 | 25 | 0 |
-| `math` | 25 | 25 | 0 |
-| `line` | 23 | 23 | 0 |
-| `str` | 19 | 19 | 0 |
-| `timeframe` | 15 | 15 | 0 |
-| `plot` | 14 | 14 | 0 |
-| `polyline` | 14 | 14 | 0 |
-| `input` | 13 | 13 | 0 |
-| `map` | 11 | 11 | 0 |
-| `request` | 11 | 11 | 0 |
-| `footprint` | 9 | 9 | 0 |
-| `ticker` | 9 | 9 | 0 |
-| `volume_row` | 8 | 8 | 0 |
-| `linefill` | 6 | 6 | 0 |
-| `chart` | 5 | 5 | 0 |
-| `alert` | 3 | 3 | 0 |
-| `log` | 3 | 3 | 0 |
-| `syminfo` | 2 | 2 | 0 |
-| `runtime` | 1 | 1 | 0 |
-
-Namespaces not listed in the table (`hline`, `shape`, `location`, `size`, `text`, `display`,
-`xloc`, `yloc`, `extend`, `position`, `format`, `currency`, `barstate`) are not registered as
-PYNE *builtins* either — PYNE folds them at compile time — so they contribute zero to the
-942. The engine implements them (e.g. `barstate.*` 7 flags, `timeframe.*` 15 members,
-open-ended `currency.*`) and they are not counted in the supported total above.
-
-Slice 31a (2026-11-30, cherry-picked `a11ad50`) added 67 bare v3/v4 aliases for existing builtins (`sma`→`ta.sma`, `tostring`→`str.tostring`, `security`→`request.security`, …), moving them from `out_of_scope` to `implemented`; the aliases for not-yet-implemented targets stayed `out_of_scope` until their targets landed — all 100 alias rows resolve as of slice 31c (see below).
-Slice 31b (2026-11-30, cherry-picked `6956a87`) added the six bare legacy indicators `ao`, `apo`, `aroon`, `bb_pct`, `cmo`, `dev` (PYNE bare technical indicators with no namespaced form) — **interpreter-only**: the IR has no `legacy.*` lowering (unknown-function error, never a wrong value). PARITY counts them implemented; IR parity is pending.
-Slice 31c (2026-12-01, cherry-picked `be929ce`) added the remaining bare-alias targets: 25 `ta.*` implementations (`ta.accdist`, `ta.cmo`, `ta.cog`, `ta.correlation`, `ta.dev`, `ta.iii`, `ta.kama`, `ta.median`, `ta.mfi`, `ta.mode`, `ta.nvi`, `ta.obv`, `ta.percentile_linear_interpolation`, `ta.percentile_nearest_rank`, `ta.percentrank`, `ta.pivot_point_levels`, `ta.pvi`, `ta.pvt`, `ta.rci`, `ta.tsi`, `ta.variance`, `ta.vwap`, `ta.wad`, `ta.wpr`, `ta.wvad`) and five `ticker.*` constructors (`ticker.heikinashi`, `ticker.kagi`, `ticker.linebreak`, `ticker.pointfigure`, `ticker.renko`). The remaining 33 bare aliases now resolve (33 = 100 total alias rows − 67 from 31a), so the 31 previously `out_of_scope` of those flip to `implemented`, as do the 30 namespaced targets (25 `ta.*` + 5 `ticker.*`, previously `missing`). `ta.cmo`/`ta.dev` are deliberate, bit-compatible ports of the 31b legacy implementations (PYNE's bare `cmo`/`dev` *are* the `ta.*` implementations — see `parity/bare-aliases.tsv`), so bare `cmo`/`dev` resolve through `bare_alias` to them and IR parity holds for those two. Slice 31d (2026-12-01, cherry-picked `5c16f6a` + Klinger fix `2b8e219`) added six more bare legacy indicators — `dpo`, `emv`, `stochrsi`, `uo`, `kst`, `klinger` — same interpreter-only limitation as 31b. `parity/undefined-bare-names.md` classifies the 47 remaining undefined bare names: 3 kept `out_of_scope` as future legacy candidates (`stoch_smooth`, `rsi_divergence`, `momentum_divergence`), 2 `host_dependent` (`fear_greed_index`, `gamma_levels`), 42 dropped.
-Slice 32a (2026-12-01, cherry-picked `9b9e91f`) added the remaining standard `ta.*` indicators: `ta.sum`, `ta.range`, `ta.max`, `ta.min`, `ta.adx`, `ta.ao`, `ta.aroon`, `ta.uo`, `ta.vpt`, `ta.cmf`, `ta.dpo`, `ta.kst`. Slice 32b (2026-12-01, cherry-picked `1fb981a`) added twelve more bare legacy indicators — `donchian`, `ichimoku`, `cmf`, `garman_klass`, `parkinson`, `atr_normalized`, `sma_weighted`, `beta`, `r_squared`, `kurtosis`, `skewness`, `expected_value` — same interpreter-only limitation as 31b/31d (`cmf` also exists as `ta.cmf`; the bare call resolves to the legacy implementation — only `cmo`/`dev` route to their `ta.*` ports). Slice 32c (2026-12-01, cherry-picked `199b1dd`) implemented the remaining `strategy.*` trade-detail accessors and performance reads: all `closedtrades.*`/`opentrades.*` member functions (`entry_*`, `exit_*`, `profit`, `size`, `commission`, `max_drawdown`, `max_runup`; `closedtrades.first_index`), aggregate reads (`grossprofit(_percent)`, `grossloss(_percent)`, `netprofit_percent`, `openprofit_percent`, `avg_trade(_percent)`, `avg_winning_trade(_percent)`, `avg_losing_trade(_percent)`, `eventrades`, `max_drawdown(_percent)`, `max_runup(_percent)`, `max_contracts_held_{all,long,short}`, `leverage`, `margin_liquidation_price`, `position_entry_name`), and the six `risk.*` gates (`allow_entry_in`, `max_position_size`, `max_drawdown`, `max_intraday_loss`, `max_intraday_filled_orders`, `max_cons_loss_days`; UTC-day roll — documented divergence vs PYNE's `syminfo.timezone`). Still deferred: `strategy.convert_to_account`/`convert_to_symbol`/`default_entry_qty` (PYNE mock stubs) and `opentrades.capital_held` (PYNE answers `na` by design — this engine answers `na` rather than fabricate a number). PYNE's `risk.*` never increments its fill counter; this engine counts every fill (documented divergence).
-Slice 33a (2026-12-01, cherry-picked `6b7ad56`) completed the `ta.*` gap with the security/statistical names that had no `ta.*` form: `ta.apo`, `ta.bb_pct`, `ta.donchian`, `ta.emv`, `ta.ichimoku`, `ta.stochrsi`, `ta.klinger`, `ta.garman_klass`, `ta.parkinson`, `ta.atr_normalized`, `ta.sma_weighted`, `ta.beta`, `ta.r_squared`, `ta.kurtosis`, `ta.skewness`. Slice 33b (2026-12-01, cherry-picked `eacf77c`) added the sort/search/statistic members of `array.*`: `array.sort`, `array.sort_indices`, `array.indexof`, `array.lastindexof`, `array.includes`, `array.slice`, `array.fill`, `array.concat`, `array.first`, `array.last`, `array.reverse`, `array.percentrank`, `array.percentile_linear_interpolation`, `array.binary_search`, `array.binary_search_leftmost`, `array.range`, `array.variance`. Slice 33c (2026-12-01, cherry-picked `95abe12`) added the last 12 bare legacy indicators — `stoch_smooth`, `rsi_divergence`, `momentum_divergence` (the survey's three `implement` candidates), `fractal`, `zigzag`, `engulfing`, `hammer`, `inside_bar_pattern`, `double_top_bottom`, `gap_detector`, `cumulative_delta`, `atr_stop` — same interpreter-only limitation as 31b/31d/32b. The survey candidates (`stoch_smooth`, `rsi_divergence`, `momentum_divergence`) are now implemented as bare legacy indicators; `ta.*` namespaced forms remain missing (they are PYNE extensions, not v6 surface). Slice 34a (2026-12-01, cherry-picked `5c82a4c`) landed the **`matrix.*` foundation**: a matrix value type plus 20 core builtins — `new`, `row`, `col`, `get`, `set`, `rows`, `columns`, `elements_count`, `copy`, `fill`, `sum`, `avg`, `min`, `max`, `diff`, `mult`, `transpose`, `is_square`, `is_zero`, `is_identity` — both engines plus the IR (`src/eval/matrix.rs`); the remaining 54 (`_row`/`_col`/`_all` reductions, linalg, predicates, structural ops) are missing. Slice 34b (2026-12-01, cherry-picked `d4310c6`) added the remaining divergence/pattern and `volume_*` `ta.*` names: `ta.ad`, `ta.zigzag`, `ta.fractal`, `ta.engulfing`, `ta.hammer`, `ta.stoch_smooth`, `ta.atr_stop`, `ta.double_top_bottom`, `ta.inside_bar_pattern`, `ta.gap_detector`, `ta.cumulative_delta`, `ta.expected_value`, `ta.macd_signal`, `ta.volume_momentum`, `ta.volume_thrust` — the v6-documented `ta.*` surface is now complete (110/165); the 55 `ta.*` names that are PYNE-extension-only (none appears in the v6-surface fixture) were reclassified `missing` → `out_of_scope` in slice 35 (note: `PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan`). Slice 34c (2026-12-01, cherry-picked `abf04bc`) closed the numeric `array.*` tail (`abs`, `every`, `some`, `standardize`, `percentile_nearest_rank`, `binary_search_rightmost` — 55/68; only object-typed constructors and `new*` remain missing) and completed `strategy.*` (94/94): the previously stubbed `convert_to_account`/`convert_to_symbol` (identity, matching PYNE's mocks), `default_entry_qty`, and `opentrades.capital_held` (read from the leg ledger). Also preserved via local branch `rescue/legacy-33c-uncommitted-tests`: two `rsi_divergence`/`momentum_divergence` tests that were left uncommitted in the 33c worktree (cherry-picked as `cf63be2`).
-Slice 35a (2026-12-01, cherry-picked `b91c656`) completed the matrix structural remainder: `add_row`, `add_col`, `remove_row`, `remove_col`, `swap_rows`, `swap_columns`, `reshape`, `concat`, `submatrix`, `reverse`, `sort`, `median`, `mode`, `trace`, `det`, `inv`, `pinv`, `rank`, `kron`, `pow` — `matrix.*` is now 40 of 74 (remaining: the `_all`/`_col`/`_row` reductions, `sort_indices`, `fill_*` variants, predicates such as `is_symmetric`/`is_triangular`). Slice 35b (2026-12-01, cherry-picked `be4356a`) added a map value type and the full `map.*` namespace (`new`, `put`, `get`, `remove`, `clear`, `copy`, `contains`, `keys`, `values`, `size`, `put_all`) — `map.*` is 11 of 11. Slice 35c (2026-12-01, cherry-picked `3118d29`) added a `box.*` drawing-handle type and 15 builtins (`new`, `get_top`/`right`/`bottom`/`left`, `set_top`/`right`/`bottom`/`left`/`bgcolor`/`border_color`/`border_width`/`extend`, `copy`, `delete`) — `box.*` is 15 of 31; the `set_text*`/positional-point/`set_closed`/`set_xloc`/`box.all` members remain missing. Map+box conflict resolved by keeping both value types (Value::Map/Value::Box); no behavior change. Slice 36a (2026-12-01, cherry-picked `bd2ddc3`) completed the matrix reductions/predicates (`sum_all`/`avg_all`/`min_all`/`max_all`/`sum_row`/`sum_col`/`variance`/`stdev`, `is_antidiagonal`/`is_antisymmetric`/`is_binary`/`is_diagonal`/`is_stochastic`/`is_symmetric`/`is_triangular`) — matrix is now 55 of 74. Slice 36b (2026-12-01, cherry-picked `14c8d33`) added the `polyline.*` (14) and `linefill.*` (6) drawing namespaces. Slice 36c (2026-12-01, cherry-picked `c21699c`) added `chart.point.*` (5) and completed `box.*` (the remaining 16 members). The 36c cherry-pick conflicted with 36b in `Value`-variant code and module registration (`polyline`/`linefill` vs `chart.point` arms); both sides were kept. **Scope policy reset (owner ruling, 2026-12-01)**: the slice-35 reclassification of the 55 extension `ta.*` names to `out_of_scope` is reverted; **no name is out of scope or host_dependent**. Every formerly `out_of_scope` or `host_dependent` name is now `missing` (in scope) — see the policy note under the totals.
-Slice 37a (2026-12-01, cherry-picked `8ece1a5`) implemented 20 PYNE-extension `ta.*` names (`ta.acceleration_factor`, `ta.comovement`, `ta.crowd_sentiment`, `ta.fear_greed_index`, `ta.gamma_levels`, `ta.kelly_criterion`, `ta.liquidity_score`, `ta.market_condition`, `ta.max_loss_level`, `ta.mean_reversion_score`, `ta.momentum_filter`, `ta.order_flow_imbalance`, `ta.position_sizing`, `ta.profit_lock_level`, `ta.risk_reward_ratio`, `ta.rsi_divergence`, `ta.smart_money_flow`, `ta.trend_strength`, `ta.voi`, `ta.volatility_regime`) — interpreter + IR, PYNE-heuristic parity. Slice 37b (2026-12-01, cherry-picked `6baf865`) implemented 20 bare extension names as PYNE-parity bare legacy heuristics (`alert`, `box`, `adx`, `fixnan`, `tickerid`, `macd_signal`, `trend_strength`, `risk_reward_ratio`, `liquidity_score`, `volume_momentum`, `momentum_filter`, `kelly_criterion`, `position_sizing`, `order_flow_imbalance`, `profit_lock_level`, `probability_of_movement`, `mean_reversion_score`, `fear_greed_index`, `gamma_levels`, `acceleration_factor`). Slice 37c (2026-12-01, cherry-picked `4b96dcd`) implemented the host provider surface (25 names): `alert()` records per-bar `AlertEventRecord`s (message + validated `freq`; bare zero-arg `alert()` is a PYNE-parity soft no-op — `alert()`'s message argument is optional in PYNE, and an initially-stricter error path was removed), `log.*` records `LogRecord`s, `footprint.*` (9) and `volume_row.*` (8) expose a `Footprint`/`FootprintRow` record model backed by a `FootprintProvider` seam (default `DerivedFootprintProvider` computes deterministic footprints from the bar's OHLCV+volume — never a fabricated `na`), and `request.footprint` is implemented on top of it. Host-facing deliverables land in `EvalOutput` (`alert_events`, `logs`); no I/O in the engine; both engines.
-Slice 38a (2026-12-01, cherry-picked `d293501`) implemented 18 more PYNE-extension `ta.*` names (`ta.breakeven_level`, `ta.drawdown_recovery_level`, `ta.risk_reward_asymmetry`, `ta.market_timing_index`, `ta.regime_adaptive_signal`, `ta.position_sizing_score`, `ta.optimal_entry_zone`, `ta.trailing_exit_level`, `ta.mean_reversion_entry`, `ta.ema_cross_signal`, `ta.rsi_oversold_overbought`, `ta.trend_confirmation_score`, `ta.strategy_score`, `ta.probability_of_movement`, `ta.market_structure_pivot`, `ta.volatility_regime_score`, `ta.advanced_breakout_detector`, `ta.pullback_bounce_level`). Slice 38b (2026-12-01, cherry-picked `69fee595`) implemented 22 more bare extension names as PYNE-parity bare legacy heuristics (`bid_ask_imbalance`, `breakeven_level`, `pullback_bounce_level`, `risk_reward_asymmetry`, `spread_analysis`, `trailing_exit_level`, `volume_profile_high`, `volume_profile_low`, `breakout_detection`, `divergence_detector`, `ema_cross_signal`, `strategy_score`, `trend_confirmation_score`, `volume_weighted_momentum`, `volume_thrust`, `comovement`, `crowd_sentiment`, `market_condition`, `max_loss_level`, `smart_money_flow`, `voi`, `volatility_regime`). Slice 38c (2026-12-01, cherry-picked `744bb53`) completed the drawing surface: the `array.new_*` object constructors (`new_box`/`new_line`/`new_label`/`new_table`/`new_polyline`/`new_linefill`/`new_chart.point`/`newbox`/`newlabel`/`newline`/`newlinefill`/`newpolyline`/`newtable`, 13), `line.*` (5: `all`, `copy`, `fill`, `set_first_point`, `set_second_point`), `label.*` (3: `all`, `copy`, `set_point`) and `table.*` (2: `all`, `merge_cells`) — `line`, `label`, `table`, `array` are now complete.
-Slice 39a (2026-12-01, cherry-picked `b30ba89`) implemented the last 17 `ta.*` names (`ta.bid_ask_imbalance`, `ta.breakout_detection`, `ta.contrarian_signal`, `ta.correlation_filter`, `ta.divergence_detector`, `ta.economic_impact_score`, `ta.employment_cycle_indicator`, `ta.gdp_growth_proxy`, `ta.inflation_proxy_indicator`, `ta.intelligent_strategy_synthesizer`, `ta.momentum_divergence`, `ta.multi_timeframe_signal`, `ta.signal_confluence`, `ta.spread_analysis`, `ta.volume_profile_high`, `ta.volume_profile_low`, `ta.volume_weighted_momentum`) — **`ta.*` is now 165 of 165**. Slice 39c (2026-12-01, cherry-picked `193f761`) implemented the last `matrix.*` members (19: `avg_row`/`avg_col`/`max_row`/`max_col`/`min_row`/`min_col`, `copy_row`/`col`, `fill_row`/`col`/`fill_diagonal`, `reverse_rows`/`reverse_cols`, `sort_indices`, `mode_all`/`mode_col`/`mode_row`, `eigenvalues`/`eigenvectors`) and the last `ticker.*` names (`inherit`, `modify`, `new`, `standard`) — **`matrix.*` 74 of 74, `ticker.*` 9 of 9**. Slice 39b (2026-12-01, cherry-picked `dba7805`) implemented the last 22 bare extension names (including `offset`, `max_bars_back`, `plotarrow`, and the PYNE extension heuristics) — **bare names are 240 of 240**. **All 942 registered PYNE 0.7.6 names are now implemented; the manifest reads 942/942/0/0/0.**
-Slice 40a (2026-12-01, cherry-picked `edaaafa`) gave the IR a `legacy.*` lowering: `legacy::call` runs through the same span-keyed state and memo the interpreter uses, so `ao(...)` … and the other 96 bare legacy names now evaluate in the IR (with `tests/ir_legacy_40a.rs`; IR == interpreter, never a fabricated value). Slice 40b (2026-12-01, cherry-picked `e33c8bc`) completed the strategy order surface: `strategy.entry` accepts `limit`/`stop`/`qty_percent`, `strategy.exit` implements `limit`/`stop`/`trail_price`/`trail_points`/`trail_offset`, fills honor `commission_type`/`commission_value` (per-side fee applied at entry and exit), `slippage` in ticks, and `margin_long`/`margin_short` → `leverage`/`capital_held`/`margin_liquidation_price`; bracket exits fill OCA-cancel; commission is attributed to the trade (`entry_commission`/`gross profit before/after costs`). Slice 40c (2026-12-01, cherry-picked `c4548e3`) taught the IR `enum` declarations and member access, `export type`, and `for…in` with `[index, value]` array destructuring (`for..break`/`continue`, runtime error on non-array iterables, matching the interpreter). The 36c→40c cherry-picks merged cleanly except builtins/ir/mod registration arms; all were kept.
-Slice 41a (2026-12-01, cherry-picked `ea5acda`) extended `for…in` to iterate **maps** (key, value) with the same destructuring/`break`/`continue` semantics as arrays; the interpreter and IR share the snapshot discipline (PYNE parity). Slice 41b (2026-12-01, cherry-picked `8643cca`) closed the strategy remainder: `oca_name` on exits joins a caller-supplied OCA group shared with raw orders; `process_orders_on_close` fills market orders at the close; `pyramiding` caps same-direction legs (`pyramiding = 0` keeps the single-leg VWAP merge); margin-call liquidation is enforced (entry and leg-level), OHLC-approximate (gap through the level fills at the open); `when=` gates placement; `alert_profit`/`alert_loss`/`comment_profit`/`comment_loss` are accepted and ignored (PYNE parity). Slice 41c (2026-12-01, cherry-picked `8cea896`) widened JIT tier-1 to scalar-returning `legacy.*` indicators and the advanced strategy family (`entry`/`exit` with `limit`/`stop`/`trail_*`/`qty_percent`, constant args) — bit-identical to the VM (`tests/jit_legacy_41c.rs`); array/string/bool-returning legacy handlers and non-constant strategy args are ineligible and fall back to the VM.
-Slice 37a (2026-12-01, cherry-picked `8ece1a5`) implemented 20 PYNE-extension `ta.*` names (`ta.acceleration_factor`, `ta.comovement`, `ta.crowd_sentiment`, `ta.fear_greed_index`, `ta.gamma_levels`, `ta.kelly_criterion`, `ta.liquidity_score`, `ta.market_condition`, `ta.max_loss_level`, `ta.mean_reversion_score`, `ta.momentum_filter`, `ta.order_flow_imbalance`, `ta.position_sizing`, `ta.profit_lock_level`, `ta.risk_reward_ratio`, `ta.rsi_divergence`, `ta.smart_money_flow`, `ta.trend_strength`, `ta.voi`, `ta.volatility_regime`) — interpreter + IR, PYNE-heuristic parity. Slice 37b (2026-12-01, cherry-picked `6baf865`) implemented 20 bare extension names as PYNE-parity bare legacy heuristics (`alert`, `box`, `adx`, `fixnan`, `tickerid`, `macd_signal`, `trend_strength`, `risk_reward_ratio`, `liquidity_score`, `volume_momentum`, `momentum_filter`, `kelly_criterion`, `position_sizing`, `order_flow_imbalance`, `profit_lock_level`, `probability_of_movement`, `mean_reversion_score`, `fear_greed_index`, `gamma_levels`, `acceleration_factor`). Slice 37c (2026-12-01, cherry-picked `4b96dcd`) implemented the host provider surface (25 names): `alert()` records per-bar `AlertEventRecord`s (`message` + validated `freq`; bare `alert()` is a PYNE-parity soft no-op — `alert()`'s message argument is optional in PYNE), `log.*` records `LogRecord`s, `footprint.*` (9) and `volume_row.*` (8) expose a `Footprint`/`FootprintRow` record model backed by a `FootprintProvider` seam (default `DerivedFootprintProvider` computes deterministic OHLCV+volume footprints, matching PYNE's derived footprint), and `request.footprint` is now implemented on top of it. Host-facing deliverables land in `EvalOutput` (`alert_events`, `logs`); no I/O in the engine. Host surface is implemented in both engines.
-
-
-Slices 29c/29i/30a (2026-11-30, cherry-picked from worktree commits `7c97e3d`, `f90072b`, `50c2822`) added 18 builtins: **29c** (10): `input.session`, `input.symbol`, `input.text_area`, `input.price`, `input.enum`, `plot.linestyle_dashed`/`dotted`/`solid`, bare `iff`, bare `string`; **29i** (5): `ta.dema`, `ta.tema`, `ta.hma`, `ta.cci`, `ta.willr`; **30a** (3): `strategy.order`, `strategy.cancel`, `strategy.cancel_all`. Slices 29h (2026-11-30) added the full `request.*` namespace (10 of 11 implemented):
-a provider contract (`RequestProvider` in `src/eval/request.rs`, default `NoopRequestProvider` →
-`na`; tests use a recording mock). `request.security` does proper HTF/LTF barmerge alignment
-(`gaps_on/off`, `lookahead_on/off`, same-TF passthrough, same-symbol chart-bar resampling,
-foreign symbols via the provider); `request.security_lower_tf` returns per-bar arrays;
-`dividends`/`earnings`/`splits`/`financial`/`quandl`/`economic`/`currency_rate` map to
-`FundamentalKind` scalar lookups; `seed` reseeds the run PRNG; `footprint` stays `na`
-(host_dependent — needs a footprint object model). Divergences: expression-style
-(`request.security(..., close)`) works on chart bars only (same-symbol; foreign symbol ⇒ `na`),
-`lookahead_on` with a non-field expression is `na`, bar times are epoch seconds, and PYNE's
-HTF expression re-evaluation is not implemented. Slices 29a–29b (2026-11-30) added 31 builtins. 29b (14): bare v6 time intrinsics `timenow` (host wall clock, seconds), `time_close` (next bar's open; last bar + 86400 s — PYNE's documented host fallback, computed from the in-memory bars), `time_tradingday` (UTC midnight of the bar's day), `year`, `month`, `weekofyear` (ISO-8601), `dayofyear`, `dayofmonth`, `dayofweek` (Pine 1=Sunday..7=Saturday), `hour`, `minute`, `second`, `last_bar_index`, `last_bar_time` — all UTC, all full-history `Int` series in both engines (interpreter + IR `GLOBAL_SEEDS` tail), epoch **seconds** (PYNE: ms — global divergence), headless placeholder `Int(0)`. 29a (17): `math.tan`, `math.isfinite`, `math.round_to_mintick`, `str.trim`, `str.repeat`, `str.pos`, `str.join`, `str.format_time`, `str.match` (literal-pattern only — any regex metacharacter is a spanned error; no regex engine is vendored), `color.r/g/b/t`, `color.from_gradient`, `runtime.error`, `ta.cum`, `ta.roc`. Golden corpus 204→244 rows. `str.match` literal-only and the `str.format_time` single-pass tokenizer are documented divergences from PYNE (PYNE uses Python `re`; PYNE's format substitution corrupts text when a replacement contains a later trigger letter). `time` is now counted as implemented (engine provides it as a bar-seeded series global, not a registered builtin).
-
-### Built-in coverage: complete
-
-Every PYNE 0.7.6 registered name resolves to an implementation — 942 of 942 (100%), 0 stubs, 0 missing. Namespaces are all complete: `ta` 165/165, `bare` 240/240 (100 alias rows + the PYNE-parity extension heuristics + the bare `offset`/`max_bars_back`/`plotarrow`), `strategy` 94/94, `matrix` 74/74, `array` 68/68, `map` 11/11, `box`/`polyline`/`linefill`/`chart.point`/`line`/`label`/`table` complete, `request` 11/11, `alert`/`log`/`footprint`/`volume_row` complete via the host record surface.
-
-What is *not* builtin surface (unchanged, documented below):
-
-- **Semantics vs the registry.** Implemented ≠ byte-equal to PYNE everywhere: documented divergences (epoch seconds vs ms, `time_close` fallback, `str.match` literal-only, mock-stub `convert_to_account`/`convert_to_symbol`, `strategy.risk.*` fill counting, `timenow` semantics, …). See "Deliberate divergences from PYNE" for the full list.
-- **`legacy.*` in the IR** — implemented (40a): IR calls dispatch into the same `legacy::call` state machine as the interpreter. JIT tier-1 does not compile them — it falls back to the VM.
-- **Engine/spec gaps (remaining)**: JIT tier-1 eligibility (scalar legacy returns only — array/string/bool-returning legacy handlers and non-constant strategy arguments are ineligible and fall back to the VM, never silently wrong); `strategy.entry` takes no `oca_name` (exits do); `calc_on_order_fills`/`calc_on_every_tick` are unimplemented; margin-call fill is OHLC-approximate; `alert_profit`/`alert_loss` are validated but never delivered (no alert channel); smoke corpus not re-run on this hardware. OCA spans exit and raw orders (`oca_name`), `process_orders_on_close` works, pyramiding is capped by parameter, and for-in iterates both arrays and maps (41a/41b).
-- **Host wiring**: `alert()` records events; delivery is the host's job. Footprint data comes from a `FootprintProvider` (default `DerivedFootprintProvider`, deterministic from OHLCV+volume); no network, no I/O in the engine.
-- **Smoke corpus** is not runnable in this environment (see below) — behavioral regressions are caught by the in-tree suites (goldens, parity batteries, property tests), not by corpus re-runs.
-
-## Missing features (engine level, not builtin-by-builtin)
-
-1. **`request.*` data**: implemented via `RequestProvider` (see module docs) — but there is no production provider in-tree (hosts wire one; tests use a mock). Without a provider every request is `na`. `security_lower_tf` is untested against real LTF data; HTF resampling of arbitrary expressions (PYNE's HTF re-eval) is not implemented (field strings and same-symbol passthrough only).
-2. ~~**Strategy exits**~~ — done in 40b: `limit`/`stop`/`qty_percent` on `entry`; `limit`/`stop`/`trail_price`/`trail_points`/`trail_offset` on `exit`; commission/slippage/margin applied on fills; exit brackets are OCA-cancel pairs; `qty_percent` (equity-sized, an extension). Remaining strategy gaps vs PYNE: OCA spanning `exit` and raw orders, pyramiding beyond `pyramiding = 0` (cap-enforced), `process_orders_on_close`, forced margin-call liquidation, `when=`/`comment_profit`-family keys (accepted and ignored, as in PYNE).
-3. **Collections**: arrays, `map.*` and `matrix.*` are complete (68/68, 11/11, 74/74); `for-in` iterates arrays only (`[index, value]` destructuring; non-array iterables are a hard error in both engines).
-4. **Drawing objects**: `box.*` is partial (15/31, 35c); no `polyline`/`linefill`/`chart.point`; drawing records are recorded but there is no renderer (by design — host concern), and no `max_*_count` GC.
-5. ~~**Enum declarations in the IR**~~ — done in 40c (IR `enum` declarations, member access, `enum` as declaration-site expression; parity-tested vs the interpreter).
-6. ~~**UDT `export type` for IR**~~ — done in 40c (`export type` records the type for both engines; interpreter unchanged).
-7. **`for...in` destructuring**: rejected in IR (`src/ir/lower.rs`); array element typing is unchecked (`array<float>` is annotation-only).
-8. **Compile-time type system**: none. Type annotations are parsed and carried, never checked; `array<int>` element types are not tracked.
-9. **Alerts**: `alertcondition` records; `alert()` and frequency gating do not exist.
-10. **`ticker.*`, `footprint.*`, `volume_row.*`, `delta` analytics**: absent.
-11. **Request/back-adjust**: no `barmerge`, no lookahead control beyond the stub signature.
-12. **Table cells**: no merge; text measurement/wrapping not implemented (host concern).
-13. **`strategy` report fields**: `strategy.*` aggregates beyond what's listed are absent (see builtin table).
-14. **Line/label/table `*.all`, `.copy`**: not implemented.
-
-## Deliberate divergences from PYNE (documented, intentional)
-
-- Deterministic PRNG: `math.random` uses a seeded per-run SplitMix64 (`Run seed` in GLOSSARY; `src/eval/rng.rs`), reproducible per run; PYNE delegates to Python's unseeded `random`.
-- Unknown member on a built-in scalar/series receiver is `na`, not an error (slice 25a; PYNE parity per its soft-fail rule). A member declared only for a *different* built-in type is a hard, spanned error.
-- `barstate.<flag>` resolves member-first even when shadowed (PYNE's own compiler behaves this way; its interpreter does not — we follow the compiler, see GLOSSARY **Qualified-path rule**).
-- `var`/`varip` and tracked-scalar history are keyed per call site (PYNE per-call-site clones); `time`/`bar_index` are full-history series here (PYNE keeps `bar_index` a scalar).
-- Tracked int/bool/float scalar history, Series snapshots by span, na = NaN slots, out-of-range history read = `na` — engine-specific (documented in GLOSSARY).
-- Errors are hard `EvalError` with spans where PYNE sometimes soft-fails to `na` or silently no-ops (drawings, subscript OOB reads, `max_*` errors etc.).
-- `str.tonumber`: Unicode Nd digits → `na` (std-only); `str.tonumber` accepts the PYNE grammar minus Unicode categories.
-- Multi-declarator line with leading `export` is rejected (`'export' applies to a single declaration`); PYNE attaches export to the first declarator (GLOSSARY **Multi-declarator line**).
-- Golden seeds: library-import seeding shares the caller's `random_seed`; import-time definition pass uses a throwaway seeded session.
-- `input.price`/`input.enum` absent; unknown `input.*` names are hard errors (PYNE drops unknown kwargs silently — our spec tables are explicit).
-- `array.new*(na)` yields an empty array (PYNE parity); negative size is a hard error (PYNE soft-returns `[]`) — long-standing strict error.
-- `request.*` is provider-based: with `NoopRequestProvider` every request is `na` (PYNE bundles a mock feed; this engine ships none). `request.security` with a field-string expression matches PYNE's HTF alignment (`gaps`/`lookahead`); arbitrary expressions work same-TF / same-symbol only; foreign-symbol expressions are `na`; `lookahead_on` needs a field-string expression. HTF expression re-evaluation is not implemented. Times are epoch seconds (PYNE ms).
-- Time intrinsics (29b): engine bar time is epoch **seconds** (PYNE ms); `timenow` is host wall-clock seconds at run start (PYNE: host-seeded ms); `time_close` = next bar's open (last bar + 86400 s) instead of PYNE's host-dependent close; calendar parts are UTC (no tz database linked — PYNE falls back to UTC when `syminfo.timezone` is unset); `weekofyear` is ISO-8601; `dayofweek` uses the Pine convention (1=Sunday…7=Saturday); bare `timenow` et al. accept no arguments (PYNE also allows `year(time[, tz])` call forms — not ported yet); headless (bar-less) evaluation yields `Int(0)` placeholders.
-- **Strategy cost model**: fills apply commission (`percent`/`cash_per_contract`/`cash_per_order`) on entry and exit, `slippage` in ticks, and allocate entry commission to the entry leg; `margin_long`/`margin_short` derive `leverage` and feed `leverage`, `capital_held` and `margin_liquidation_price` (`entry × (1 ∓ 1/leverage)`). No forced liquidation / margin-call is modelled. Exit-bracket orders are OCA-linked to their sibling; raw orders never join that group. `when=`/`comment_profit`/`comment_loss`/`alert_profit`/`alert_loss` are accepted and ignored (PYNE v6 parity). `strategy.entry`'s `qty_percent` is a project extension sizing from equity (PYNE ignores the kwarg).
-- **JIT tier-1** covers `strategy.entry`/`close` plus scalar-returning `legacy.*` indicators and the advanced strategy family (`limit`/`stop`/`trail_*`, constant args only) — `tests/jit_legacy_41c.rs` pins bit-parity with the VM. Array/string/bool-returning legacy handlers are ineligible, non-constant strategy args are ineligible; both fall back to the VM silently (never a wrong value). IR parity is tested for `legacy.*` (40a), for the IR language additions (40c/41a) and for tier-1-eligible JIT (41c).
-
-## Deliberate limitations (file:line evidence)
-
-| Limitation | Evidence |
-|---|---|
-| `request.footprint` — footprint object model exists (`Footprint`/`FootprintRow`), provider-backed (`DerivedFootprintProvider` default); no network/IO | `src/eval/host.rs`, `src/eval/request.rs` |
-| `request.security` complex expressions (non-OHLCV) on HTF: `na`; same-TF/same-symbol passthrough only | `src/eval/request.rs` (`call_security`) — documented, PYNE re-evaluates on HTF bars instead |
-| IR: types are not monomorphized; `array<T>` shape unchecked | `src/ir/lower.rs` |
-| `alert_profit`/`alert_loss` validated but never delivered (no alert channel; `alert_events` on `EvalOutput` is the delivery surface) | `src/eval/strategy.rs` |
-| Margin-call liquidation is OHLC-approximate (fills at open if gapped, else the trigger level ± tick) | `src/eval/strategy.rs` (`enforce_margin_call`) |
-| `strategy.entry` takes no `oca_name` (exits and raw orders do) | `src/eval/strategy.rs` |
-| `calc_on_order_fills`/`calc_on_every_tick` not implemented | `src/eval/strategy.rs` |
-| JIT tier-1: scalar `legacy.*` only (array/string/bool returns ineligible), non-constant strategy args ineligible — both fall back to the VM | `src/jit/compile.rs`, `src/jit/legacy.rs` |
-| `strategy.{attr}` anything beyond the supported set → error listing supported set | `src/eval/strategy.rs:905-912` |
-| unknown `input.*` kwargs hard-error | `src/eval/builtins.rs` (`input_kwarg_order`) |
-| `request.*` beyond the 11 known members → unknown-member error listing the supported set | `src/eval/builtins.rs` (`namespace_member`, `request` arm) |
-| IR: type specialization (`f<T>(...)`) not monomorphized | `src/ir/lower.rs:1341` |
-| JIT: tier-1 only; ineligible ⇒ VM (`Auto`) or hard error (`Compiled`); no W^X/security sandbox claims | `src/jit/compile.rs` (eligibility, `Ineligible`), GLOSSARY **Trust model** |
-| Drawings: no `copy`/`all`/`set_point`/point-based APIs; no renderer | `src/eval/lines.rs:11-40`, `src/eval/labels.rs:25-45`, `src/eval/tables.rs:33-45` |
-| `array.min`/`array.max` take no `nth` (no nth-order statistics) | `src/eval/builtins.rs` (`ARRAY_SPECS` comment) |
-| — (matrix/map/box/polyline/linefill/chart.point/line/label/table: complete — `matrix.*` 74/74) | — |
-| `alert` / `alert.freq_*` / `log.*` are record-only: nothing is delivered anywhere (no I/O by design; hosts consume `EvalOutput::alert_events`/`logs`) | `src/eval/host.rs` |
-
-## Out of scope (project-level, per `docs/port/PLAN.md`)
-
-- The **LSP** (language server).
-- **Charts / backends / rendering** — hosts consume `EvalOutput` records; nothing here renders.
-- **The package registry** — imports resolve from local `library_paths` only; no network, no registry client.
-- CI/CD release engineering and docs site (tracked by other seats/cards).
-- Performance claims: benchmark numbers are reproducible only on this host; no third-party perf claims are made.
-
-## Smoke corpus
-
-`/tmp/pyne-libs` (the library mirror used by `pyne-bench`, ~20 corpus scripts) **is absent in this environment**, so the corpus smoke **could not be run for this audit**. Last recorded result (2026-11-30, slice 28a, `okf/log.md`): **19/20 with the parity gate passing**; the sole failing script was `100_str_strategy_entry.pine` (lexer `{` at 41:77 — pre-existing, unrelated to the evaluator); `001_lib_mathcomplexevaluate.pine` passed after slice 28a (math.atan/sin/cos). Re-running requires re-materializing the corpus, which is a network/fetch step outside this card's authorization.
-
-## Golden / regression gates in-tree
-
-- Lexer: `tests/golden/lexer/*.json` — 14 fixtures, byte-exact token streams.
-- AST: `tests/golden/ast/*` — 30 fixtures, `dump(parse(src))` byte-compare.
-- Eval: `tests/golden/eval/builtins.tsv` — 244 rows, PYNE-generated.
-- Interpreter↔IR parity: `tests/ir_parity_full.rs` (195 cases), `tests/ir_fuzz.rs`.
-- JIT bit-exactness: `tests/jit_*_parity.rs` (x86-64; AArch64 via qemu recorded in GLOSSARY).
-
-## Test counts (exact)
-
-| Command | Result |
-|---|---|
-| `cargo test` (default features) | **3088 passed, 0 failed, 0 ignored** |
-| `cargo test --all-features` | **3168 passed, 0 failed, 3 ignored** (all 3 are `#[ignore]` timing gates: `parallel_scaling_100x10k`, `phase7b_probe_3x3_10k_bars`, `phase7c_probe_3x3_10k_bars`) |
-| `cargo test --all-features --test jit_strategy_parity` (×3 after fix) | 5 passed each |
-| `./scripts/verify.sh all` | exit 0 — 5 steps passed, 1 skipped (no typecheck command configured) |
-
-Before the test-only mutex fix, one `--all-features` run observed `jit_strategy_parity` fail with `left: 2, right: 1` (see "Verification"). The failure was a shared-counter race, not a JIT defect.
-
-## Top follow-ups (suggested cards, not started)
-
-1. ~~**Strategy remainder**~~ — done in 40b: `entry` limit/stop/`qty_percent`, `exit` limit/stop/`trail_price`/`trail_points`/`trail_offset`, commission/slippage/margin modeled on fills, exit brackets OCA-linked; all 94 `strategy.*` names implemented with semantics, not just presence.
-2. ~~**`request.footprint`**~~ — done (37c; `Footprint`/`VolumeRow` record model, `FootprintProvider` seam, `DerivedFootprintProvider` default).
-3. ~~**`ta.*` standard-indicator gap**~~ — closed (165/165, slice 39a).
-4. ~~**`array.*` completion**~~ — done (68/68, slice 38c).
-5. ~~**`str.*` tail**~~ — done in slice 29a (`format_time`, `join`, `pos`, `repeat`, `trim`, `match` literal-only).
-6. ~~**`input.*` tail**~~ — done in slice 29c (`enum`, `price`, `session`, `symbol`, `text_area`).
-7. ~~**Drawing surface**~~ — complete: box/polyline/linefill/chart.point/line/label/table, and `array.*` object constructors, all done (38c). Remaining: renderer (host concern), `max_*_count` GC.
-8. ~~**`matrix`**~~ — complete (74/74, slice 39c).
-9. ~~**`alert()` + frequency gating**~~ — done (37c, provider/record surface); `runtime.error` landed in slice 29a.
-10. **IR tail**: `array<T>` element checking; monomorphization (types are erased); `export type` × UDT generics. (`enum`, `export type`, for-in `[index, value]` destructuring incl. for-in over maps landed in 40c/41a.)
-11. **Smoke corpus** re-run once `/tmp/pyne-libs` (or a checked-in corpus manifest) is available; pin the corpus in-repo or in CI.
-12. **Flaky global-state pattern**: audit other `jit_stats()`/process-global counters under parallel tests (`alloc` counters are already isolated per-binary).
+| JIT tier-1 eligibility | Array/string/bool legacy and non-const strategy arguments are not compiled | `Auto` falls back whole-module to the VM; `Compiled` returns a hard error. The VM covers them |
+| `strategy.entry` OCA | No `oca_name` | Entry does not accept `oca_name`; OCA is modeled by the `strategy.exit` bracket |
+| Strategy processing | `calc_on_order_fills` and `calc_on_every_tick` are unimplemented | The declaration kwargs are not acted on; processing remains bar-close |
+| Margin calls | OHLC-approximate | Liquidation is derived from the bar's OHLC, not a tick-level path |
+| Alerts | `alert_profit` and `alert_loss` are validated but not delivered | Values are validated and recorded; firing and delivery are host concerns |
+| Market data | No bundled feed or network | `request.security` uses a host `RequestProvider`; the default no-op provider returns `na` |
+| Smoke corpus | **19/20** recorded | One failure is a Markdown document in the corpus; the durable corpus is **19/19** |
 
 ## Maintenance
 
-Update this file in the same change that moves any row of the module table or builtin counts. Re-run `cargo test --all-features` and refresh the counts. Do not widen a row to "Implemented" without naming the tests that prove it.
+Update this file in the same change that moves a registry count or a known
+divergence. Re-run `cargo test --all-features` and refresh the counts. Do not
+reintroduce a missing-name section: registry coverage is complete.

@@ -48,12 +48,10 @@ All notable changes to pyne-rust are documented here.
   W^X code pages, no unwinding across the FFI boundary, `jit-verify`,
   ASan coverage of the host code, and aarch64 execution under qemu. Trusted
   first-party scripts only; the VM remains the parity oracle.
-- **Strategy** — market `strategy.entry`, `strategy.close`, and
-  `strategy.close_all`; `strategy.exit` stop/limit and tick-based loss/profit
-  brackets with OCA-cancel; next-bar open fills; per-bar equity curve; trade
-  records and aggregates. Commission (percent / cash-per-order /
-  cash-per-contract), slippage, leverage/margin, and trailing stops are modeled
-  (`tests/eval_strategy_40b`).
+- **Strategy** — the **94/94** `strategy.*` surface: market entries/exits, OCA
+  brackets, next-bar fills, per-bar equity, trade records, commission
+  (percent / cash-per-order / cash-per-contract), slippage, leverage/margin,
+  and trailing stops (`tests/eval_strategy_40b`).
 - **Drawings** — `line.*`, `label.*`, and `table.*` records with handles,
   mutation in place, deletion flags, and validated options. Rendering is a host
   concern.

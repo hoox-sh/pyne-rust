@@ -169,7 +169,7 @@ per-run integers, not stable identifiers.
 | --- | --- | --- |
 | `syntax error at 3:1` | Parser or lexer rejected the source | Check the line and column in the `ParseError` |
 | `undefined name` | A variable was read before assignment | Initialize it or fix the script |
-| `unknown member` | The builtin is not implemented | See [Known divergences and limits](/pyne-rust/docs/reference/missing-features) |
+| `unknown member` | Unregistered name | See [Known divergences and limits](/pyne-rust/docs/reference/missing-features) |
 | `no library search paths configured` | The script imports a library | Set `EvalOptions::library_paths` |
 | `last=Some(Na)` | The last statement returns `na` | Print `out.values` instead of the last value |
 

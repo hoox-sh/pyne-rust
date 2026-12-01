@@ -88,9 +88,10 @@ bar-loop globals (`close[1]`, `time[1]`). See
 
 ## Are maps and matrices supported?
 
-`map.*` (11/11) and `matrix.*` (74/74) are implemented. Collection type
-annotations such as `map<string, float>` and `matrix<float>` parse and are
-carried, but the annotation is not checked or monomorphized. See
+`map.*` (11/11) and `matrix.*` (74/74) are implemented; only the collection
+**type annotation** is accepted-but-not-enforced. For example,
+`map<string, float>` and `matrix<float>` parse and are carried without a
+runtime shape check. See
 [Known divergences and limits](/pyne-rust/docs/reference/missing-features).
 
 ## What license is it under?
