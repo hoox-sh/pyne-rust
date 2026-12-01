@@ -16,13 +16,13 @@ Non-goals: bit-exact reproduction of PYNE internals (e.g. its Python object mode
 | Measure | Value |
 |---|---|
 | PYNE registered builtins (pynescript 0.7.6, `BuiltinEvaluator._build_builtin_map()`) | 942 |
-| Implemented | 651 (as of slices 34a/34b/34c; includes `time`, provided as a bar-seeded series global) |
+| Implemented | 697 (as of slices 35a/35b/35c; includes `time`, provided as a bar-seeded series global) |
 | Stub | 0 |
-| Missing (phased 1–7) | 205 |
+| Missing (phased 1–7) | 104 |
 | Host-dependent | 25 (`footprint.*` 9, `volume_row.*` 8, `log.*` 3, `alert`/`alert.freq_*` 4, `request.footprint` 1) |
-| Out of scope | 61 (PYNE extension indicators without a namespaced target; 31 bare aliases landed in 31c, 6 legacy in 31d, 12 more legacy in 32b, 12 more in 33c — including the 3 survey candidates) |
-| Check: 651 + 0 + 205 + 25 + 61 = 942 | machine-checked by `parity_manifest.py --check` |
-| Test suite | `cargo test` 2576 passed/0 failed; `--all-features` 2647/0/3 ignored (timing gates) |
+| Out of scope | 116 (61 PYNE-extension bare names + 55 PYNE-extension `ta.*` names reclassified 2026-12-01: absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan) |
+| Check: 697 + 0 + 104 + 25 + 116 = 942 | machine-checked by `parity_manifest.py --check` |
+| Test suite | `cargo test` 2668 passed/0 failed; `--all-features` 2739/0/3 ignored (timing gates) |
 | Smoke corpus | not runnable here (`/tmp/pyne-libs` absent); last recorded 19/20 |
 
 Verification gates that must stay green on every slice:
@@ -148,6 +148,9 @@ Acceptance: record-model parity with line/label/table discipline (records in `Ev
 | 19 | **34a (delivered 2026-12-01, cherry-picked `5c82a4c`)** | `matrix.*` core: value type + 20 builtins (`new`, `row`, `col`, `get`, `set`, `rows`, `columns`, `elements_count`, `copy`, `fill`, `sum`, `avg`, `min`, `max`, `diff`, `mult`, `transpose`, `is_square`, `is_zero`, `is_identity`); both engines + IR | both engines; `tests/eval_matrix_34a.rs` |
 | 20 | **34b (delivered 2026-12-01, cherry-picked `d4310c6`)** | remaining v6 `ta.*` names: `ad`, `zigzag`, `fractal`, `engulfing`, `hammer`, `stoch_smooth`, `atr_stop`, `double_top_bottom`, `inside_bar_pattern`, `gap_detector`, `cumulative_delta`, `expected_value`, `macd_signal`, `volume_momentum`, `volume_thrust` — v6-documented `ta.*` surface complete (110/165) | both engines; `tests/eval_ta_34b.rs` |
 | 21 | **34c (delivered 2026-12-01, cherry-picked `abf04bc`)** | numeric `array.*` tail (`abs`, `every`, `some`, `standardize`, `percentile_nearest_rank`, `binary_search_rightmost`) and `strategy.*` tail (`convert_to_account`, `convert_to_symbol`, `default_entry_qty`, `opentrades.capital_held`) — `strategy.*` now 94/94 | both engines; `tests/eval_array_34c.rs`, `tests/eval_strategy_34c.rs` |
+| 22 | **35a (delivered 2026-12-01, cherry-picked `b91c656`)** | `matrix.*` remainder: `add_row`, `add_col`, `remove_row`, `remove_col`, `swap_rows`, `swap_columns`, `reshape`, `concat`, `submatrix`, `reverse`, `sort`, `median`, `mode`, `trace`, `det`, `inv`, `pinv`, `rank`, `kron`, `pow` — matrix now 40/74 | both engines + IR; `tests/eval_matrix_35a.rs` |
+| 23 | **35b (delivered 2026-12-01, cherry-picked `be4356a`)** | `map.*` value type + full namespace (11: `new`, `put`, `get`, `remove`, `clear`, `copy`, `contains`, `keys`, `values`, `size`, `put_all`) | both engines + IR; `tests/eval_map_35b.rs` |
+| 24 | **35c (delivered 2026-12-01, cherry-picked `3118d29`)** | `box.*` drawing-handle value type + 15 builtins (`new`, `get_top/right/bottom/left`, `set_top/right/bottom/left/bgcolor/border_color/border_width/extend`, `copy`, `delete`); text/positional members stay missing | both engines + IR; `tests/eval_box_35c.rs` |
 | 9 | 30b | strategy Wave 3b: `closedtrades.*`/`opentrades.*` accessors (~18 names) | both engines |
 | 10 | 30c | strategy Wave 3c: aggregates (`avg_trade*`, `grossprofit*`, `grossloss*`, `netprofit_percent`, `max_drawdown*`, `max_runup*`, `leverage`) | both engines |
 
@@ -157,6 +160,7 @@ Not met yet. Required: (1) Phases 1, 2, 4 complete, 3 complete or explicitly des
 
 ## Changelog
 
+- 2026-12-01: 35a (`b91c656`) delivered the matrix remainder (40/74); 35b (`be4356a`) delivered `map.*` complete (11/11); 35c (`3118d29`) delivered the `box.*` drawing type (15/31); plus manifest reclassification: the 55 PYNE-extension `ta.*` names (none in the v6-surface fixture) moved `missing` → `out_of_scope` (note: `PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan`). Manifest: **697 implemented / 0 stubs / 104 missing / 25 host_dependent / 116 out_of_scope** (+46 from `missing`: 20 matrix + 11 map + 15 box; 55 `ta.*` missing→out_of_scope). Tests: 2668 default / 2739 `--all-features` (3 ignored timing gates).
 - 2026-12-01: 34a (`5c82a4c`) delivered the `matrix.*` core (value type + 20 builtins, both engines + IR); 34b (`d4310c6`) delivered the remaining v6 `ta.*` names (v6 surface now complete, 110/165); 34c (`abf04bc`) delivered the numeric `array.*` tail (55/68) and completed `strategy.*` (94/94; `convert_to_account`/`convert_to_symbol` as PYNE-mock identities). Rescue: two diverge-divergence tests from the 33c worktree preserved via local branch `rescue/legacy-33c-uncommitted-tests` (`cf63be2`) — not pushed separately. Manifest: **651 implemented / 0 stubs / 205 missing / 25 host_dependent / 61 out_of_scope** (+20 `matrix.*`, +15 `ta.*`, +6 `array.*`, +4 `strategy.*`, all from `missing`). Tests: 2576 default / 2647 `--all-features` (3 ignored timing gates).
 - 2026-12-01: 33a (`6b7ad56`) delivered the remaining `ta.*` security/statistical names (`apo`/`bb_pct`/`donchian`/`emv`/`ichimoku`/`stochrsi`/`klinger`/`garman_klass`/`parkinson`/`atr_normalized`/`sma_weighted`/`beta`/`r_squared`/`kurtosis`/`skewness`); 33b (`eacf77c`) delivered the `array.*` sort/search/statistic surface (17 names); 33c (`95abe12`) delivered the last 12 bare legacy indicators (`stoch_smooth`, `rsi_divergence`, `momentum_divergence`, `fractal`, `zigzag`, `engulfing`, `hammer`, `inside_bar_pattern`, `double_top_bottom`, `gap_detector`, `cumulative_delta`, `atr_stop`; interpreter-only). Manifest: **606 implemented / 0 stubs / 250 missing / 25 host_dependent / 61 out_of_scope** (+15 `ta.*` + 17 `array.*` from `missing`; +12 legacy from `out_of_scope`). Tests: 2464 default / 2535 `--all-features` (3 ignored timing gates).
 - 2026-12-01: 32a (`9b9e91f`) delivered the last standard `ta.*` indicators (`sum`, `range`, `max`, `min`, `adx`, `ao`, `aroon`, `uo`, `vpt`, `cmf`, `dpo`, `kst`); 32b (`1fb981a`) delivered 12 more bare legacy indicators (`donchian`, `ichimoku`, `cmf` — PYNE-style CMF, partial-window, no warm-up na — `garman_klass`, `parkinson`, `atr_normalized`, `sma_weighted`, `beta`, `r_squared`, `kurtosis`, `skewness`, `expected_value`; interpreter-only; the bare call resolves to the legacy implementation, `ta.cmf` is the namespaced form); 32c (`199b1dd`) delivered `strategy.*` trade details, percent-of-capital aggregates and the six `risk.*` gates. Manifest: **562 implemented / 0 stubs / 282 missing / 25 host_dependent / 73 out_of_scope** (+12 `ta.*` +55 `strategy.*` from `missing`; +12 legacy from `out_of_scope`). Tests: 2347 default / 2418 `--all-features` (3 ignored timing gates).
