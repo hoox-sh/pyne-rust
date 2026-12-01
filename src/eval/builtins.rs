@@ -1065,6 +1065,12 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "percentile_linear_interpolation",
         "binary_search",
         "binary_search_leftmost",
+        "binary_search_rightmost",
+        "percentile_nearest_rank",
+        "abs",
+        "every",
+        "some",
+        "standardize",
         "range",
         "variance",
         "new_float",
@@ -1698,6 +1704,12 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("array", "percentile_linear_interpolation") => "array.percentile_linear_interpolation",
         ("array", "binary_search") => "array.binary_search",
         ("array", "binary_search_leftmost") => "array.binary_search_leftmost",
+        ("array", "binary_search_rightmost") => "array.binary_search_rightmost",
+        ("array", "percentile_nearest_rank") => "array.percentile_nearest_rank",
+        ("array", "abs") => "array.abs",
+        ("array", "every") => "array.every",
+        ("array", "some") => "array.some",
+        ("array", "standardize") => "array.standardize",
         ("array", "range") => "array.range",
         ("array", "variance") => "array.variance",
         ("color", "new") => "color.new",
@@ -2043,6 +2055,29 @@ const ARRAY_SPECS: &[(&str, &[ParamSpec])] = &[
         ],
     ),
     (
+        "array.percentile_nearest_rank",
+        &[
+            p("id", OptKind::Any, true),
+            p("percentile", OptKind::Any, true),
+        ],
+    ),
+    ("array.abs", &[p("id", OptKind::Any, true)]),
+    (
+        "array.every",
+        &[
+            p("id", OptKind::Any, true),
+            p("predicate", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.some",
+        &[
+            p("id", OptKind::Any, true),
+            p("predicate", OptKind::Any, false),
+        ],
+    ),
+    ("array.standardize", &[p("id", OptKind::Any, true)]),
+    (
         "array.binary_search",
         &[
             p("id", OptKind::Any, true),
@@ -2052,6 +2087,14 @@ const ARRAY_SPECS: &[(&str, &[ParamSpec])] = &[
     ),
     (
         "array.binary_search_leftmost",
+        &[
+            p("id", OptKind::Any, true),
+            p("value", OptKind::Any, true),
+            p("sort_field", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.binary_search_rightmost",
         &[
             p("id", OptKind::Any, true),
             p("value", OptKind::Any, true),
@@ -3398,16 +3441,145 @@ pub fn call_builtin(
                 Ok(Value::Float(lo * (1.0 - frac) + hi * frac))
             })
         }
-        "array.binary_search" | "array.binary_search_leftmost" => {
+        "array.percentile_nearest_rank" => {
+            arity(tag, args, 2, 2, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let percentile = percentile_arg(&args[1], span)?;
+                let elems = a.borrow();
+                if elems.is_empty() {
+                    return Err(EvalError::at(
+                        span,
+                        "array.percentile_nearest_rank requires non-empty array",
+                    ));
+                }
+                let mut vals: Vec<Value> = elems
+                    .iter()
+                    .map(array_order_value)
+                    .filter(|v| !is_na_value(v))
+                    .collect();
+                if vals.is_empty() {
+                    return Ok(Value::Na);
+                }
+                vals.sort_by(array_order_cmp);
+                // PYNE: rank = max(1, int((p/100)*n + 0.5)); 1-based.
+                let n = vals.len() as f64;
+                let rank = ((percentile / 100.0) * n + 0.5).trunc() as i64;
+                let rank = rank.max(1).min(vals.len() as i64);
+                Ok(vals[(rank - 1) as usize].clone())
+            })
+        }
+        "array.abs" => {
+            arity(tag, args, 1, 1, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let mut out = Vec::with_capacity(a.borrow().len());
+                for raw in a.borrow().iter() {
+                    // Snapshot series elements to their current bar value.
+                    let item = match raw {
+                        Value::Series(s) => s.current_slot().to_value(),
+                        other => other.clone(),
+                    };
+                    match item {
+                        Value::Na => out.push(Value::Na),
+                        Value::Int(i) => out.push(Value::Int(i.checked_abs().unwrap_or(i64::MAX))),
+                        Value::Float(f) if f.is_nan() => out.push(Value::Na),
+                        Value::Float(f) => out.push(Value::Float(f.abs())),
+                        // Python `abs(bool)` is the int 0/1 (PYNE SoT).
+                        Value::Bool(b) => out.push(Value::Int(b as i64)),
+                        other => {
+                            return Err(EvalError::at(
+                                span,
+                                format!(
+                                    "array.abs requires numeric elements (got {})",
+                                    super::type_name(&other)
+                                ),
+                            ))
+                        }
+                    }
+                }
+                Ok(make_array(out))
+            })
+        }
+        "array.every" | "array.some" => {
+            arity(tag, args, 1, 2, span)?;
+            let is_every = tag == "array.every";
+            with_array(&args[0], tag, span, |a| {
+                // Snapshot so a predicate that mutates the array cannot
+                // invalidate the `RefCell` borrow mid-iteration.
+                let elems: Vec<Value> = a.borrow().clone();
+                let predicate = args.get(1);
+                if let Some(pred) = predicate {
+                    if let Some(result) = apply_array_predicate(pred, &elems, span, env)? {
+                        let result = if is_every {
+                            result.iter().all(|b| *b)
+                        } else {
+                            result.iter().any(|b| *b)
+                        };
+                        return Ok(Value::Bool(result));
+                    }
+                    // PYNE: `every` with a non-callable predicate falls back
+                    // to the unary truthiness form; `some` is a hard error.
+                    if !is_every {
+                        return Err(EvalError::at(span, "array.some takes array and predicate"));
+                    }
+                }
+                let result = if is_every {
+                    elems.iter().all(|v| v.truthy())
+                } else {
+                    elems.iter().any(|v| v.truthy())
+                };
+                Ok(Value::Bool(result))
+            })
+        }
+        "array.standardize" => {
+            arity(tag, args, 1, 1, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let elems = a.borrow();
+                // PYNE: keep int/float (bool and non-numerics are skipped);
+                // NaN slots are excluded from the statistics.
+                let nums: Vec<f64> = elems
+                    .iter()
+                    .filter_map(|v| match v {
+                        Value::Int(i) => Some(*i as f64),
+                        Value::Float(f) if !f.is_nan() => Some(*f),
+                        _ => None,
+                    })
+                    .collect();
+                if nums.len() < 2 {
+                    return Ok(Value::Na);
+                }
+                let n = nums.len() as f64;
+                let mean = nums.iter().sum::<f64>() / n;
+                let ss: f64 = nums.iter().map(|x| (x - mean).powi(2)).sum();
+                // PYNE `statistics.stdev` = sample standard deviation.
+                let stdev = (ss / (n - 1.0)).sqrt();
+                if stdev == 0.0 {
+                    return Ok(Value::Na);
+                }
+                let out: Vec<Value> = elems
+                    .iter()
+                    .map(|v| match v {
+                        Value::Int(i) => Value::Float((*i as f64 - mean) / stdev),
+                        Value::Float(f) if !f.is_nan() => Value::Float((*f - mean) / stdev),
+                        _ => Value::Na,
+                    })
+                    .collect();
+                Ok(make_array(out))
+            })
+        }
+        "array.binary_search"
+        | "array.binary_search_leftmost"
+        | "array.binary_search_rightmost" => {
             arity(tag, args, 2, 3, span)?;
             with_array(&args[0], tag, span, |a| {
                 let elems = a.borrow();
                 let field = binary_search_field(&elems, args.get(2));
                 let target = array_field_key(&args[1], field.as_ref());
-                let idx = if tag == "array.binary_search" {
-                    binary_search_any(&elems, &target, field.as_ref())
-                } else {
-                    binary_search_leftmost(&elems, &target, field.as_ref())
+                let idx = match tag {
+                    "array.binary_search" => binary_search_any(&elems, &target, field.as_ref()),
+                    "array.binary_search_leftmost" => {
+                        binary_search_leftmost(&elems, &target, field.as_ref())
+                    }
+                    _ => binary_search_rightmost(&elems, &target, field.as_ref()),
                 };
                 Ok(Value::Int(idx))
             })
@@ -4472,6 +4644,74 @@ fn binary_search_leftmost(elems: &[Value], target: &Value, field: Option<&Value>
         lo as i64
     } else {
         -1
+    }
+}
+
+/// PYNE `_builtin_array_binary_search_rightmost`: last match, or `-1`.
+///
+/// Primitive arrays with an `na` target or any `na` element fall back to a
+/// linear last-occurrence scan (PYNE's reference soft-fail for unsorted/`na`
+/// input); everything else uses the rightmost binary search.
+fn binary_search_rightmost(elems: &[Value], target: &Value, field: Option<&Value>) -> i64 {
+    if field.is_none()
+        && (is_na_value(target) || elems.iter().any(|v| is_na_value(&array_order_value(v))))
+    {
+        let mut last = -1;
+        for (i, raw) in elems.iter().enumerate() {
+            if array_values_eq(&array_order_value(raw), target) {
+                last = i as i64;
+            }
+        }
+        return last;
+    }
+    let mut lo = 0usize;
+    let mut hi = elems.len();
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let key = array_field_key(&elems[mid], field);
+        // `target < key(mid)` → the last match is left of `mid`.
+        if array_order_cmp(target, &key) == std::cmp::Ordering::Less {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    if lo > 0 && array_values_eq(&array_field_key(&elems[lo - 1], field), target) {
+        (lo - 1) as i64
+    } else {
+        -1
+    }
+}
+
+/// Apply an optional `array.every`/`array.some` predicate.
+///
+/// PYNE's documented Pine form is the unary bool-array read; its optional
+/// callable second argument is an extension. `Ok(None)` means "not callable"
+/// so the caller applies PYNE's fallback (`every` → truthiness, `some` →
+/// error). User functions and builtins are both callable here.
+fn apply_array_predicate(
+    pred: &Value,
+    elems: &[Value],
+    span: Span,
+    env: &mut Env,
+) -> Result<Option<Vec<bool>>, EvalError> {
+    let mut out = Vec::with_capacity(elems.len());
+    match pred {
+        Value::Function(f) => {
+            for item in elems {
+                let v = super::eval_call(f, span, std::slice::from_ref(item), &[], env, 0)?;
+                out.push(v.truthy());
+            }
+            Ok(Some(out))
+        }
+        Value::Builtin(tag) => {
+            for item in elems {
+                let v = call_builtin(tag, std::slice::from_ref(item), span, env)?;
+                out.push(v.truthy());
+            }
+            Ok(Some(out))
+        }
+        _ => Ok(None),
     }
 }
 

@@ -146,6 +146,11 @@ pub struct Series {
     /// stays the numeric count, but `<tag>.<attr>(i)` dispatches to the
     /// trade-detail accessors (see `eval::strategy::trade_detail_tag`).
     strategy_tag: Option<&'static str>,
+    /// Auxiliary per-bar buffer for a tagged strategy collection that exposes
+    /// a property of its own (`strategy.opentrades.capital_held`). The main
+    /// buffer stays the numeric collection count; the aux buffer backs the
+    /// property without turning the collection into an object.
+    strategy_aux: Option<std::rc::Rc<std::cell::RefCell<Vec<Slot>>>>,
 }
 
 impl Series {
@@ -153,6 +158,7 @@ impl Series {
         std::rc::Rc::new(Series {
             buf,
             strategy_tag: None,
+            strategy_aux: None,
         })
     }
 
@@ -165,12 +171,32 @@ impl Series {
         std::rc::Rc::new(Series {
             buf,
             strategy_tag: Some(tag),
+            strategy_aux: None,
+        })
+    }
+
+    /// A tagged strategy collection with an auxiliary per-bar property
+    /// (`strategy.opentrades.capital_held`).
+    pub(crate) fn from_buf_tagged_aux(
+        buf: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+        tag: &'static str,
+        aux: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    ) -> std::rc::Rc<Series> {
+        std::rc::Rc::new(Series {
+            buf,
+            strategy_tag: Some(tag),
+            strategy_aux: Some(aux),
         })
     }
 
     /// The `strategy.<collection>` tag, if this series is a trade collection.
     pub(crate) fn strategy_tag(&self) -> Option<&'static str> {
         self.strategy_tag
+    }
+
+    /// The auxiliary property buffer of a tagged strategy collection, if any.
+    pub(crate) fn strategy_aux(&self) -> Option<&std::rc::Rc<std::cell::RefCell<Vec<Slot>>>> {
+        self.strategy_aux.as_ref()
     }
     /// This bar's raw slot (`Slot::Na` if `na` or skipped this bar).
     pub(crate) fn current_slot(&self) -> Slot {

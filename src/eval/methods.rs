@@ -221,6 +221,16 @@ pub(crate) fn resolve_builtin_receiver(
             if let Some(tag) = crate::eval::strategy::trade_detail_tag(collection, attr) {
                 return BuiltinResolution::Bound(Value::Builtin(tag));
             }
+            // `strategy.opentrades.capital_held` is a plain per-bar property,
+            // not an `(i)` accessor: return its own series (the aux buffer)
+            // so history reads (`…capital_held[1]`) keep working.
+            if collection == "opentrades" && attr == "capital_held" {
+                if let Some(aux) = sr.strategy_aux() {
+                    return BuiltinResolution::Bound(Value::Series(crate::eval::Series::from_buf(
+                        std::rc::Rc::clone(aux),
+                    )));
+                }
+            }
             if collection == "closedtrades" && attr == "first_index" {
                 // Plain property: the list is never truncated, so the first
                 // available closed trade is always index 0.

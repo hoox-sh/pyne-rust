@@ -122,12 +122,18 @@
 //!   of the bar time (PYNE reads `syminfo.timezone`, which this engine has
 //!   no per-symbol source for — documented divergence). PYNE never
 //!   increments its fill counter; this engine counts every fill.
-//! - `strategy.convert_to_account`, `strategy.convert_to_symbol`,
-//!   `strategy.default_entry_qty` and `strategy.opentrades.capital_held` are
-//!   deferred: the first three are PYNE mock stubs (identity / price≈100) and
-//!   the last is a property on a collection that is otherwise a numeric
-//!   series (the member hook has no environment to read the buffer), so it
-//!   answers `na` rather than a fake number.
+//! - `strategy.opentrades.capital_held` reads the per-bar notional/leverage
+//!   buffer as a series (history reads work), exposed through the tagged
+//!   collection's auxiliary buffer.
+//! - `strategy.convert_to_account` / `strategy.convert_to_symbol` are the
+//!   documented identity conversion: this engine has no FX/symbol metadata,
+//!   so they return the numeric `value` unchanged (PYNE's handlers are the
+//!   same identity mock). Missing `value` defaults to `1.0`; an `na`/garbage
+//!   value answers `na`.
+//! - `strategy.default_entry_qty(percent_equity)` implements the documented
+//!   percent-of-equity sizing: `equity * (percent_equity/100) * leverage /
+//!   mark`. PYNE's handler is a mock (`initial_capital * pct/100 / 100`,
+//!   fixed price ≈100) — documented divergence.
 
 use std::rc::Rc;
 
@@ -1399,6 +1405,20 @@ impl StrategyState {
         Value::Series(Series::from_buf_tagged(std::rc::Rc::clone(buf), tag))
     }
 
+    /// A tagged strategy collection plus an auxiliary per-bar property buffer
+    /// (`strategy.opentrades.capital_held`).
+    fn series_read_tagged_aux(
+        buf: &std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+        tag: &'static str,
+        aux: &std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    ) -> Value {
+        Value::Series(Series::from_buf_tagged_aux(
+            std::rc::Rc::clone(buf),
+            tag,
+            std::rc::Rc::clone(aux),
+        ))
+    }
+
     pub(crate) fn into_result(self) -> StrategyResult {
         let final_equity = self
             .equity_curve
@@ -1570,8 +1590,8 @@ fn value_to_string(v: &Value) -> String {
 
 // ──────────────────────────────────────────────────────────── member reads
 
-const SUPPORTED_MEMBERS: &str = "position_size, position_avg_price, equity, netprofit, netprofit_percent, openprofit, openprofit_percent, grossprofit, grossprofit_percent, grossloss, grossloss_percent, closedtrades, opentrades, wintrades, losstrades, eventrades, avg_trade, avg_trade_percent, avg_winning_trade, avg_winning_trade_percent, avg_losing_trade, avg_losing_trade_percent, max_drawdown, max_drawdown_percent, max_runup, max_runup_percent, max_contracts_held_all, max_contracts_held_long, max_contracts_held_short, margin_liquidation_price, leverage, position_entry_name, initial_capital, account_currency, risk";
-const SUPPORTED_CALLS: &str = "entry, close, close_all, exit, order, cancel, cancel_all, closedtrades.<attr>(i), opentrades.<attr>(i), risk.<gate>(…)";
+const SUPPORTED_MEMBERS: &str = "position_size, position_avg_price, equity, netprofit, netprofit_percent, openprofit, openprofit_percent, grossprofit, grossprofit_percent, grossloss, grossloss_percent, closedtrades, opentrades, opentrades.capital_held, wintrades, losstrades, eventrades, avg_trade, avg_trade_percent, avg_winning_trade, avg_winning_trade_percent, avg_losing_trade, avg_losing_trade_percent, max_drawdown, max_drawdown_percent, max_runup, max_runup_percent, max_contracts_held_all, max_contracts_held_long, max_contracts_held_short, margin_liquidation_price, leverage, position_entry_name, initial_capital, account_currency, risk, convert_to_account, convert_to_symbol, default_entry_qty";
+const SUPPORTED_CALLS: &str = "entry, close, close_all, exit, order, cancel, cancel_all, convert_to_account, convert_to_symbol, default_entry_qty, closedtrades.<attr>(i), opentrades.<attr>(i), risk.<gate>(…)";
 
 /// Member probe for the PYNE qualified-path rule (`strategy.<attr>` known to
 /// the built-in namespace, regardless of any local shadowing). Must stay in
@@ -1585,6 +1605,9 @@ pub(crate) fn member_known(attr: &str) -> bool {
         "order",
         "cancel",
         "cancel_all",
+        "convert_to_account",
+        "convert_to_symbol",
+        "default_entry_qty",
         "risk",
         "position_size",
         "position_avg_price",
@@ -1650,6 +1673,9 @@ pub(crate) fn member(env: &Env, attr: &str, span: Span) -> Result<Value, EvalErr
         "order" => return Ok(Value::Builtin("strategy.order")),
         "cancel" => return Ok(Value::Builtin("strategy.cancel")),
         "cancel_all" => return Ok(Value::Builtin("strategy.cancel_all")),
+        "convert_to_account" => return Ok(Value::Builtin("strategy.convert_to_account")),
+        "convert_to_symbol" => return Ok(Value::Builtin("strategy.convert_to_symbol")),
+        "default_entry_qty" => return Ok(Value::Builtin("strategy.default_entry_qty")),
         // Nested call namespace; its members resolve through
         // `nested_member` (both engines route namespace lookups there).
         "risk" => return Ok(Value::Namespace("strategy.risk")),
@@ -1672,9 +1698,10 @@ pub(crate) fn member(env: &Env, attr: &str, span: Span) -> Result<Value, EvalErr
             &st.buf_closedtrades,
             "closedtrades",
         )),
-        "opentrades" => Ok(StrategyState::series_read_tagged(
+        "opentrades" => Ok(StrategyState::series_read_tagged_aux(
             &st.buf_opentrades,
             "opentrades",
+            &st.buf_capital_held,
         )),
         "wintrades" => Ok(StrategyState::series_read(&st.buf_wintrades)),
         "losstrades" => Ok(StrategyState::series_read(&st.buf_losstrades)),
@@ -2295,6 +2322,47 @@ pub(crate) fn call(
             let attr = &tag["strategy.opentrades.".len()..];
             check_named(&named, &[], span)?;
             Ok(open_trade_read(&st.legs, attr, args, mark))
+        }
+        // ── unit conversion / default sizing ──
+        "strategy.convert_to_account" | "strategy.convert_to_symbol" => {
+            check_named(&named, &["value", "symbol", "timeframe"], span)?;
+            // Documented conversion needs symbol/FX metadata this engine does
+            // not model; PYNE's handlers are identity mocks too. Return the
+            // numeric value unchanged (missing → PYNE's 1.0 default).
+            let value = match arg_or_named(args, &named, 0, "value") {
+                None => 1.0,
+                Some(v) => match parse_number(v) {
+                    Some(n) => n,
+                    None => return Ok(Value::Na),
+                },
+            };
+            Ok(Value::Float(value))
+        }
+        "strategy.default_entry_qty" => {
+            check_named(&named, &["percent_equity"], span)?;
+            let percent = match arg_or_named(args, &named, 0, "percent_equity") {
+                None => 100.0,
+                Some(v) => match parse_number(v) {
+                    Some(n) => n,
+                    None => return Ok(Value::Na),
+                },
+            };
+            if !percent.is_finite() {
+                return Ok(Value::Na);
+            }
+            let price = if mark.is_finite() && mark > 0.0 {
+                mark
+            } else {
+                1.0
+            };
+            let lev = if st.leverage > 0.0 { st.leverage } else { 1.0 };
+            // Documented behavior: the quantity for `percent_equity` of the
+            // current equity at the current mark. `default_qty_type` /
+            // `default_qty_value` do not apply (PYNE's mock ignores them too;
+            // its fixed price ≈100 is the divergence).
+            let equity = st.initial_capital + st.net_profit + st.open_profit(price);
+            let qty = equity * (percent / 100.0) * lev / price;
+            Ok(Value::Float(qty.max(0.0)))
         }
         "strategy.risk.allow_entry_in" => {
             check_named(&named, &["value"], span)?;
