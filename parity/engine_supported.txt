@@ -53,15 +53,28 @@ array.min	implemented
 array.mode	implemented
 array.new	implemented
 array.new_bool	implemented
+array.new_box	implemented
+array.new_chart.point	implemented
 array.new_color	implemented
 array.new_float	implemented
 array.new_int	implemented
+array.new_label	implemented
+array.new_line	implemented
+array.new_linefill	implemented
+array.new_polyline	implemented
 array.new_string	implemented
+array.new_table	implemented
 array.newbool	implemented
+array.newbox	implemented
 array.newcolor	implemented
 array.newfloat	implemented
 array.newint	implemented
+array.newlabel	implemented
+array.newline	implemented
+array.newlinefill	implemented
+array.newpolyline	implemented
 array.newstring	implemented
+array.newtable	implemented
 array.percentile_linear_interpolation	implemented
 array.percentile_nearest_rank	implemented
 array.percentrank	implemented
@@ -95,6 +108,7 @@ bb_pct	implemented	interpreter-only (slice 31b); IR lowering pending
 bbw	implemented
 beta	implemented	interpreter-only (slice 32b); IR lowering pending
 bgcolor	implemented
+bid_ask_imbalance	implemented
 bool	implemented
 box	implemented
 box.all	implemented
@@ -128,6 +142,8 @@ box.set_text_wrap	implemented
 box.set_top	implemented
 box.set_top_left_point	implemented
 box.set_xloc	implemented
+breakeven_level	implemented
+breakout_detection	implemented
 cci	implemented
 ceil	implemented
 change	implemented
@@ -165,11 +181,13 @@ color.t	implemented
 color.teal	implemented
 color.white	implemented
 color.yellow	implemented
+comovement	implemented
 correlation	implemented
 cos	implemented
 cross	implemented
 crossover	implemented
 crossunder	implemented
+crowd_sentiment	implemented
 cum	implemented
 cumulative_delta	implemented	interpreter-only (slice 33c); IR lowering pending
 dayofmonth	implemented
@@ -177,11 +195,13 @@ dayofweek	implemented
 dayofyear	implemented
 dema	implemented
 dev	implemented	interpreter-only (slice 31b); IR lowering pending
+divergence_detector	implemented
 dmi	implemented
 donchian	implemented	interpreter-only (slice 32b); IR lowering pending
 double_top_bottom	implemented	interpreter-only (slice 33c); IR lowering pending
 dpo	implemented	interpreter-only (slice 31d); IR lowering pending
 ema	implemented
+ema_cross_signal	implemented
 emv	implemented	interpreter-only (slice 31d); IR lowering pending
 engulfing	implemented	interpreter-only (slice 33c); IR lowering pending
 exp	implemented
@@ -241,6 +261,8 @@ klinger	implemented	interpreter-only (slice 31d); IR lowering pending
 kst	implemented	interpreter-only (slice 31d); IR lowering pending
 kurtosis	implemented	interpreter-only (slice 32b); IR lowering pending
 label	implemented
+label.all	implemented
+label.copy	implemented
 label.delete	implemented
 label.get_text	implemented
 label.get_x	implemented
@@ -250,6 +272,7 @@ label.set_border_color	implemented
 label.set_border_style	implemented
 label.set_border_width	implemented
 label.set_color	implemented
+label.set_point	implemented
 label.set_size	implemented
 label.set_style	implemented
 label.set_text	implemented
@@ -270,7 +293,10 @@ last_bar_index	implemented
 last_bar_time	implemented
 library	implemented
 line	implemented
+line.all	implemented
+line.copy	implemented
 line.delete	implemented
+line.fill	implemented
 line.get_price	implemented
 line.get_x1	implemented
 line.get_x2	implemented
@@ -279,6 +305,8 @@ line.get_y2	implemented
 line.new	implemented
 line.set_color	implemented
 line.set_extend	implemented
+line.set_first_point	implemented
+line.set_second_point	implemented
 line.set_style	implemented
 line.set_width	implemented
 line.set_x1	implemented
@@ -317,6 +345,7 @@ map.put_all	implemented
 map.remove	implemented
 map.size	implemented
 map.values	implemented
+market_condition	implemented
 math.abs	implemented
 math.acos	implemented
 math.asin	implemented
@@ -398,6 +427,7 @@ matrix.trace	implemented
 matrix.transpose	implemented
 matrix.variance	implemented
 max	implemented
+max_loss_level	implemented
 mean_reversion_score	implemented
 median	implemented
 mfi	implemented
@@ -458,6 +488,7 @@ position_sizing	implemented
 pow	implemented
 probability_of_movement	implemented
 profit_lock_level	implemented
+pullback_bounce_level	implemented
 pvi	implemented
 pvt	implemented
 r_squared	implemented	interpreter-only (slice 32b); IR lowering pending
@@ -476,6 +507,7 @@ request.security_lower_tf	implemented
 request.seed	implemented
 request.splits	implemented
 rising	implemented
+risk_reward_asymmetry	implemented
 risk_reward_ratio	implemented
 rma	implemented
 roc	implemented
@@ -493,6 +525,8 @@ sin	implemented
 skewness	implemented	interpreter-only (slice 32b); IR lowering pending
 sma	implemented
 sma_weighted	implemented	interpreter-only (slice 32b); IR lowering pending
+smart_money_flow	implemented
+spread_analysis	implemented
 sqrt	implemented
 stdev	implemented
 stoch	implemented
@@ -612,6 +646,7 @@ strategy.risk.max_intraday_loss	implemented
 strategy.risk.max_position_size	implemented
 strategy.short	implemented
 strategy.wintrades	implemented
+strategy_score	implemented
 string	implemented
 study	implemented
 sum	implemented
@@ -622,6 +657,7 @@ syminfo.ticker	implemented
 ta.accdist	implemented
 ta.acceleration_factor	implemented
 ta.ad	implemented
+ta.advanced_breakout_detector	implemented
 ta.adx	implemented
 ta.alma	implemented
 ta.ao	implemented
@@ -635,6 +671,7 @@ ta.bb	implemented
 ta.bb_pct	implemented
 ta.bbw	implemented
 ta.beta	implemented
+ta.breakeven_level	implemented
 ta.cci	implemented
 ta.change	implemented
 ta.cmf	implemented
@@ -654,7 +691,9 @@ ta.dmi	implemented
 ta.donchian	implemented
 ta.double_top_bottom	implemented
 ta.dpo	implemented
+ta.drawdown_recovery_level	implemented
 ta.ema	implemented
+ta.ema_cross_signal	implemented
 ta.emv	implemented
 ta.engulfing	implemented
 ta.expected_value	implemented
@@ -685,8 +724,11 @@ ta.lowestbars	implemented
 ta.macd	implemented
 ta.macd_signal	implemented
 ta.market_condition	implemented
+ta.market_structure_pivot	implemented
+ta.market_timing_index	implemented
 ta.max	implemented
 ta.max_loss_level	implemented
+ta.mean_reversion_entry	implemented
 ta.mean_reversion_score	implemented
 ta.median	implemented
 ta.mfi	implemented
@@ -696,6 +738,7 @@ ta.mom	implemented
 ta.momentum_filter	implemented
 ta.nvi	implemented
 ta.obv	implemented
+ta.optimal_entry_zone	implemented
 ta.order_flow_imbalance	implemented
 ta.parkinson	implemented
 ta.percentile_linear_interpolation	implemented
@@ -705,18 +748,24 @@ ta.pivot_point_levels	implemented
 ta.pivothigh	implemented
 ta.pivotlow	implemented
 ta.position_sizing	implemented
+ta.position_sizing_score	implemented
+ta.probability_of_movement	implemented
 ta.profit_lock_level	implemented
+ta.pullback_bounce_level	implemented
 ta.pvi	implemented
 ta.pvt	implemented
 ta.r_squared	implemented
 ta.range	implemented
 ta.rci	implemented
+ta.regime_adaptive_signal	implemented
 ta.rising	implemented
+ta.risk_reward_asymmetry	implemented
 ta.risk_reward_ratio	implemented
 ta.rma	implemented
 ta.roc	implemented
 ta.rsi	implemented
 ta.rsi_divergence	implemented
+ta.rsi_oversold_overbought	implemented
 ta.sar	implemented
 ta.skewness	implemented
 ta.sma	implemented
@@ -726,11 +775,14 @@ ta.stdev	implemented
 ta.stoch	implemented
 ta.stoch_smooth	implemented
 ta.stochrsi	implemented
+ta.strategy_score	implemented
 ta.sum	implemented
 ta.supertrend	implemented
 ta.swma	implemented
 ta.tema	implemented
 ta.tr	implemented
+ta.trailing_exit_level	implemented
+ta.trend_confirmation_score	implemented
 ta.trend_strength	implemented
 ta.tsi	implemented
 ta.uo	implemented
@@ -738,6 +790,7 @@ ta.valuewhen	implemented
 ta.variance	implemented
 ta.voi	implemented
 ta.volatility_regime	implemented
+ta.volatility_regime_score	implemented
 ta.volume_momentum	implemented
 ta.volume_thrust	implemented
 ta.vpt	implemented
@@ -750,6 +803,7 @@ ta.wpr	implemented
 ta.wvad	implemented
 ta.zigzag	implemented
 table	implemented
+table.all	implemented
 table.cell	implemented
 table.cell_get_text	implemented
 table.cell_set_bgcolor	implemented
@@ -767,6 +821,7 @@ table.cell_set_tooltip	implemented
 table.cell_set_width	implemented
 table.clear	implemented
 table.delete	implemented
+table.merge_cells	implemented
 table.new	implemented
 table.set_bgcolor	implemented
 table.set_border_color	implemented
@@ -804,12 +859,18 @@ timenow	implemented
 timestamp	implemented
 tonumber	implemented
 tostring	implemented
+trailing_exit_level	implemented
+trend_confirmation_score	implemented
 trend_strength	implemented
 tsi	implemented
 uo	implemented	interpreter-only (slice 31d); IR lowering pending
 valuewhen	implemented
 variance	implemented
+voi	implemented
+volatility_regime	implemented
 volume_momentum	implemented
+volume_profile_high	implemented
+volume_profile_low	implemented
 volume_row.buy_volume	implemented
 volume_row.delta	implemented
 volume_row.down_price	implemented
@@ -818,6 +879,8 @@ volume_row.has_sell_imbalance	implemented
 volume_row.sell_volume	implemented
 volume_row.total_volume	implemented
 volume_row.up_price	implemented
+volume_thrust	implemented
+volume_weighted_momentum	implemented
 vpt	implemented
 vwap	implemented
 vwma	implemented
