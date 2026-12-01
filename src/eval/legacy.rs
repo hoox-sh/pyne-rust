@@ -142,6 +142,36 @@
 //! (`PlotKind`/`plots.rs`), not a value indicator, and belongs to the plot
 //! layer. It remains missing and counted.
 //!
+//! Batch 6 ports the next 22 highest-value bare names from `parity/gaps.json`
+//! (the 44 `missing` `<bare>` rows at that commit). Selection rule, applied to
+//! that list: drop the three names with no indicator handler (`offset` is the
+//! series-offset builtin, `max_bars_back` a declaration, `plotarrow` the plot
+//! family above), drop the names whose PYNE handler is a mock result or a
+//! caller-supplied meta-composite over other indicators' outputs, or needs a
+//! data feed the chart does not carry; keep the rest. That leaves, in order:
+//!
+//! - real formulas from the survey's `legacy` bucket — `bid_ask_imbalance`,
+//!   `breakeven_level`, `pullback_bounce_level`, `risk_reward_asymmetry`,
+//!   `spread_analysis`, `trailing_exit_level`, `volume_profile_high`,
+//!   `volume_profile_low`;
+//! - concrete numeric heuristics — `breakout_detection`,
+//!   `divergence_detector`, `ema_cross_signal`, `strategy_score`,
+//!   `trend_confirmation_score`, `volume_weighted_momentum`, `volume_thrust`;
+//! - bare aliases of `ta.*` handlers this engine already ships as exact PYNE
+//!   ports (slice 37a) — `comovement`, `crowd_sentiment`, `market_condition`,
+//!   `max_loss_level`, `smart_money_flow`, `voi`, `volatility_regime`.
+//!
+//! Every batch-6 formula is a direct port of the PYNE 0.7.6 handler's
+//! bar-mode path (`_*_inc_update` where it exists, otherwise the list path
+//! over the call site's capped history), including the mock-ish constants and
+//! clamps; each doc comment says so. Engine conventions kept from the earlier
+//! batches: a PYNE `dict` return becomes a positional `Value::Array` in the
+//! handler's key order (the value model is map-based, but these v3/v4 names
+//! predate maps and every other multi-output legacy name is an array), and a
+//! missing/`na` scalar argument takes PYNE's non-numeric default instead of
+//! raising (`_expect_number` raises in PYNE; here a series is `na` during
+//! warm-up and must not abort the script).
+//!
 //! State is per call site, keyed by the call's span start (the same identity
 //! `ta.*` uses), and the per-bar memo mirrors `ta.rs`: a site evaluated twice
 //! in one bar returns the cached value without advancing state. The legacy
@@ -166,14 +196,18 @@
 //!   estimator (`sqrt(mean(...))`) rather than PYNE's stateless single-bar
 //!   handlers, so both have a real warm-up (`na` until `period` valid
 //!   samples). `donchian`/`ichimoku` return arrays in the engine's band order
-//!   instead of PYNE's dicts (the value model has no dict).
+//!   instead of PYNE's dicts.
+//! - A batch-6 argument that is `na`/non-numeric takes the handler's own
+//!   non-numeric default (0.0, 1000.0, `"stable"`, …) where PYNE's
+//!   `_expect_number`/`_expect_int`/`_expect_list` would raise. A series is
+//!   `na` during warm-up; raising there would abort every script.
 
 use super::ta::{self, TaState};
 use super::{Env, EvalError, SiteKey, Value};
 use crate::lexer::Span;
 use std::collections::VecDeque;
 
-/// The bare legacy indicator names (batches 1–5).
+/// The bare legacy indicator names (batches 1–6).
 pub(crate) const LEGACY_NAMES: &[&str] = &[
     "ao",
     "apo",
@@ -232,6 +266,29 @@ pub(crate) const LEGACY_NAMES: &[&str] = &[
     "fear_greed_index",
     "gamma_levels",
     "acceleration_factor",
+    // Batch 6: bare extension names.
+    "bid_ask_imbalance",
+    "breakeven_level",
+    "pullback_bounce_level",
+    "risk_reward_asymmetry",
+    "spread_analysis",
+    "trailing_exit_level",
+    "volume_profile_high",
+    "volume_profile_low",
+    "breakout_detection",
+    "divergence_detector",
+    "ema_cross_signal",
+    "strategy_score",
+    "trend_confirmation_score",
+    "volume_weighted_momentum",
+    "volume_thrust",
+    "comovement",
+    "crowd_sentiment",
+    "market_condition",
+    "max_loss_level",
+    "smart_money_flow",
+    "voi",
+    "volatility_regime",
 ];
 
 /// Tag for a bare legacy indicator (`"ao"` → `"legacy.ao"`), or `None`.
@@ -296,6 +353,28 @@ pub(crate) fn builtin_tag(name: &str) -> Option<&'static str> {
         "fear_greed_index" => "legacy.fear_greed_index",
         "gamma_levels" => "legacy.gamma_levels",
         "acceleration_factor" => "legacy.acceleration_factor",
+        "bid_ask_imbalance" => "legacy.bid_ask_imbalance",
+        "breakeven_level" => "legacy.breakeven_level",
+        "pullback_bounce_level" => "legacy.pullback_bounce_level",
+        "risk_reward_asymmetry" => "legacy.risk_reward_asymmetry",
+        "spread_analysis" => "legacy.spread_analysis",
+        "trailing_exit_level" => "legacy.trailing_exit_level",
+        "volume_profile_high" => "legacy.volume_profile_high",
+        "volume_profile_low" => "legacy.volume_profile_low",
+        "breakout_detection" => "legacy.breakout_detection",
+        "divergence_detector" => "legacy.divergence_detector",
+        "ema_cross_signal" => "legacy.ema_cross_signal",
+        "strategy_score" => "legacy.strategy_score",
+        "trend_confirmation_score" => "legacy.trend_confirmation_score",
+        "volume_weighted_momentum" => "legacy.volume_weighted_momentum",
+        "volume_thrust" => "legacy.volume_thrust",
+        "comovement" => "legacy.comovement",
+        "crowd_sentiment" => "legacy.crowd_sentiment",
+        "market_condition" => "legacy.market_condition",
+        "max_loss_level" => "legacy.max_loss_level",
+        "smart_money_flow" => "legacy.smart_money_flow",
+        "voi" => "legacy.voi",
+        "volatility_regime" => "legacy.volatility_regime",
         _ => unreachable!("LEGACY_NAMES and the tag table must stay in sync"),
     })
 }
@@ -442,6 +521,47 @@ pub(crate) enum LegacyState {
     MeanReversionScore { seen: usize },
     /// `acceleration_factor`: last `period + 1` momentum samples.
     AccelerationFactor { window: VecDeque<f64> },
+    /// `pullback_bounce_level`: capped high/low history (PYNE materializes the
+    /// series and slices the last `lookback`).
+    PullbackBounce {
+        highs: VecDeque<f64>,
+        lows: VecDeque<f64>,
+    },
+    /// `spread_analysis`: capped bid/ask history.
+    SpreadAnalysis {
+        bid: VecDeque<f64>,
+        ask: VecDeque<f64>,
+    },
+    /// `volume_profile_high`: capped price/volume history (no period).
+    VolumeProfileHigh {
+        price: VecDeque<f64>,
+        volume: VecDeque<f64>,
+    },
+    /// `volume_profile_low`: capped close/volume history.
+    VolumeProfileLow {
+        close: VecDeque<f64>,
+        volume: VecDeque<f64>,
+    },
+    /// `divergence_detector`: capped price/indicator history.
+    DivergenceDetector {
+        price: VecDeque<f64>,
+        indicator: VecDeque<f64>,
+    },
+    /// `ema_cross_signal`: previous fast/slow samples plus the sample count
+    /// (the handler needs two bars before it reports anything but neutral).
+    EmaCrossSignal {
+        prev_fast: Option<f64>,
+        prev_slow: Option<f64>,
+        count: usize,
+    },
+    /// `volume_weighted_momentum`: `n + 1` price samples and `n` volume
+    /// samples, so the oldest delta still has its previous price.
+    VolumeWeightedMomentum {
+        price: VecDeque<f64>,
+        volume: VecDeque<f64>,
+    },
+    /// `volume_thrust`: previous close (the handler needs `close[1]`).
+    VolumeThrust { closes: VecDeque<f64> },
 }
 
 /// Shared pivot-confirmation ring for `fractal`, the two divergence detectors
@@ -544,6 +664,28 @@ fn dispatch(
         "fear_greed_index" => fear_greed_index(args, span),
         "gamma_levels" => gamma_levels(args, span),
         "acceleration_factor" => acceleration_factor(args, span, env, key),
+        "bid_ask_imbalance" => bid_ask_imbalance(args, span),
+        "breakeven_level" => breakeven_level(args, span),
+        "pullback_bounce_level" => pullback_bounce_level(args, span, env, key),
+        "risk_reward_asymmetry" => risk_reward_asymmetry(args, span),
+        "spread_analysis" => spread_analysis(args, span, env, key),
+        "trailing_exit_level" => trailing_exit_level(args, span),
+        "volume_profile_high" => volume_profile_high(args, span, env, key),
+        "volume_profile_low" => volume_profile_low(args, span, env, key),
+        "breakout_detection" => breakout_detection(args, span),
+        "divergence_detector" => divergence_detector(args, span, env, key),
+        "ema_cross_signal" => ema_cross_signal(args, span, env, key),
+        "strategy_score" => strategy_score(args, span),
+        "trend_confirmation_score" => trend_confirmation_score(args, span),
+        "volume_weighted_momentum" => volume_weighted_momentum(args, span, env, key),
+        "volume_thrust" => volume_thrust(args, span, env, key),
+        "comovement" => comovement(args, span, env),
+        "crowd_sentiment" => crowd_sentiment(args, span, env),
+        "market_condition" => market_condition(args, span, env),
+        "max_loss_level" => max_loss_level(args, span, env),
+        "smart_money_flow" => smart_money_flow(args, span, env),
+        "voi" => voi(args, span, env),
+        "volatility_regime" => volatility_regime(args, span, env),
         _ => Err(EvalError::at(
             span,
             format!("unknown legacy builtin `{name}`"),
@@ -2667,7 +2809,837 @@ fn acceleration_factor(
     Ok(to_value(acceleration.clamp(-2.0, 2.0)))
 }
 
+// ─────────────── batch 6: bare extension names ───────────────
+
+/// **PYNE-parity heuristic** — `bid_ask_imbalance(bid_size, ask_size,
+/// bid_price, ask_price)` → `[imbalance_ratio, spread]`.
+///
+/// PYNE `_builtin_ta_bid_ask_imbalance` (`volume.py`): a zero total size
+/// returns `[0.0, 0.0]`; otherwise `(bid - ask) / (bid + ask)` and
+/// `ask - bid` (spread `0.0` when `bid_price <= 0`). Missing/non-numeric
+/// arguments read as `0.0`.
+fn bid_ask_imbalance(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "bid_ask_imbalance", span)?;
+    let bid_size = num_or(&args[0], 0.0);
+    let ask_size = num_or(&args[1], 0.0);
+    let bid_price = num_or(&args[2], 0.0);
+    let ask_price = num_or(&args[3], 0.0);
+    let total = bid_size + ask_size;
+    if total == 0.0 {
+        return Ok(mixed_array(vec![to_value(0.0), to_value(0.0)]));
+    }
+    let imbalance = (bid_size - ask_size) / total;
+    let spread = if bid_price > 0.0 {
+        ask_price - bid_price
+    } else {
+        0.0
+    };
+    Ok(mixed_array(vec![to_value(imbalance), to_value(spread)]))
+}
+
+/// **PYNE-parity heuristic** — `breakeven_level(entry_price, quantity,
+/// commission, slippage, direction)` →
+/// `[breakeven_price, total_cost, move_required_percent]`.
+///
+/// PYNE `_builtin_ta_breakeven_level` (`strategies.py`):
+/// `cost = commission + slippage * quantity`;
+/// `impact = cost / quantity` (`0` when `quantity <= 0`); the level is
+/// `entry + impact` for `direction >= 0` and `entry - impact` otherwise;
+/// `move_required = |level - entry| / entry * 100` (`0` when `entry <= 0`).
+fn breakeven_level(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 5, 5, "breakeven_level", span)?;
+    let entry = num_or(&args[0], 0.0);
+    let quantity = num_or(&args[1], 0.0);
+    let commission = num_or(&args[2], 0.0);
+    let slippage = num_or(&args[3], 0.0);
+    let direction = num_or(&args[4], 0.0);
+    let cost = commission + slippage * quantity;
+    let price_impact = if quantity > 0.0 { cost / quantity } else { 0.0 };
+    let breakeven = if direction >= 0.0 {
+        entry + price_impact
+    } else {
+        entry - price_impact
+    };
+    let move_required = if entry > 0.0 {
+        (breakeven - entry).abs() / entry * 100.0
+    } else {
+        0.0
+    };
+    Ok(mixed_array(vec![
+        to_value(breakeven),
+        to_value(cost),
+        to_value(move_required),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `pullback_bounce_level(high, low, close,
+/// trend_direction, lookback)` → `[primary_level, bounce_probability,
+/// support_strength]`.
+///
+/// PYNE `_builtin_ta_pullback_bounce_level` (`advanced.py`): swing high/low
+/// over the last `lookback` samples (the `close` argument is arity-only);
+/// `range = high - low`; the primary level is `low + range * 0.382` in an
+/// uptrend (`trend_direction > 0`) and `high - range * 0.382` otherwise;
+/// `bounce = min(0.95, 0.5 + range / high)`;
+/// `support = min(100, range / high * 100)`. No samples or
+/// `lookback <= 0` → `[100.0, 0.5, 50.0]`. A zero swing high yields ratios
+/// `0.0` (Python would raise `ZeroDivisionError`).
+fn pullback_bounce_level(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 5, 5, "pullback_bounce_level", span)?;
+    let trend_dir = int_or(args, 3, 0, "pullback_bounce_level", span)?;
+    let lookback = int_or(args, 4, 0, "pullback_bounce_level", span)?;
+    let mut st = env.legacy_state(key, || LegacyState::PullbackBounce {
+        highs: VecDeque::new(),
+        lows: VecDeque::new(),
+    });
+    let LegacyState::PullbackBounce { highs, lows } = &mut *st else {
+        unreachable!("legacy.pullback_bounce_level state must be PullbackBounce")
+    };
+    let high_hist = hist_or_array(&args[0], highs);
+    let low_hist = hist_or_array(&args[1], lows);
+    let default = || mixed_array(vec![to_value(100.0), to_value(0.5), to_value(50.0)]);
+    if lookback <= 0 || high_hist.is_empty() || low_hist.is_empty() {
+        return Ok(default());
+    }
+    let lookback = lookback as usize;
+    let highs = numeric_only(&last_n(&high_hist, lookback));
+    let lows = numeric_only(&last_n(&low_hist, lookback));
+    if highs.is_empty() || lows.is_empty() {
+        return Ok(default());
+    }
+    let swing_high = highs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let swing_low = lows.iter().copied().fold(f64::INFINITY, f64::min);
+    let range = swing_high - swing_low;
+    let primary = if trend_dir > 0 {
+        swing_low + range * 0.382
+    } else {
+        swing_high - range * 0.382
+    };
+    let ratio = if swing_high != 0.0 {
+        range / swing_high
+    } else {
+        0.0
+    };
+    let bounce = (0.5 + ratio).min(0.95);
+    let support = (ratio * 100.0).min(100.0);
+    Ok(mixed_array(vec![
+        to_value(primary),
+        to_value(bounce),
+        to_value(support),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `risk_reward_asymmetry(entry, stop, target,
+/// win_rate)` → `[ratio, expected_value, kelly_percent, is_favorable]`.
+///
+/// PYNE `_builtin_ta_risk_reward_asymmetry` (`strategies.py`):
+/// `risk = |entry - stop|`, `reward = |target - entry|`,
+/// `rr = reward / risk` (`0` when `risk == 0`),
+/// `EV = win * reward - (1 - win) * risk`,
+/// `kelly = win - (1 - win) / rr` (`0` when `rr == 0`), reported as a
+/// percentage; `is_favorable = EV > 0`. PYNE's duplicate alias keys
+/// (`risk_reward_ratio`, `kelly_percentage`) are the same two numbers and are
+/// not repeated in the array.
+fn risk_reward_asymmetry(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "risk_reward_asymmetry", span)?;
+    let entry = num_or(&args[0], 0.0);
+    let stop = num_or(&args[1], 0.0);
+    let target = num_or(&args[2], 0.0);
+    let win_rate = num_or(&args[3], 0.0);
+    let risk = (entry - stop).abs();
+    let reward = (target - entry).abs();
+    let ratio = if risk > 0.0 { reward / risk } else { 0.0 };
+    let expected_value = win_rate * reward - (1.0 - win_rate) * risk;
+    let kelly = if ratio > 0.0 {
+        win_rate - (1.0 - win_rate) / ratio
+    } else {
+        0.0
+    };
+    Ok(mixed_array(vec![
+        to_value(ratio),
+        to_value(expected_value),
+        to_value(kelly * 100.0),
+        Value::Bool(expected_value > 0.0),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `spread_analysis(bid, ask, period)` →
+/// `[avg_spread, spread_percent, spread_trend]`.
+///
+/// PYNE `_builtin_ta_spread_analysis` (`economics.py`): per-bar spreads
+/// `ask - bid` over the last `period` samples, kept only when
+/// `ask > bid > 0`; the average of those; the percent of the current mid
+/// (`(ask + bid) / 2`, `100.0` when either is missing); the trend compares
+/// the window's last spread with its first (`> 1.1x` increasing,
+/// `< 0.9x` decreasing, else stable). Short history, `period <= 0` or no
+/// valid spread → `[0.0, 0.0, "stable"]`.
+fn spread_analysis(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "spread_analysis", span)?;
+    let period = int_or(args, 2, 0, "spread_analysis", span)?;
+    let mut st = env.legacy_state(key, || LegacyState::SpreadAnalysis {
+        bid: VecDeque::new(),
+        ask: VecDeque::new(),
+    });
+    let LegacyState::SpreadAnalysis { bid, ask } = &mut *st else {
+        unreachable!("legacy.spread_analysis state must be SpreadAnalysis")
+    };
+    let bid_hist = hist_or_array(&args[0], bid);
+    let ask_hist = hist_or_array(&args[1], ask);
+    let default = || mixed_array(vec![to_value(0.0), to_value(0.0), str_value("stable")]);
+    if period <= 0 || bid_hist.len() < period as usize || ask_hist.len() < period as usize {
+        return Ok(default());
+    }
+    let period = period as usize;
+    let bid_window = last_n(&bid_hist, period);
+    let ask_window = last_n(&ask_hist, period);
+    let mut spreads = Vec::new();
+    for (b, a) in bid_window.iter().zip(ask_window.iter()) {
+        if !b.is_nan() && !a.is_nan() && *a > *b && *b > 0.0 {
+            spreads.push(*a - *b);
+        }
+    }
+    if spreads.is_empty() {
+        return Ok(default());
+    }
+    let avg_spread = spreads.iter().sum::<f64>() / spreads.len() as f64;
+    let last_bid = bid_window[period - 1];
+    let last_ask = ask_window[period - 1];
+    let mid = if last_bid.is_nan() || last_ask.is_nan() {
+        100.0
+    } else {
+        (last_ask + last_bid) / 2.0
+    };
+    let spread_percent = if mid > 0.0 {
+        avg_spread / mid * 100.0
+    } else {
+        0.0
+    };
+    let trend = if spreads.len() >= 2 {
+        let first = spreads[0];
+        let last = spreads[spreads.len() - 1];
+        if last > first * 1.1 {
+            "increasing"
+        } else if last < first * 0.9 {
+            "decreasing"
+        } else {
+            "stable"
+        }
+    } else {
+        "stable"
+    };
+    Ok(mixed_array(vec![
+        to_value(avg_spread),
+        to_value(spread_percent),
+        str_value(trend),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `trailing_exit_level(entry, current, atr,
+/// multiplier, step)` → `[trail_stop, protected_profit,
+/// risk_reward_current]`.
+///
+/// PYNE `_builtin_ta_trailing_exit_level` (`strategies.py`): in profit
+/// (`current > entry`) the stop is `max(entry * 1.001, current - atr * mult)`
+/// — the hardcoded `1.001` floor is PYNE's, not a standard trailing rule —
+/// and `protected_profit = current - entry`; otherwise the stop is
+/// `current + atr * mult` and nothing is protected.
+/// `risk_reward_current = |current - entry| / atr` (`0` when `atr <= 0`).
+/// The `step` argument is arity-only in PYNE and here.
+fn trailing_exit_level(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 5, 5, "trailing_exit_level", span)?;
+    let entry = num_or(&args[0], 0.0);
+    let current = num_or(&args[1], 0.0);
+    let atr = num_or(&args[2], 0.0);
+    let multiplier = num_or(&args[3], 0.0);
+    let (trail_stop, protected) = if current > entry {
+        (
+            (entry * 1.001).max(current - atr * multiplier),
+            (current - entry).max(0.0),
+        )
+    } else {
+        (current + atr * multiplier, 0.0)
+    };
+    let risk_reward = if atr > 0.0 {
+        (current - entry).abs() / atr
+    } else {
+        0.0
+    };
+    Ok(mixed_array(vec![
+        to_value(trail_stop),
+        to_value(protected),
+        to_value(risk_reward),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `volume_profile_high(price, volume)` → POC
+/// price.
+///
+/// PYNE `_builtin_ta_volume_profile_high` (`advanced.py`): the price of the
+/// first sample with the strictly highest numeric volume over the whole
+/// supplied history (`_SERIES_MAX` = 256 samples); a missing price at that
+/// sample reports `0.0`. Unequal/empty lists → `0.0`.
+fn volume_profile_high(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 2, 2, "volume_profile_high", span)?;
+    let mut st = env.legacy_state(key, || LegacyState::VolumeProfileHigh {
+        price: VecDeque::new(),
+        volume: VecDeque::new(),
+    });
+    let LegacyState::VolumeProfileHigh { price, volume } = &mut *st else {
+        unreachable!("legacy.volume_profile_high state must be VolumeProfileHigh")
+    };
+    let prices = hist_or_array(&args[0], price);
+    let volumes = hist_or_array(&args[1], volume);
+    if prices.is_empty() || volumes.is_empty() || prices.len() != volumes.len() {
+        return Ok(Value::Float(0.0));
+    }
+    let mut max_volume = 0.0;
+    let mut max_price = 0.0;
+    for (p, v) in prices.iter().zip(volumes.iter()) {
+        if !v.is_nan() && *v > max_volume {
+            max_volume = *v;
+            max_price = if p.is_nan() { 0.0 } else { *p };
+        }
+    }
+    Ok(to_value(max_price))
+}
+
+/// **PYNE-parity heuristic** — `volume_profile_low(close, volume, period,
+/// levels)` → LVN price.
+///
+/// PYNE `_builtin_ta_volume_profile_low` (`advanced.py`): the last `period`
+/// `(close, volume)` pairs are bucketed into `levels` equal price buckets
+/// between the window's min and max close; the returned price is the lower
+/// edge of the first bucket with the lowest volume. A flat window returns the
+/// min price; short history, `period <= 0`, `levels <= 0` or no valid pair
+/// returns the last close (`na` when there is none).
+fn volume_profile_low(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "volume_profile_low", span)?;
+    let period = int_or(args, 2, 0, "volume_profile_low", span)?;
+    let levels = int_or(args, 3, 10, "volume_profile_low", span)?;
+    let mut st = env.legacy_state(key, || LegacyState::VolumeProfileLow {
+        close: VecDeque::new(),
+        volume: VecDeque::new(),
+    });
+    let LegacyState::VolumeProfileLow { close, volume } = &mut *st else {
+        unreachable!("legacy.volume_profile_low state must be VolumeProfileLow")
+    };
+    let closes = hist_or_array(&args[0], close);
+    let volumes = hist_or_array(&args[1], volume);
+    let last_close = closes.last().copied().unwrap_or(f64::NAN);
+    if period <= 0 || levels <= 0 || closes.len() < period as usize {
+        return Ok(to_value(last_close));
+    }
+    let period = period as usize;
+    let levels = levels as usize;
+    let closes = last_n(&closes, period);
+    let volumes = last_n(&volumes, period);
+    if volumes.len() < period {
+        return Ok(to_value(last_close));
+    }
+    let data: Vec<(f64, f64)> = closes
+        .iter()
+        .zip(volumes.iter())
+        .filter(|(p, v)| !p.is_nan() && !v.is_nan())
+        .map(|(p, v)| (*p, *v))
+        .collect();
+    if data.is_empty() {
+        return Ok(to_value(last_close));
+    }
+    let min_price = data.iter().map(|(p, _)| *p).fold(f64::INFINITY, f64::min);
+    let max_price = data
+        .iter()
+        .map(|(p, _)| *p)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if min_price == max_price {
+        return Ok(to_value(min_price));
+    }
+    let bucket_size = (max_price - min_price) / levels as f64;
+    let mut buckets = vec![0.0; levels];
+    for (price, volume) in &data {
+        let idx = (((price - min_price) / bucket_size) as usize).min(levels - 1);
+        buckets[idx] += volume;
+    }
+    let mut min_idx = 0;
+    for (i, v) in buckets.iter().enumerate().skip(1) {
+        if *v < buckets[min_idx] {
+            min_idx = i;
+        }
+    }
+    Ok(to_value(min_price + min_idx as f64 * bucket_size))
+}
+
+/// **PYNE-parity heuristic** — `breakout_detection(close, resistance,
+/// support)` → `[is_breakout, breakout_type, breakout_strength]`.
+///
+/// PYNE `_builtin_ta_breakout_detection` (`advanced.py`): a close above the
+/// resistance is a resistance breakout with strength
+/// `(close - resistance) / resistance * 100`; below the support it is a
+/// support breakout with `(support - close) / support * 100`; otherwise
+/// `[false, "none", 0.0]`. A non-positive level yields strength `0.0`.
+fn breakout_detection(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "breakout_detection", span)?;
+    let close = num_or(&args[0], 0.0);
+    let resistance = num_or(&args[1], 0.0);
+    let support = num_or(&args[2], 0.0);
+    if close > resistance {
+        let strength = if resistance > 0.0 {
+            (close - resistance) / resistance * 100.0
+        } else {
+            0.0
+        };
+        return Ok(mixed_array(vec![
+            Value::Bool(true),
+            str_value("resistance"),
+            to_value(strength),
+        ]));
+    }
+    if close < support {
+        let strength = if support > 0.0 {
+            (support - close) / support * 100.0
+        } else {
+            0.0
+        };
+        return Ok(mixed_array(vec![
+            Value::Bool(true),
+            str_value("support"),
+            to_value(strength),
+        ]));
+    }
+    Ok(mixed_array(vec![
+        Value::Bool(false),
+        str_value("none"),
+        to_value(0.0),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `divergence_detector(price, indicator,
+/// lookback)` → `[is_bullish, is_bearish, strength]`.
+///
+/// PYNE `_builtin_ta_divergence_detector` (`advanced.py`) compares the first
+/// and last numeric sample of the last `lookback` bars: bullish = price lower
+/// while the indicator is higher; bearish = price higher while the indicator
+/// is lower; `strength = min(1.0, |indicator_last - indicator_first| / 100)`.
+/// Fewer than `lookback` samples or fewer than two numeric samples on either
+/// side → `[false, false, 0.0]`.
+fn divergence_detector(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "divergence_detector", span)?;
+    let lookback = int_or(args, 2, 0, "divergence_detector", span)?;
+    let mut st = env.legacy_state(key, || LegacyState::DivergenceDetector {
+        price: VecDeque::new(),
+        indicator: VecDeque::new(),
+    });
+    let LegacyState::DivergenceDetector { price, indicator } = &mut *st else {
+        unreachable!("legacy.divergence_detector state must be DivergenceDetector")
+    };
+    let prices = hist_or_array(&args[0], price);
+    let indicators = hist_or_array(&args[1], indicator);
+    let neutral = || mixed_array(vec![Value::Bool(false), Value::Bool(false), to_value(0.0)]);
+    if lookback < 1 || prices.len() < lookback as usize || indicators.len() < lookback as usize {
+        return Ok(neutral());
+    }
+    let lookback = lookback as usize;
+    let prices = numeric_only(&last_n(&prices, lookback));
+    let indicators = numeric_only(&last_n(&indicators, lookback));
+    if prices.len() < 2 || indicators.len() < 2 {
+        return Ok(neutral());
+    }
+    let price_last = prices[prices.len() - 1];
+    let ind_last = indicators[indicators.len() - 1];
+    let bullish = price_last < prices[0] && ind_last > indicators[0];
+    let bearish = price_last > prices[0] && ind_last < indicators[0];
+    let strength = ((ind_last - indicators[0]).abs() / 100.0).min(1.0);
+    Ok(mixed_array(vec![
+        Value::Bool(bullish),
+        Value::Bool(bearish),
+        to_value(strength),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `ema_cross_signal(fast_ema, slow_ema,
+/// threshold)` → `[signal, strength, trend_direction]`.
+///
+/// PYNE `_builtin_ta_ema_cross_signal` / `_ema_cross_signal_inc_update`
+/// (`moving_averages.py`, `core.py`): the last two samples of each series
+/// give `diff = fast - slow` and `prev_diff`; a crossover
+/// (`prev_diff <= 0 < diff`) above the threshold is `"buy"`, a crossunder
+/// (`prev_diff >= 0 > diff`) above it is `"sell"`, else `"neutral"`.
+/// `strength = |diff|`, `trend_direction = 1` when `diff > 0` else `-1`.
+/// The first bar (and any missing sample, coerced to `0.0`) reports
+/// `["neutral", 0.0, 0]`.
+fn ema_cross_signal(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "ema_cross_signal", span)?;
+    let fast = num_or(&args[0], 0.0);
+    let slow = num_or(&args[1], 0.0);
+    let threshold = num_or(&args[2], 0.0);
+    let mut st = env.legacy_state(key, || LegacyState::EmaCrossSignal {
+        prev_fast: None,
+        prev_slow: None,
+        count: 0,
+    });
+    let LegacyState::EmaCrossSignal {
+        prev_fast,
+        prev_slow,
+        count,
+    } = &mut *st
+    else {
+        unreachable!("legacy.ema_cross_signal state must be EmaCrossSignal")
+    };
+    *count += 1;
+    let neutral = || mixed_array(vec![str_value("neutral"), to_value(0.0), Value::Int(0)]);
+    if *count < 2 || prev_fast.is_none() || prev_slow.is_none() {
+        *prev_fast = Some(fast);
+        *prev_slow = Some(slow);
+        return Ok(neutral());
+    }
+    let prev_fast_v = prev_fast.unwrap_or(fast);
+    let prev_slow_v = prev_slow.unwrap_or(slow);
+    let diff = fast - slow;
+    let prev_diff = prev_fast_v - prev_slow_v;
+    let crossover = prev_diff <= 0.0 && diff > 0.0;
+    let crossunder = prev_diff >= 0.0 && diff < 0.0;
+    let strength = diff.abs();
+    let trend_direction = if diff > 0.0 { 1 } else { -1 };
+    let signal = if crossover && strength > threshold {
+        "buy"
+    } else if crossunder && strength > threshold {
+        "sell"
+    } else {
+        "neutral"
+    };
+    *prev_fast = Some(fast);
+    *prev_slow = Some(slow);
+    Ok(mixed_array(vec![
+        str_value(signal),
+        to_value(strength),
+        Value::Int(trend_direction),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `strategy_score(rsi, macd, ema_cross, trend)`
+/// → score in `[-100, 100]`.
+///
+/// PYNE `_builtin_ta_strategy_score` (`advanced.py`):
+/// `rsi` normalized as `(rsi - 50) / 50 * 25`, `macd` as
+/// `clamp(macd * 50, -25, 25)`, `ema_cross` as `+25`/`-25` (a non-bool
+/// argument counts as false), `trend` as `(trend - 50) / 50 * 25`; the sum is
+/// clamped to `[-100, 100]`. Defaults: rsi/trend `50`, macd `0`.
+fn strategy_score(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "strategy_score", span)?;
+    let rsi = num_or(&args[0], 50.0);
+    let macd = num_or(&args[1], 0.0);
+    let ema_cross = matches!(current_value(&args[2]), Value::Bool(true));
+    let trend = num_or(&args[3], 50.0);
+    let rsi_normalized = (rsi - 50.0) / 50.0 * 25.0;
+    let macd_normalized = (macd * 50.0).clamp(-25.0, 25.0);
+    let ema_bonus = if ema_cross { 25.0 } else { -25.0 };
+    let trend_normalized = (trend - 50.0) / 50.0 * 25.0;
+    let score = rsi_normalized + macd_normalized + ema_bonus + trend_normalized;
+    Ok(to_value(score.clamp(-100.0, 100.0)))
+}
+
+/// **PYNE-parity heuristic** — `trend_confirmation_score(momentum,
+/// trend_alignment, strength, rsi, rsi_alignment, support_distance)` → score
+/// in `[0, 100]`.
+///
+/// PYNE `_builtin_ta_trend_confirmation_score` /
+/// `_trend_confirmation_score_inc_update` (`advanced.py`, `core.py`):
+/// `min(100, |momentum| * 20) * 0.25 + max(0, (alignment + 1) / 2 * 100) * 0.3
+/// + min(100, strength * 50) * 0.25 + rsi_score * 0.15 + bonus`, where
+/// `rsi_score` is `min(100, |rsi - 50| * 2)` when `|rsi - 50| > 10` else
+/// `40`, and the bonus is `20` when `|rsi_alignment| > 0.5`. Defaults:
+/// `0 / 0 / 1 / 50 / 0`. The sixth argument (`support_distance`) is unused by
+/// PYNE after the arity check, so an all-`na` call scores `33.5`.
+fn trend_confirmation_score(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 6, 6, "trend_confirmation_score", span)?;
+    let momentum = num_or(&args[0], 0.0);
+    let trend_alignment = num_or(&args[1], 0.0);
+    let strength = num_or(&args[2], 1.0);
+    let rsi = num_or(&args[3], 50.0);
+    let rsi_alignment = num_or(&args[4], 0.0);
+    let momentum_score = (momentum.abs() * 20.0).min(100.0);
+    let trend_score = ((trend_alignment + 1.0) / 2.0 * 100.0).max(0.0);
+    let strength_score = (strength * 50.0).min(100.0);
+    let rsi_deviation = (rsi - 50.0).abs();
+    let rsi_score = if rsi_deviation > 10.0 {
+        (rsi_deviation * 2.0).min(100.0)
+    } else {
+        40.0
+    };
+    let alignment_bonus = if rsi_alignment.abs() > 0.5 { 20.0 } else { 0.0 };
+    let total = momentum_score * 0.25
+        + trend_score * 0.3
+        + strength_score * 0.25
+        + rsi_score * 0.15
+        + alignment_bonus;
+    Ok(to_value(total.clamp(0.0, 100.0)))
+}
+
+/// **PYNE-parity heuristic** — `volume_weighted_momentum(series, volume,
+/// length)` → `sum(Δprice * volume) / sum(volume)` over the last `length`
+/// bars.
+///
+/// PYNE `_builtin_ta_volume_weighted_momentum` /
+/// `_volume_weighted_momentum_inc_update` (`volume.py`, `core.py`): the price
+/// ring keeps `length + 1` samples so the oldest delta has its previous
+/// price; a missing price anywhere in the window → `na`; a missing volume
+/// counts as `0`; a zero volume sum → `0.0`. Fewer than `length` samples →
+/// `na`.
+fn volume_weighted_momentum(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "volume_weighted_momentum", span)?;
+    let length = int_or(args, 2, 0, "volume_weighted_momentum", span)?;
+    if length < 1 {
+        return Ok(Value::Na);
+    }
+    let n = length as usize;
+    let mut st = env.legacy_state(key, || LegacyState::VolumeWeightedMomentum {
+        price: VecDeque::new(),
+        volume: VecDeque::new(),
+    });
+    let LegacyState::VolumeWeightedMomentum { price, volume } = &mut *st else {
+        unreachable!("legacy.volume_weighted_momentum state must be VolumeWeightedMomentum")
+    };
+    push_window(price, ta::src_val(&args[0]), n + 1);
+    push_window(volume, ta::src_val(&args[1]), n);
+    if volume.len() < n {
+        return Ok(Value::Na);
+    }
+    let prices: Vec<f64> = price.iter().copied().collect();
+    let volumes: Vec<f64> = volume.iter().copied().collect();
+    let mut momentum_sum = 0.0;
+    let mut volume_sum = 0.0;
+    for i in 0..n {
+        let end = prices.len() - 1 - i;
+        if end == 0 {
+            break;
+        }
+        let current = prices[end];
+        let previous = prices[end - 1];
+        if current.is_nan() || previous.is_nan() {
+            return Ok(Value::Na);
+        }
+        let volume = volumes[volumes.len() - 1 - i];
+        let volume = if volume.is_nan() { 0.0 } else { volume };
+        momentum_sum += (current - previous) * volume;
+        volume_sum += volume;
+    }
+    Ok(if volume_sum > 0.0 {
+        to_value(momentum_sum / volume_sum)
+    } else {
+        to_value(0.0)
+    })
+}
+
+/// **PYNE-parity heuristic** — `volume_thrust(close, volume, volume_sma,
+/// sensitivity)` → `bool`.
+///
+/// PYNE `_builtin_ta_volume_thrust` / `_volume_thrust_inc_update`
+/// (`advanced.py`, `core.py`): a volume spike (`volume > vol_sma *
+/// (1 + sensitivity)`, default sensitivity `0.3`) **and** a price move
+/// (`|close - prevClose| / prevClose > 0.01`). The first bar's previous close
+/// is PYNE's `100.0` placeholder; a non-numeric sample falls back to
+/// `100.0` (close) or `1000.0` (volumes).
+///
+/// Divergence from `ta.volume_thrust`: that engine member (slice 34b) is the
+/// `volume / SMA(volume, length)` ratio, not PYNE's spike predicate, so the
+/// bare name ports the handler here instead of delegating.
+fn volume_thrust(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "volume_thrust", span)?;
+    let close = num_or(&args[0], 100.0);
+    let volume = num_or(&args[1], 1000.0);
+    let volume_sma = num_or(&args[2], 1000.0);
+    let sensitivity = num_or(&args[3], 0.3);
+    let mut st = env.legacy_state(key, || LegacyState::VolumeThrust {
+        closes: VecDeque::new(),
+    });
+    let LegacyState::VolumeThrust { closes } = &mut *st else {
+        unreachable!("legacy.volume_thrust state must be VolumeThrust")
+    };
+    push_window(closes, close, 2);
+    let current = closes[closes.len() - 1];
+    let previous = if closes.len() > 1 {
+        closes[closes.len() - 2]
+    } else {
+        100.0
+    };
+    let volume_spike = volume > volume_sma * (1.0 + sensitivity);
+    let price_move = if previous != 0.0 {
+        (current - previous).abs() / previous > 0.01
+    } else {
+        false
+    };
+    Ok(Value::Bool(volume_spike && price_move))
+}
+
+/// `comovement(series1, series2, length)` — bare alias of the engine's
+/// `ta.comovement`, the PYNE `_comovement_inc_update` port: percent of the
+/// window's bars where both series move in the same direction; `na` until the
+/// window is full and when any sample is `na`.
+fn comovement(args: &[Value], span: Span, env: &mut Env) -> Result<Value, EvalError> {
+    ta::call("comovement", args, span, env)
+}
+
+/// `crowd_sentiment(price_agreement, volume_agreement, time_agreement)` —
+/// bare alias of `ta.crowd_sentiment`, the PYNE heuristic mean of the three
+/// agreement inputs scaled to `[0, 100]` (`na` → `0.5`).
+fn crowd_sentiment(args: &[Value], span: Span, env: &mut Env) -> Result<Value, EvalError> {
+    ta::call("crowd_sentiment", args, span, env)
+}
+
+/// `market_condition(close, atr, sma_period, stdev_period)` — bare alias of
+/// `ta.market_condition`, the PYNE `_market_condition_inc_update` classifier
+/// (`"volatile"`, `"trending_up"`, `"trending_down"`, `"ranging"`).
+fn market_condition(args: &[Value], span: Span, env: &mut Env) -> Result<Value, EvalError> {
+    ta::call("market_condition", args, span, env)
+}
+
+/// `max_loss_level(entry, account, max_loss_pct)` — bare alias of
+/// `ta.max_loss_level`, the PYNE stop price for a fixed account-percent loss.
+fn max_loss_level(args: &[Value], span: Span, env: &mut Env) -> Result<Value, EvalError> {
+    ta::call("max_loss_level", args, span, env)
+}
+
+/// `smart_money_flow(price_change, volume, time_high, time_low)` — bare alias
+/// of `ta.smart_money_flow`, the PYNE `_smart_money_flow_inc_update`
+/// heuristic: signed `volume / 5000` capped at `±0.8` when the price move and
+/// the time-of-extreme agree.
+fn smart_money_flow(args: &[Value], span: Span, env: &mut Env) -> Result<Value, EvalError> {
+    ta::call("smart_money_flow", args, span, env)
+}
+
+/// `voi(buy_volume, sell_volume)` — bare alias of `ta.voi`, the PYNE
+/// normalised volume imbalance `(buy - sell) / (buy + sell)`; zero total →
+/// `0.0`.
+fn voi(args: &[Value], span: Span, env: &mut Env) -> Result<Value, EvalError> {
+    ta::call("voi", args, span, env)
+}
+
+/// `volatility_regime(atr_series, period)` — bare alias of
+/// `ta.volatility_regime`, the PYNE `_volatility_regime_inc_update` bins
+/// (`"low"` / `"medium"` / `"high"` / `"extreme"`) over the last `period`
+/// ATR samples.
+fn volatility_regime(args: &[Value], span: Span, env: &mut Env) -> Result<Value, EvalError> {
+    ta::call("volatility_regime", args, span, env)
+}
+
 // ─────────────────────────── helpers ───────────────────────────
+
+/// PYNE `_SERIES_MAX`: handler helpers cap a materialized history at 256
+/// samples, so an array argument is truncated the same way here.
+const SERIES_MAX: usize = 256;
+
+/// Build a `Value::Array` from mixed values: the positional stand-in for a
+/// PYNE handler's `dict` return (the engine's multi-output convention).
+fn mixed_array(values: Vec<Value>) -> Value {
+    Value::Array(std::rc::Rc::new(std::cell::RefCell::new(values)))
+}
+
+fn str_value(s: &str) -> Value {
+    Value::Str(std::rc::Rc::from(s))
+}
+
+/// Current scalar of a series argument, else the value itself (PYNE's
+/// `_series_last`).
+fn current_value(v: &Value) -> Value {
+    match v {
+        Value::Series(s) => s.current_value(),
+        other => other.clone(),
+    }
+}
+
+/// Effective history for a list-taking handler: an array argument is used
+/// as-is (capped at [`SERIES_MAX`], PYNE's `_as_series`), a series/scalar is
+/// appended to the call site's ring and the ring is returned.
+fn hist_or_array(arg: &Value, ring: &mut VecDeque<f64>) -> Vec<f64> {
+    match arg {
+        Value::Array(items) => {
+            let all: Vec<f64> = items.borrow().iter().map(ta::src_val).collect();
+            let start = all.len().saturating_sub(SERIES_MAX);
+            all[start..].to_vec()
+        }
+        other => {
+            push_window(ring, ta::src_val(other), SERIES_MAX);
+            ring.iter().copied().collect()
+        }
+    }
+}
+
+/// The last `n` samples of a history (`n` larger than the history → all).
+fn last_n(values: &[f64], n: usize) -> Vec<f64> {
+    let start = values.len().saturating_sub(n);
+    values[start..].to_vec()
+}
+
+/// The numeric samples of a list (`na` slots dropped), PYNE's
+/// `[x for x in xs if isinstance(x, (int, float))]`.
+fn numeric_only(values: &[f64]) -> Vec<f64> {
+    values.iter().copied().filter(|v| !v.is_nan()).collect()
+}
+
+/// Integral argument at `idx`, or `default` when absent/`na`; a non-integral
+/// value is a spanned error (PYNE `_expect_int`).
+fn int_or(
+    args: &[Value],
+    idx: usize,
+    default: i64,
+    name: &str,
+    span: Span,
+) -> Result<i64, EvalError> {
+    let Some(v) = args.get(idx) else {
+        return Ok(default);
+    };
+    let v = current_value(v);
+    match v {
+        Value::Na => Ok(default),
+        Value::Float(f) if f.is_nan() => Ok(default),
+        _ => match period_value(&v) {
+            Some(i) => Ok(i),
+            None => Err(EvalError::at(
+                span,
+                format!("`{name}` argument #{} must be an integer", idx + 1),
+            )),
+        },
+    }
+}
 
 fn new_sma() -> TaState {
     TaState::Sma {
@@ -3022,7 +3994,7 @@ mod tests {
 
     #[test]
     fn tag_table_matches_names() {
-        assert_eq!(LEGACY_NAMES.len(), 56);
+        assert_eq!(LEGACY_NAMES.len(), 78);
         for name in LEGACY_NAMES {
             assert_eq!(
                 builtin_tag(name),
@@ -3083,6 +4055,28 @@ mod tests {
                     "fear_greed_index" => "legacy.fear_greed_index",
                     "gamma_levels" => "legacy.gamma_levels",
                     "acceleration_factor" => "legacy.acceleration_factor",
+                    "bid_ask_imbalance" => "legacy.bid_ask_imbalance",
+                    "breakeven_level" => "legacy.breakeven_level",
+                    "pullback_bounce_level" => "legacy.pullback_bounce_level",
+                    "risk_reward_asymmetry" => "legacy.risk_reward_asymmetry",
+                    "spread_analysis" => "legacy.spread_analysis",
+                    "trailing_exit_level" => "legacy.trailing_exit_level",
+                    "volume_profile_high" => "legacy.volume_profile_high",
+                    "volume_profile_low" => "legacy.volume_profile_low",
+                    "breakout_detection" => "legacy.breakout_detection",
+                    "divergence_detector" => "legacy.divergence_detector",
+                    "ema_cross_signal" => "legacy.ema_cross_signal",
+                    "strategy_score" => "legacy.strategy_score",
+                    "trend_confirmation_score" => "legacy.trend_confirmation_score",
+                    "volume_weighted_momentum" => "legacy.volume_weighted_momentum",
+                    "volume_thrust" => "legacy.volume_thrust",
+                    "comovement" => "legacy.comovement",
+                    "crowd_sentiment" => "legacy.crowd_sentiment",
+                    "market_condition" => "legacy.market_condition",
+                    "max_loss_level" => "legacy.max_loss_level",
+                    "smart_money_flow" => "legacy.smart_money_flow",
+                    "voi" => "legacy.voi",
+                    "volatility_regime" => "legacy.volatility_regime",
                     _ => unreachable!(),
                 })
             );

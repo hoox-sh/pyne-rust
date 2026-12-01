@@ -302,13 +302,13 @@ fn non_function_binding_loses_to_alias() {
 #[test]
 fn unknown_bare_names_still_error() {
     assert_err_both("not_a_builtin(1)\n", "unknown function `not_a_builtin`");
-    // `bid_ask_imbalance` is still an unimplemented legacy row; it must stay
-    // unresolved rather than map to a missing function. (`atr_stop`, `cmo`
-    // and `donchian` used to be examples here; legacy slices 31b/32b/33c now
-    // implement them.)
+    // `regime_adaptive_signal` is still an unimplemented legacy row; it must
+    // stay unresolved rather than map to a missing function. (`atr_stop`,
+    // `cmo`, `donchian`, `bid_ask_imbalance` and the other legacy slices used
+    // to be examples here; 31b/32b/33c/38b now implement them.)
     assert_err_both(
-        "bid_ask_imbalance(1, 2, 3)\n",
-        "unknown function `bid_ask_imbalance`",
+        "regime_adaptive_signal(1, 2, 3, 4)\n",
+        "unknown function `regime_adaptive_signal`",
     );
     // `wpr`/`willr` resolve to `ta.wpr` as of slice 31c, so they are no
     // longer unknown; the remaining targets are covered there.
