@@ -140,7 +140,9 @@
 //!
 //! `plotarrow` is deliberately **not** here: it is a plot-family builtin
 //! (`PlotKind`/`plots.rs`), not a value indicator, and belongs to the plot
-//! layer. It remains missing and counted.
+//! layer. Batch 7 adds it there, alongside `offset` and `max_bars_back` in
+//! `builtins.rs`; those three are the non-indicator names from the same
+//! `missing` bucket.
 //!
 //! Batch 6 ports the next 22 highest-value bare names from `parity/gaps.json`
 //! (the 44 `missing` `<bare>` rows at that commit). Selection rule, applied to
@@ -171,6 +173,22 @@
 //! missing/`na` scalar argument takes PYNE's non-numeric default instead of
 //! raising (`_expect_number` raises in PYNE; here a series is `na` during
 //! warm-up and must not abort the script).
+//!
+//! Batch 7 closes the last 19 bare extension names in `parity/gaps.json`:
+//! `advanced_breakout_detector`, `contrarian_signal`, `correlation_filter`,
+//! `drawdown_recovery_level`, `economic_impact_score`,
+//! `employment_cycle_indicator`, `gdp_growth_proxy`,
+//! `inflation_proxy_indicator`, `intelligent_strategy_synthesizer`,
+//! `market_structure_pivot`, `market_timing_index`, `mean_reversion_entry`,
+//! `multi_timeframe_signal`, `optimal_entry_zone`, `position_sizing_score`,
+//! `regime_adaptive_signal`, `rsi_oversold_overbought`, `signal_confluence`,
+//! `volatility_regime_score`. Every formula is the PYNE 0.7.6 handler selected
+//! by the mixin MRO (`AdvancedIndicators` before `StrategiesIndicators`),
+//! including its hardcoded constants and mock levels; each function's doc
+//! comment carries the exact arithmetic and key order. The three names that
+//! are not indicators moved out of this module: `offset` and `max_bars_back`
+//! are utility builtins (`builtins.rs`), `plotarrow` is a plot-family record
+//! (`plots.rs`), so all three run in both engines.
 //!
 //! State is per call site, keyed by the call's span start (the same identity
 //! `ta.*` uses), and the per-bar memo mirrors `ta.rs`: a site evaluated twice
@@ -289,6 +307,26 @@ pub(crate) const LEGACY_NAMES: &[&str] = &[
     "smart_money_flow",
     "voi",
     "volatility_regime",
+    // Batch 7: the remaining bare extension names.
+    "advanced_breakout_detector",
+    "contrarian_signal",
+    "correlation_filter",
+    "drawdown_recovery_level",
+    "economic_impact_score",
+    "employment_cycle_indicator",
+    "gdp_growth_proxy",
+    "inflation_proxy_indicator",
+    "intelligent_strategy_synthesizer",
+    "market_structure_pivot",
+    "market_timing_index",
+    "mean_reversion_entry",
+    "multi_timeframe_signal",
+    "optimal_entry_zone",
+    "position_sizing_score",
+    "regime_adaptive_signal",
+    "rsi_oversold_overbought",
+    "signal_confluence",
+    "volatility_regime_score",
 ];
 
 /// Tag for a bare legacy indicator (`"ao"` → `"legacy.ao"`), or `None`.
@@ -375,6 +413,25 @@ pub(crate) fn builtin_tag(name: &str) -> Option<&'static str> {
         "smart_money_flow" => "legacy.smart_money_flow",
         "voi" => "legacy.voi",
         "volatility_regime" => "legacy.volatility_regime",
+        "advanced_breakout_detector" => "legacy.advanced_breakout_detector",
+        "contrarian_signal" => "legacy.contrarian_signal",
+        "correlation_filter" => "legacy.correlation_filter",
+        "drawdown_recovery_level" => "legacy.drawdown_recovery_level",
+        "economic_impact_score" => "legacy.economic_impact_score",
+        "employment_cycle_indicator" => "legacy.employment_cycle_indicator",
+        "gdp_growth_proxy" => "legacy.gdp_growth_proxy",
+        "inflation_proxy_indicator" => "legacy.inflation_proxy_indicator",
+        "intelligent_strategy_synthesizer" => "legacy.intelligent_strategy_synthesizer",
+        "market_structure_pivot" => "legacy.market_structure_pivot",
+        "market_timing_index" => "legacy.market_timing_index",
+        "mean_reversion_entry" => "legacy.mean_reversion_entry",
+        "multi_timeframe_signal" => "legacy.multi_timeframe_signal",
+        "optimal_entry_zone" => "legacy.optimal_entry_zone",
+        "position_sizing_score" => "legacy.position_sizing_score",
+        "regime_adaptive_signal" => "legacy.regime_adaptive_signal",
+        "rsi_oversold_overbought" => "legacy.rsi_oversold_overbought",
+        "signal_confluence" => "legacy.signal_confluence",
+        "volatility_regime_score" => "legacy.volatility_regime_score",
         _ => unreachable!("LEGACY_NAMES and the tag table must stay in sync"),
     })
 }
@@ -562,6 +619,47 @@ pub(crate) enum LegacyState {
     },
     /// `volume_thrust`: previous close (the handler needs `close[1]`).
     VolumeThrust { closes: VecDeque<f64> },
+    /// `advanced_breakout_detector`: capped price/volume history (the handler
+    /// reads the last two prices and the last `lookback` volumes).
+    AdvancedBreakout {
+        price: VecDeque<f64>,
+        volume: VecDeque<f64>,
+    },
+    /// `employment_cycle_indicator`: capped cyclical/defensive/unemployment
+    /// history (the handler reads each list's first and last sample).
+    EmploymentCycle {
+        cyclical: VecDeque<f64>,
+        defensive: VecDeque<f64>,
+        unemployment: VecDeque<f64>,
+    },
+    /// `gdp_growth_proxy`: capped breadth/volume/momentum history.
+    GdpGrowthProxy {
+        breadth: VecDeque<f64>,
+        volume: VecDeque<f64>,
+        momentum: VecDeque<f64>,
+    },
+    /// `inflation_proxy_indicator`: capped USD/commodity/yield history.
+    InflationProxy {
+        usd: VecDeque<f64>,
+        commodities: VecDeque<f64>,
+        yields: VecDeque<f64>,
+    },
+    /// `intelligent_strategy_synthesizer`: capped category histories (the
+    /// handler averages every numeric sample in each category).
+    StrategySynthesizer {
+        trend: VecDeque<f64>,
+        momentum: VecDeque<f64>,
+        volatility: VecDeque<f64>,
+        volume: VecDeque<f64>,
+    },
+    /// `market_structure_pivot`: capped high/low history (the handler slices
+    /// the last `period` samples).
+    MarketStructurePivot {
+        highs: VecDeque<f64>,
+        lows: VecDeque<f64>,
+    },
+    /// `volatility_regime_score`: previous ATR sample for the momentum flag.
+    VolatilityRegimeScore { prev_atr: Option<f64> },
 }
 
 /// Shared pivot-confirmation ring for `fractal`, the two divergence detectors
@@ -686,6 +784,27 @@ fn dispatch(
         "smart_money_flow" => smart_money_flow(args, span, env),
         "voi" => voi(args, span, env),
         "volatility_regime" => volatility_regime(args, span, env),
+        "advanced_breakout_detector" => advanced_breakout_detector(args, span, env, key),
+        "contrarian_signal" => contrarian_signal(args, span),
+        "correlation_filter" => correlation_filter(args, span),
+        "drawdown_recovery_level" => drawdown_recovery_level(args, span),
+        "economic_impact_score" => economic_impact_score(args, span),
+        "employment_cycle_indicator" => employment_cycle_indicator(args, span, env, key),
+        "gdp_growth_proxy" => gdp_growth_proxy(args, span, env, key),
+        "inflation_proxy_indicator" => inflation_proxy_indicator(args, span, env, key),
+        "intelligent_strategy_synthesizer" => {
+            intelligent_strategy_synthesizer(args, span, env, key)
+        }
+        "market_structure_pivot" => market_structure_pivot(args, span, env, key),
+        "market_timing_index" => market_timing_index(args, span),
+        "mean_reversion_entry" => mean_reversion_entry(args, span),
+        "multi_timeframe_signal" => multi_timeframe_signal(args, span),
+        "optimal_entry_zone" => optimal_entry_zone(args, span),
+        "position_sizing_score" => position_sizing_score(args, span),
+        "regime_adaptive_signal" => regime_adaptive_signal(args, span),
+        "rsi_oversold_overbought" => rsi_oversold_overbought(args, span),
+        "signal_confluence" => signal_confluence(args, span),
+        "volatility_regime_score" => volatility_regime_score(args, span, env, key),
         _ => Err(EvalError::at(
             span,
             format!("unknown legacy builtin `{name}`"),
@@ -3561,6 +3680,993 @@ fn volatility_regime(args: &[Value], span: Span, env: &mut Env) -> Result<Value,
     ta::call("volatility_regime", args, span, env)
 }
 
+// ─────────────────────────── batch 7: remaining bare extensions ───────────────────────────
+
+/// **PYNE-parity heuristic** — `advanced_breakout_detector(price, volume,
+/// level, lookback, volume_multiplier)` → `[breakout_detected, breakout_type,
+/// pullback_probability]`.
+///
+/// PYNE `_builtin_ta_advanced_breakout_detector` (`advanced.py`): the last two
+/// prices give a gap breakout (`current > level` and `prev <= level`), a close
+/// breakout (`current > level` and `|current - level| < 0.5`) and a volume
+/// break (`current_vol > avg_vol * (1 + volume_multiplier)`, average over the
+/// last `lookback` volumes). Type precedence is `gap` → `volume_break` →
+/// `close_above` → `none`; `pullback_probability = max(0.1, 0.8 - (current_vol
+/// / avg_vol - 1) * 0.3)`. Missing samples take the handler's `100.0` /
+/// `1000.0` fallbacks; `lookback <= 0` or fewer than two prices → the neutral
+/// `[false, "none", 0.5]`.
+fn advanced_breakout_detector(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 5, 5, "advanced_breakout_detector", span)?;
+    let level = num_or(&args[2], 100.0);
+    let lookback = int_or(args, 3, 0, "advanced_breakout_detector", span)?;
+    let vol_mult = num_or(&args[4], 0.5);
+    let mut st = env.legacy_state(key, || LegacyState::AdvancedBreakout {
+        price: VecDeque::new(),
+        volume: VecDeque::new(),
+    });
+    let LegacyState::AdvancedBreakout { price, volume } = &mut *st else {
+        unreachable!("legacy.advanced_breakout_detector state must be AdvancedBreakout")
+    };
+    let price_hist = hist_or_array(&args[0], price);
+    let volume_hist = hist_or_array(&args[1], volume);
+    let neutral = || mixed_array(vec![Value::Bool(false), str_value("none"), to_value(0.5)]);
+    if lookback <= 0 || price_hist.len() < 2 || volume_hist.is_empty() {
+        return Ok(neutral());
+    }
+    let current_price = {
+        let v = price_hist[price_hist.len() - 1];
+        if v.is_nan() {
+            100.0
+        } else {
+            v
+        }
+    };
+    let prev_price = {
+        let v = price_hist[price_hist.len() - 2];
+        if v.is_nan() {
+            100.0
+        } else {
+            v
+        }
+    };
+    let current_vol = {
+        let v = volume_hist[volume_hist.len() - 1];
+        if v.is_nan() {
+            1000.0
+        } else {
+            v
+        }
+    };
+    let recent_vol = numeric_only(&last_n(&volume_hist, lookback as usize));
+    let avg_vol = if recent_vol.is_empty() {
+        1000.0
+    } else {
+        recent_vol.iter().sum::<f64>() / recent_vol.len() as f64
+    };
+    let gap_breakout = current_price > level && prev_price <= level;
+    let close_breakout = current_price > level && (current_price - level).abs() < 0.5;
+    let volume_break = current_vol > avg_vol * (1.0 + vol_mult);
+    let detected = gap_breakout || close_breakout || volume_break;
+    let breakout_type = if gap_breakout {
+        "gap"
+    } else if close_breakout && volume_break {
+        "volume_break"
+    } else if close_breakout {
+        "close_above"
+    } else {
+        "none"
+    };
+    let pullback = if avg_vol != 0.0 {
+        (0.8 - (current_vol / avg_vol - 1.0) * 0.3).max(0.1)
+    } else {
+        0.8
+    };
+    Ok(mixed_array(vec![
+        Value::Bool(detected),
+        str_value(breakout_type),
+        to_value(pullback),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `contrarian_signal(sentiment, volatility,
+/// time_since_extreme)` → `[signal, strength, confidence]`.
+///
+/// PYNE `_builtin_ta_contrarian_signal` (`advanced.py`): the fixed bands are
+/// `sentiment > 80 && volatility > 2 && time < 5` (or the mirrored `< 20`)
+/// → `"strong_contrarian"` 0.9/0.8; `sentiment > 65 || sentiment < 35` →
+/// `"mild_contrarian"` 0.6/0.6; `45 < sentiment < 55` → `"follow_crowd"`
+/// 0.3/0.4; else `"neutral"` 0.5/0.5. Defaults `50.0 / 1.0 / 10`.
+fn contrarian_signal(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "contrarian_signal", span)?;
+    let sentiment = num_or(&args[0], 50.0);
+    let volatility = num_or(&args[1], 1.0);
+    let time_extreme = num_or(&args[2], 10.0);
+    let (signal, strength, confidence) =
+        if !(20.0..=80.0).contains(&sentiment) && volatility > 2.0 && time_extreme < 5.0 {
+            ("strong_contrarian", 0.9, 0.8)
+        } else if !(35.0..=65.0).contains(&sentiment) {
+            ("mild_contrarian", 0.6, 0.6)
+        } else if sentiment > 45.0 && sentiment < 55.0 {
+            ("follow_crowd", 0.3, 0.4)
+        } else {
+            ("neutral", 0.5, 0.5)
+        };
+    Ok(mixed_array(vec![
+        str_value(signal),
+        to_value(strength),
+        to_value(confidence),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `correlation_filter(signal1, signal2, signal3,
+/// num_signals, threshold)` → `[is_correlated, signal_agreement,
+/// divergence_count]`.
+///
+/// PYNE `_builtin_ta_correlation_filter` (`advanced.py`) only reads each
+/// list's last numeric sample. Every pair with a positive product is an
+/// agreement; the rest diverge. `signal_agreement` is
+/// `agreements / pairs * 100` (0 when there are no pairs) and
+/// `is_correlated = signal_agreement / 100 >= threshold` (default `0.7`).
+/// Fewer than two numeric last samples → `[false, 0, 0]`. `num_signals` is
+/// validated as an integer but unused.
+fn correlation_filter(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 5, 5, "correlation_filter", span)?;
+    let _num_signals = int_or(args, 3, 0, "correlation_filter", span)?;
+    let threshold = num_or(&args[4], 0.7);
+    let last_vals: Vec<f64> = args.iter().take(3).filter_map(last_numeric_of).collect();
+    let neutral = || mixed_array(vec![Value::Bool(false), Value::Int(0), Value::Int(0)]);
+    if last_vals.len() < 2 {
+        return Ok(neutral());
+    }
+    let mut agreements = 0i64;
+    let mut divergences = 0i64;
+    for i in 0..last_vals.len() {
+        for j in (i + 1)..last_vals.len() {
+            if last_vals[i] * last_vals[j] > 0.0 {
+                agreements += 1;
+            } else {
+                divergences += 1;
+            }
+        }
+    }
+    let pairs = last_vals.len() * (last_vals.len() - 1) / 2;
+    let signal_agreement = if pairs > 0 {
+        agreements as f64 / pairs as f64 * 100.0
+    } else {
+        0.0
+    };
+    let is_correlated = signal_agreement / 100.0 >= threshold;
+    Ok(mixed_array(vec![
+        Value::Bool(is_correlated),
+        to_value(signal_agreement),
+        Value::Int(divergences),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `drawdown_recovery_level(peak, current,
+/// recovery_factor, period)` → 7 values in PYNE's key order:
+/// `[recovery_level, percent_needed, estimated_time, confidence,
+/// drawdown_percent, recovery_timeframe, recovery_confidence]`.
+///
+/// PYNE `_builtin_ta_drawdown_recovery_level` (`strategies.py`):
+/// `drawdown = (peak - current) / peak` (0 when `peak <= 0`),
+/// `recovery_needed = drawdown / (1 - drawdown)` (0 when `drawdown >= 1`),
+/// `estimated_time = period * factor`; the confidence pair is the fixed
+/// `80.0` / `0.8`. Defaults `100 / 100 / 1.0 / 0`.
+fn drawdown_recovery_level(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "drawdown_recovery_level", span)?;
+    let peak = num_or(&args[0], 100.0);
+    let current = num_or(&args[1], 100.0);
+    let factor = num_or(&args[2], 1.0);
+    let period = int_or(args, 3, 0, "drawdown_recovery_level", span)?;
+    let drawdown = if peak > 0.0 {
+        (peak - current) / peak
+    } else {
+        0.0
+    };
+    let recovery_needed = if drawdown < 1.0 {
+        drawdown / (1.0 - drawdown)
+    } else {
+        0.0
+    };
+    let estimated_time = period as f64 * factor;
+    Ok(mixed_array(vec![
+        to_value(peak),
+        to_value(recovery_needed * 100.0),
+        to_value(estimated_time),
+        to_value(80.0),
+        to_value(drawdown * 100.0),
+        to_value(estimated_time),
+        to_value(0.8),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `economic_impact_score(price_change,
+/// volatility, volume_change)` → score in `[0, 100]`.
+///
+/// PYNE `_builtin_ta_economic_impact_score` (`advanced.py`):
+/// `pc = min(100, |price_change| * 20)`, `vol = min(100, volatility * 30)`,
+/// `vc = min(100, volume_change * 25)`, `impact = (pc + vol + vc) / 3`
+/// clamped to `[0, 100]`. Missing/non-numeric samples are `0.0`.
+fn economic_impact_score(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "economic_impact_score", span)?;
+    let price_change = num_or(&args[0], 0.0);
+    let volatility = num_or(&args[1], 0.0);
+    let volume_change = num_or(&args[2], 0.0);
+    let pc_score = (price_change.abs() * 20.0).min(100.0);
+    let vol_score = (volatility * 30.0).min(100.0);
+    let vc_score = (volume_change * 25.0).min(100.0);
+    let impact = (pc_score + vol_score + vc_score) / 3.0;
+    Ok(to_value(impact.clamp(0.0, 100.0)))
+}
+
+/// **PYNE-parity heuristic** — `employment_cycle_indicator(cyclical_stocks,
+/// defensive_stocks, unemployment_proxy)` → `"early_cycle" | "mid_cycle" |
+/// "late_cycle" | "recession"`.
+///
+/// PYNE `_builtin_ta_employment_cycle_indicator` (`advanced.py`): each list's
+/// first and last numeric samples give `(last - first) / first` (0 when the
+/// first sample is 0/non-numeric); the unemployment proxy is the last sample
+/// (default `0.05`). Bands: cyclical > defensive and unemployment < 0.04 →
+/// `early_cycle`; < 0.06 → `mid_cycle`; cyclical < defensive and unemployment
+/// > 0.05 → `late_cycle`; else `recession`. An empty list → `mid_cycle`.
+fn employment_cycle_indicator(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "employment_cycle_indicator", span)?;
+    let mut st = env.legacy_state(key, || LegacyState::EmploymentCycle {
+        cyclical: VecDeque::new(),
+        defensive: VecDeque::new(),
+        unemployment: VecDeque::new(),
+    });
+    let LegacyState::EmploymentCycle {
+        cyclical,
+        defensive,
+        unemployment,
+    } = &mut *st
+    else {
+        unreachable!("legacy.employment_cycle_indicator state must be EmploymentCycle")
+    };
+    let cyclical = hist_or_array(&args[0], cyclical);
+    let defensive = hist_or_array(&args[1], defensive);
+    let unemployment = hist_or_array(&args[2], unemployment);
+    if cyclical.is_empty() || defensive.is_empty() || unemployment.is_empty() {
+        return Ok(str_value("mid_cycle"));
+    }
+    let perf = |values: &[f64]| -> f64 {
+        let first = values[0];
+        let last = values[values.len() - 1];
+        if first.is_nan() || last.is_nan() || first == 0.0 {
+            0.0
+        } else {
+            (last - first) / first
+        }
+    };
+    let cyc_perf = perf(&cyclical);
+    let def_perf = perf(&defensive);
+    let unemp = {
+        let v = unemployment[unemployment.len() - 1];
+        if v.is_nan() {
+            0.05
+        } else {
+            v
+        }
+    };
+    let cycle = if cyc_perf > def_perf && unemp < 0.04 {
+        "early_cycle"
+    } else if cyc_perf > def_perf && unemp < 0.06 {
+        "mid_cycle"
+    } else if cyc_perf < def_perf && unemp > 0.05 {
+        "late_cycle"
+    } else {
+        "recession"
+    };
+    Ok(str_value(cycle))
+}
+
+/// **PYNE-parity heuristic** — `gdp_growth_proxy(market_breadth,
+/// market_volume, price_momentum)` → growth estimate in `[-2, 4]`.
+///
+/// PYNE `_builtin_ta_gdp_growth_proxy` (`advanced.py`): `b_score =
+/// (breadth_last or 0.5) * 2 - 1`, `v_change = (volume_last - volume_first) /
+/// volume_first * 100`, `m_score = (momentum_last or 0) / 100`,
+/// `gdp = b_score * 1.5 + v_change / 100 + m_score`, clamped to `[-2, 4]`.
+/// An empty list → `0.0`.
+fn gdp_growth_proxy(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "gdp_growth_proxy", span)?;
+    let mut st = env.legacy_state(key, || LegacyState::GdpGrowthProxy {
+        breadth: VecDeque::new(),
+        volume: VecDeque::new(),
+        momentum: VecDeque::new(),
+    });
+    let LegacyState::GdpGrowthProxy {
+        breadth,
+        volume,
+        momentum,
+    } = &mut *st
+    else {
+        unreachable!("legacy.gdp_growth_proxy state must be GdpGrowthProxy")
+    };
+    let breadth = hist_or_array(&args[0], breadth);
+    let volume = hist_or_array(&args[1], volume);
+    let momentum = hist_or_array(&args[2], momentum);
+    if breadth.is_empty() || volume.is_empty() || momentum.is_empty() {
+        return Ok(to_value(0.0));
+    }
+    let b_score = {
+        let v = breadth[breadth.len() - 1];
+        (if v.is_nan() { 0.5 } else { v }) * 2.0 - 1.0
+    };
+    let v_change = {
+        let first = volume[0];
+        let last = volume[volume.len() - 1];
+        if first.is_nan() || last.is_nan() || first == 0.0 {
+            0.0
+        } else {
+            (last - first) / first * 100.0
+        }
+    };
+    let m_score = {
+        let v = momentum[momentum.len() - 1];
+        (if v.is_nan() { 0.0 } else { v }) / 100.0
+    };
+    let gdp = b_score * 1.5 + v_change / 100.0 + m_score;
+    Ok(to_value(gdp.clamp(-2.0, 4.0)))
+}
+
+/// **PYNE-parity heuristic** — `inflation_proxy_indicator(usd_index,
+/// commodity_prices, bond_yields)` → score in `[-100, 100]`.
+///
+/// PYNE `_builtin_ta_inflation_proxy_indicator` (`advanced.py`): the USD
+/// change is negated (`-(last - first) / first * 100`), commodities use the
+/// signed percent change, yields use the raw `last - first`; pressure is
+/// `0.3 * usd + 0.4 * commodities + 0.3 * yields`, scaled by 10 and clamped.
+/// An empty list → `0.0`.
+fn inflation_proxy_indicator(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "inflation_proxy_indicator", span)?;
+    let mut st = env.legacy_state(key, || LegacyState::InflationProxy {
+        usd: VecDeque::new(),
+        commodities: VecDeque::new(),
+        yields: VecDeque::new(),
+    });
+    let LegacyState::InflationProxy {
+        usd,
+        commodities,
+        yields,
+    } = &mut *st
+    else {
+        unreachable!("legacy.inflation_proxy_indicator state must be InflationProxy")
+    };
+    let usd = hist_or_array(&args[0], usd);
+    let commodities = hist_or_array(&args[1], commodities);
+    let yields = hist_or_array(&args[2], yields);
+    if usd.is_empty() || commodities.is_empty() || yields.is_empty() {
+        return Ok(to_value(0.0));
+    }
+    let pct_change = |values: &[f64]| -> f64 {
+        let first = values[0];
+        let last = values[values.len() - 1];
+        if first.is_nan() || last.is_nan() || first == 0.0 {
+            0.0
+        } else {
+            (last - first) / first * 100.0
+        }
+    };
+    let usd_change = -pct_change(&usd);
+    let comm_change = pct_change(&commodities);
+    let yields_change = {
+        let first = yields[0];
+        let last = yields[yields.len() - 1];
+        if first.is_nan() || last.is_nan() {
+            0.0
+        } else {
+            last - first
+        }
+    };
+    let pressure = usd_change * 0.3 + comm_change * 0.4 + yields_change * 0.3;
+    Ok(to_value((pressure * 10.0).clamp(-100.0, 100.0)))
+}
+
+/// **PYNE-parity heuristic** — `intelligent_strategy_synthesizer(trend,
+/// momentum, volatility, volume, market_condition, risk_profile)` → 9 values
+/// in PYNE's key order: `[composite_signal, confidence_level,
+/// strategy_recommendation, risk_level, expected_return, holding_period,
+/// stop_loss_priority, take_profit_priority, regime_alignment]`.
+///
+/// PYNE `_builtin_ta_intelligent_strategy_synthesizer` (`advanced.py`):
+/// category averages (defaults `0 / 0 / 0.5 / 0`), `composite = 0.4 * trend +
+/// 0.35 * momentum + 0.25 * volume` clamped to `[-1, 1]`, confidence from the
+/// `|avg| > 0.3` agreement count minus `0.3 * volatility`, and the fixed
+/// recommendation / risk / holding / priority tables. `market_condition`
+/// defaults to `"ranging"`, `risk_profile` to `"balanced"`.
+fn intelligent_strategy_synthesizer(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 6, 6, "intelligent_strategy_synthesizer", span)?;
+    let market_condition =
+        string_arg(args, 4, "ranging", "intelligent_strategy_synthesizer", span)?;
+    let risk_profile = string_arg(
+        args,
+        5,
+        "balanced",
+        "intelligent_strategy_synthesizer",
+        span,
+    )?;
+    let mut st = env.legacy_state(key, || LegacyState::StrategySynthesizer {
+        trend: VecDeque::new(),
+        momentum: VecDeque::new(),
+        volatility: VecDeque::new(),
+        volume: VecDeque::new(),
+    });
+    let LegacyState::StrategySynthesizer {
+        trend,
+        momentum,
+        volatility,
+        volume,
+    } = &mut *st
+    else {
+        unreachable!("legacy.intelligent_strategy_synthesizer state must be StrategySynthesizer")
+    };
+    let trend = numeric_only(&hist_or_array(&args[0], trend));
+    let momentum = numeric_only(&hist_or_array(&args[1], momentum));
+    let volatility = numeric_only(&hist_or_array(&args[2], volatility));
+    let volume = numeric_only(&hist_or_array(&args[3], volume));
+    let avg = |values: &[f64], default: f64| {
+        if values.is_empty() {
+            default
+        } else {
+            values.iter().sum::<f64>() / values.len() as f64
+        }
+    };
+    let trend_avg = avg(&trend, 0.0);
+    let momentum_avg = avg(&momentum, 0.0);
+    let volatility_avg = avg(&volatility, 0.5);
+    let volume_avg = avg(&volume, 0.0);
+    let volatility_normalized = volatility_avg.clamp(0.0, 1.0);
+    let composite = trend_avg * 0.4 + momentum_avg * 0.35 + volume_avg * 0.25;
+    let composite_signal = composite.clamp(-1.0, 1.0);
+    let mut agreement_count = 0;
+    if trend_avg.abs() > 0.3 {
+        agreement_count += 1;
+    }
+    if momentum_avg.abs() > 0.3 {
+        agreement_count += 1;
+    }
+    if volume_avg.abs() > 0.3 {
+        agreement_count += 1;
+    }
+    let base_confidence = agreement_count as f64 / 3.0;
+    let volatility_penalty = volatility_normalized * 0.3;
+    let confidence_level = (base_confidence - volatility_penalty).clamp(0.1, 0.99);
+    let recommendation = if composite_signal > 0.6 {
+        if risk_profile == "aggressive" {
+            "aggressive_long"
+        } else {
+            "conservative_long"
+        }
+    } else if composite_signal > 0.2 {
+        "conservative_long"
+    } else if composite_signal < -0.6 {
+        if risk_profile == "aggressive" {
+            "aggressive_short"
+        } else {
+            "conservative_short"
+        }
+    } else if composite_signal < -0.2 {
+        "conservative_short"
+    } else {
+        "hold"
+    };
+    let risk_mult = if risk_profile == "conservative" {
+        0.5
+    } else if risk_profile == "aggressive" {
+        1.5
+    } else {
+        1.0
+    };
+    let risk_level = (volatility_normalized * 50.0 * risk_mult).clamp(0.0, 100.0);
+    let abs_signal = composite_signal.abs();
+    let expected_return = abs_signal * 3.0;
+    let holding_period = if volatility_normalized > 0.7 {
+        "scalp"
+    } else if volatility_normalized > 0.5 {
+        "day_trade"
+    } else if abs_signal > 0.5 {
+        "swing"
+    } else {
+        "position"
+    };
+    let stop_loss_priority = if matches!(recommendation, "aggressive_short" | "conservative_short")
+    {
+        -0.7
+    } else if matches!(recommendation, "aggressive_long" | "conservative_long") {
+        -0.2
+    } else {
+        -0.15
+    };
+    let take_profit_priority = if matches!(recommendation, "aggressive_long" | "aggressive_short") {
+        1.5
+    } else if matches!(recommendation, "conservative_long" | "conservative_short") {
+        1.0
+    } else {
+        0.5
+    };
+    let regime_alignment = match market_condition.as_str() {
+        "trending_up" => {
+            if composite_signal > 0.0 {
+                90.0
+            } else if composite_signal > -0.3 {
+                60.0
+            } else {
+                30.0
+            }
+        }
+        "trending_down" => {
+            if composite_signal < 0.0 {
+                90.0
+            } else if composite_signal < 0.3 {
+                60.0
+            } else {
+                30.0
+            }
+        }
+        "ranging" => 50.0 + (1.0 - abs_signal) * 30.0,
+        "volatile" => 30.0 + abs_signal * 40.0,
+        _ => 40.0,
+    };
+    Ok(mixed_array(vec![
+        to_value(composite_signal),
+        to_value(confidence_level),
+        str_value(recommendation),
+        to_value(risk_level),
+        to_value(expected_return),
+        str_value(holding_period),
+        to_value(stop_loss_priority),
+        to_value(take_profit_priority),
+        to_value(regime_alignment.clamp(0.0, 100.0)),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `market_structure_pivot(high, low, close,
+/// period, mode)` → `[pivot_price, structure, strength]`.
+///
+/// PYNE `_builtin_ta_market_structure_pivot` (`advanced.py`, which wins the
+/// mixin MRO over `strategies.py`): the last `period` high/low samples give
+/// `pivot_price = (max(high) + min(low)) / 2`; `mode` 0/1/else scale the range
+/// by 2/1.5/0.5 into `strength` (capped at 100). `close` is required but
+/// unused. Fewer than `period` samples or `period <= 0` → the neutral
+/// `[100.0, "neutral", 50.0]`.
+fn market_structure_pivot(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 5, 5, "market_structure_pivot", span)?;
+    let period = int_or(args, 3, 0, "market_structure_pivot", span)?;
+    let mode = int_or(args, 4, 0, "market_structure_pivot", span)?;
+    let mut st = env.legacy_state(key, || LegacyState::MarketStructurePivot {
+        highs: VecDeque::new(),
+        lows: VecDeque::new(),
+    });
+    let LegacyState::MarketStructurePivot { highs, lows } = &mut *st else {
+        unreachable!("legacy.market_structure_pivot state must be MarketStructurePivot")
+    };
+    let high_hist = hist_or_array(&args[0], highs);
+    let low_hist = hist_or_array(&args[1], lows);
+    let neutral = || mixed_array(vec![to_value(100.0), str_value("neutral"), to_value(50.0)]);
+    if period <= 0 || high_hist.len() < period as usize || low_hist.len() < period as usize {
+        return Ok(neutral());
+    }
+    let period = period as usize;
+    let h_vals = numeric_only(&last_n(&high_hist, period));
+    let l_vals = numeric_only(&last_n(&low_hist, period));
+    if h_vals.is_empty() || l_vals.is_empty() {
+        return Ok(neutral());
+    }
+    let pivot_high = h_vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let pivot_low = l_vals.iter().copied().fold(f64::INFINITY, f64::min);
+    let pivot_price = (pivot_high + pivot_low) / 2.0;
+    let pivot_range = pivot_high - pivot_low;
+    let (structure, strength) = if mode == 0 {
+        ("fractal", (pivot_range * 2.0).min(100.0))
+    } else if mode == 1 {
+        ("swing", (pivot_range * 1.5).min(100.0))
+    } else {
+        ("block", (pivot_range * 0.5).min(100.0))
+    };
+    Ok(mixed_array(vec![
+        to_value(pivot_price),
+        str_value(structure),
+        to_value(strength),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `market_timing_index(trend, momentum,
+/// volatility, sentiment)` → 6 values in PYNE's key order: `[score,
+/// recommendation, regime, timing_index, market_condition, confidence]`.
+///
+/// PYNE `_builtin_ta_market_timing_index` (`strategies.py`):
+/// `score = 0.3 * trend + 0.3 * momentum + 0.2 * volatility + 0.2 *
+/// sentiment`; recommendation bands `> 80 strong_buy`, `> 60 buy`, `< 20
+/// strong_sell`, `< 40 sell`, else `hold`; `regime = "trending"` when
+/// `|trend| > 50`; `market_condition = "optimal_long"` when `score > 80`;
+/// confidence is the fixed `0.85`. Defaults `50`.
+fn market_timing_index(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "market_timing_index", span)?;
+    let trend = num_or(&args[0], 50.0);
+    let momentum = num_or(&args[1], 50.0);
+    let volatility = num_or(&args[2], 50.0);
+    let sentiment = num_or(&args[3], 50.0);
+    let score = trend * 0.3 + momentum * 0.3 + volatility * 0.2 + sentiment * 0.2;
+    let recommendation = if score > 80.0 {
+        "strong_buy"
+    } else if score > 60.0 {
+        "buy"
+    } else if score < 20.0 {
+        "strong_sell"
+    } else if score < 40.0 {
+        "sell"
+    } else {
+        "hold"
+    };
+    let regime = if trend.abs() > 50.0 {
+        "trending"
+    } else {
+        "ranging"
+    };
+    let market_condition = if score > 80.0 {
+        "optimal_long"
+    } else {
+        "neutral"
+    };
+    Ok(mixed_array(vec![
+        to_value(score),
+        str_value(recommendation),
+        str_value(regime),
+        to_value(score),
+        str_value(market_condition),
+        to_value(0.85),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `mean_reversion_entry(price, sma, stdev,
+/// period, threshold)` → 8 values in PYNE's key order: `[entry_price,
+/// stop_loss, take_profit, probability, reversion_probability, target_price,
+/// z_score, is_mean_reversion_setup]`.
+///
+/// PYNE `_builtin_ta_mean_reversion_entry` (`strategies.py`): the last samples
+/// give `z = (price - sma) / stdev` (0 when `stdev == 0`); the entry/stop/
+/// target levels and probabilities are the handler's fixed mock values
+/// (`100 / 95 / 105`, `0.7 / 0.75`); `is_mean_reversion_setup = |z| >
+/// threshold` (default `2.0`). `period` is validated but unused.
+fn mean_reversion_entry(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 5, 5, "mean_reversion_entry", span)?;
+    let price = last_numeric_of(&args[0]).unwrap_or(0.0);
+    let sma = last_numeric_of(&args[1]).unwrap_or(0.0);
+    let stdev = last_numeric_of(&args[2]).unwrap_or(1.0);
+    let _period = int_or(args, 3, 0, "mean_reversion_entry", span)?;
+    let threshold = num_or(&args[4], 2.0);
+    let z_score = if stdev != 0.0 {
+        (price - sma) / stdev
+    } else {
+        0.0
+    };
+    Ok(mixed_array(vec![
+        to_value(100.0),
+        to_value(95.0),
+        to_value(105.0),
+        to_value(0.7),
+        to_value(0.75),
+        to_value(105.0),
+        to_value(z_score),
+        Value::Bool(z_score.abs() > threshold),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `multi_timeframe_signal(signal_short,
+/// signal_mid, signal_long, weight_short, weight_mid, weight_long)` → 3 values
+/// in PYNE's key order: `[combined_signal, signal_agreement,
+/// alignment_quality]`.
+///
+/// PYNE `_builtin_ta_multi_timeframe_signal` (`advanced.py`, the MRO winner):
+/// `combined = s1*w1 + s2*w2 + s3*w3` clamped to `[-1, 1]`; agreement counts
+/// 3 when all three share a sign, 2 when any same-sign pair does, else 0;
+/// `alignment_quality = agreement / 3 * 100`. Defaults `0 / 0 / 0 / 0.33 /
+/// 0.33 / 0.34`.
+fn multi_timeframe_signal(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 6, 6, "multi_timeframe_signal", span)?;
+    let s1 = num_or(&args[0], 0.0);
+    let s2 = num_or(&args[1], 0.0);
+    let s3 = num_or(&args[2], 0.0);
+    let w1 = num_or(&args[3], 0.33);
+    let w2 = num_or(&args[4], 0.33);
+    let w3 = num_or(&args[5], 0.34);
+    let combined = (s1 * w1 + s2 * w2 + s3 * w3).clamp(-1.0, 1.0);
+    // PYNE counts same-sign pairs: all three agree → 3, any same-sign pair →
+    // 2, otherwise 0.
+    let positives = [s1, s2, s3].iter().filter(|v| **v > 0.0).count();
+    let negatives = [s1, s2, s3].iter().filter(|v| **v < 0.0).count();
+    let agreement = if positives == 3 || negatives == 3 {
+        3
+    } else if positives >= 2 || negatives >= 2 {
+        2
+    } else {
+        0
+    };
+    let alignment_quality = agreement as f64 / 3.0 * 100.0;
+    Ok(mixed_array(vec![
+        to_value(combined),
+        Value::Int(agreement),
+        to_value(alignment_quality),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `optimal_entry_zone(high, low, close, period)`
+/// → 7 values in PYNE's key order: `[min, max, optimal, entry_zone_low,
+/// entry_zone_high, best_entry, zone_strength]`.
+///
+/// PYNE `_builtin_ta_optimal_entry_zone` (`strategies.py`): the band is the
+/// last close `* 0.99` / `* 1.01`, `optimal` is the close itself and
+/// `zone_strength` is the fixed `85.0`; high/low and period do not influence
+/// the levels. An empty close list returns the 3-value `[0, 0, 0]` early
+/// form.
+fn optimal_entry_zone(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "optimal_entry_zone", span)?;
+    let _period = int_or(args, 3, 0, "optimal_entry_zone", span)?;
+    let close_last = match &args[2] {
+        Value::Array(items) => {
+            let items = items.borrow();
+            if items.is_empty() {
+                return Ok(mixed_array(vec![
+                    to_value(0.0),
+                    to_value(0.0),
+                    to_value(0.0),
+                ]));
+            }
+            items.last().map(ta::src_val).unwrap_or(f64::NAN)
+        }
+        other => ta::src_val(other),
+    };
+    let c = if close_last.is_nan() { 0.0 } else { close_last };
+    Ok(mixed_array(vec![
+        to_value(c * 0.99),
+        to_value(c * 1.01),
+        to_value(c),
+        to_value(c * 0.99),
+        to_value(c * 1.01),
+        to_value(c),
+        to_value(85.0),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `position_sizing_score(account_risk,
+/// volatility, conviction, correlation)` → 4 values in PYNE's key order:
+/// `[score, position_size_ratio, kelly_fraction, correlation_adjustment]`.
+///
+/// PYNE `_builtin_ta_position_sizing_score` (`strategies.py`):
+/// `raw = risk / (volatility + 0.1) * conviction * (1 - correlation)`;
+/// `score = clamp(raw * 0.1, 0, 1)`; `score` is reported as `score * 100`,
+/// the ratio as `score`, the Kelly fraction as `score * 0.5` (the handler's
+/// mock), and the adjustment as `1 - correlation`. Defaults `1 / 0.2 / 0.5 /
+/// 0`.
+fn position_sizing_score(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "position_sizing_score", span)?;
+    let risk = num_or(&args[0], 1.0);
+    let volatility = num_or(&args[1], 0.2);
+    let conviction = num_or(&args[2], 0.5);
+    let correlation = num_or(&args[3], 0.0);
+    let raw = risk / (volatility + 0.1) * conviction * (1.0 - correlation);
+    let score = (raw * 0.1).clamp(0.0, 1.0);
+    Ok(mixed_array(vec![
+        to_value(score * 100.0),
+        to_value(score),
+        to_value(score * 0.5),
+        to_value(1.0 - correlation),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `regime_adaptive_signal(signal_strength,
+/// volatility_regime, trend_regime, period)` → 7 values in PYNE's key order:
+/// `[signal, strength, confidence, adapted_signal, regime_fit,
+/// strategy_recommendation, signal_confidence]`.
+///
+/// PYNE `_builtin_ta_regime_adaptive_signal` (`strategies.py`): `"high"`
+/// volatility scales strength and fit by 0.8, `"ranging"` trend by 0.5;
+/// `signal = "buy"` when the adapted strength is strictly above 0.5, else
+/// `"sell"`; confidence is `adapted * 100`; the recommendation is
+/// `"trend_following"` for `"trending"` else `"mean_reversion"`. Defaults
+/// `0.5 / "normal" / "trending" / 0`; period is validated but unused.
+fn regime_adaptive_signal(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "regime_adaptive_signal", span)?;
+    let strength = num_or(&args[0], 0.5);
+    let vol_regime = string_arg(args, 1, "normal", "regime_adaptive_signal", span)?;
+    let trend_regime = string_arg(args, 2, "trending", "regime_adaptive_signal", span)?;
+    let _period = int_or(args, 3, 0, "regime_adaptive_signal", span)?;
+    let mut adapted = strength;
+    let mut regime_fit = 1.0;
+    if vol_regime == "high" {
+        adapted *= 0.8;
+        regime_fit *= 0.8;
+    }
+    if trend_regime == "ranging" {
+        adapted *= 0.5;
+        regime_fit *= 0.5;
+    }
+    let signal = if adapted > 0.5 { "buy" } else { "sell" };
+    let recommendation = if trend_regime == "trending" {
+        "trend_following"
+    } else {
+        "mean_reversion"
+    };
+    Ok(mixed_array(vec![
+        str_value(signal),
+        to_value(adapted),
+        to_value(adapted * 100.0),
+        to_value(adapted),
+        to_value(regime_fit),
+        str_value(recommendation),
+        to_value(adapted),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `rsi_oversold_overbought(rsi, oversold,
+/// overbought)` → `[is_oversold, is_overbought, rsi]`.
+///
+/// PYNE `_builtin_ta_rsi_oversold_overbought` /
+/// `_rsi_oversold_overbought_inc_update` (`oscillators.py`, `core.py`): the
+/// last RSI sample against two integer levels; oversold is strictly `<`,
+/// overbought strictly `>` (equality is neither). A missing RSI yields
+/// `[false, false, na]`. Defaults `30 / 70` for a missing/non-numeric level.
+fn rsi_oversold_overbought(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 3, 3, "rsi_oversold_overbought", span)?;
+    let oversold = int_or(args, 1, 30, "rsi_oversold_overbought", span)? as f64;
+    let overbought = int_or(args, 2, 70, "rsi_oversold_overbought", span)? as f64;
+    match last_numeric_of(&args[0]) {
+        None => Ok(mixed_array(vec![
+            Value::Bool(false),
+            Value::Bool(false),
+            Value::Na,
+        ])),
+        Some(r) => Ok(mixed_array(vec![
+            Value::Bool(r < oversold),
+            Value::Bool(r > overbought),
+            to_value(r),
+        ])),
+    }
+}
+
+/// **PYNE-parity heuristic** — `signal_confluence(signals)` → 3 values in
+/// PYNE's key order: `[signal_count, confluence_level, primary_signal]`.
+///
+/// PYNE `_builtin_ta_signal_confluence` (`advanced.py`) walks a dict's values:
+/// numeric `> 0` counts bullish, `< 0` bearish; `confluence_level =
+/// signal_count / len(signals)` (0 when empty); the primary signal is the
+/// larger side, `"neutral"` on a tie. A non-map argument is treated as the
+/// empty dict, exactly like PYNE's `isinstance(signals, dict)` guard.
+fn signal_confluence(args: &[Value], span: Span) -> Result<Value, EvalError> {
+    check_arity(args, 1, 1, "signal_confluence", span)?;
+    let values: Vec<Value> = match &args[0] {
+        Value::Map(map) => map.borrow().values(),
+        _ => Vec::new(),
+    };
+    let total = if values.is_empty() { 1 } else { values.len() };
+    let mut bullish = 0i64;
+    let mut bearish = 0i64;
+    let mut signal_count = 0i64;
+    for value in &values {
+        let x = ta::src_val(value);
+        if x.is_nan() {
+            continue;
+        }
+        if x > 0.0 {
+            bullish += 1;
+            signal_count += 1;
+        } else if x < 0.0 {
+            bearish += 1;
+            signal_count += 1;
+        }
+    }
+    let confluence_level = if total > 0 {
+        signal_count as f64 / total as f64
+    } else {
+        0.0
+    };
+    let primary = if bullish > bearish {
+        "buy"
+    } else if bearish > bullish {
+        "sell"
+    } else {
+        "neutral"
+    };
+    Ok(mixed_array(vec![
+        Value::Int(signal_count),
+        to_value(confluence_level),
+        str_value(primary),
+    ]))
+}
+
+/// **PYNE-parity heuristic** — `volatility_regime_score(atr, volatility, vix,
+/// threshold)` → `[regime, volatility_score, momentum]`.
+///
+/// PYNE `_builtin_ta_volatility_regime_score` (`advanced.py`):
+/// `atr_score = min(100, atr * 20)`, `vol_score = min(100, volatility * 100)`,
+/// `vix_score = min(100, vix * 2)`, `volatility_score = 0.4 * atr + 0.3 * vol
+/// + 0.3 * vix`; regime bands at `threshold * 0.5 / 1 / 1.5` (default
+/// `50`). Momentum compares the current ATR with the previous bar's
+/// (`> 1.05` accelerating, `< 0.95` decelerating, else stable). Missing
+/// samples take the handler's `2.0 / 0.02 / 15.0` fallbacks.
+fn volatility_regime_score(
+    args: &[Value],
+    span: Span,
+    env: &mut Env,
+    key: SiteKey,
+) -> Result<Value, EvalError> {
+    check_arity(args, 4, 4, "volatility_regime_score", span)?;
+    let atr = last_numeric_of(&args[0]).unwrap_or(2.0);
+    let volatility = last_numeric_of(&args[1]).unwrap_or(0.02);
+    let vix = last_numeric_of(&args[2]).unwrap_or(15.0);
+    let threshold = num_or(&args[3], 50.0);
+    let atr_score = (atr * 20.0).min(100.0);
+    let vol_score = (volatility * 100.0).min(100.0);
+    let vix_score = (vix * 2.0).min(100.0);
+    let volatility_score = atr_score * 0.4 + vol_score * 0.3 + vix_score * 0.3;
+    let regime = if volatility_score < threshold * 0.5 {
+        "low"
+    } else if volatility_score < threshold {
+        "normal"
+    } else if volatility_score < threshold * 1.5 {
+        "high"
+    } else {
+        "extreme"
+    };
+    let mut st = env.legacy_state(key, || LegacyState::VolatilityRegimeScore {
+        prev_atr: None,
+    });
+    let LegacyState::VolatilityRegimeScore { prev_atr } = &mut *st else {
+        unreachable!("legacy.volatility_regime_score state must be VolatilityRegimeScore")
+    };
+    let momentum = match *prev_atr {
+        Some(previous) if !previous.is_nan() => {
+            if atr > previous * 1.05 {
+                "accelerating"
+            } else if atr < previous * 0.95 {
+                "decelerating"
+            } else {
+                "stable"
+            }
+        }
+        _ => "stable",
+    };
+    *prev_atr = Some(atr);
+    Ok(mixed_array(vec![
+        str_value(regime),
+        to_value(volatility_score),
+        str_value(momentum),
+    ]))
+}
+
 // ─────────────────────────── helpers ───────────────────────────
 
 /// PYNE `_SERIES_MAX`: handler helpers cap a materialized history at 256
@@ -3583,6 +4689,23 @@ fn current_value(v: &Value) -> Value {
     match v {
         Value::Series(s) => s.current_value(),
         other => other.clone(),
+    }
+}
+
+/// Last numeric sample of an array (chronological, last = current) or a
+/// scalar/series current value; `None` when the list is empty or the sample is
+/// `na`/non-numeric. This is PYNE's `isinstance(xs[-1], (int, float))` guard.
+fn last_numeric_of(v: &Value) -> Option<f64> {
+    match v {
+        Value::Array(items) => items
+            .borrow()
+            .last()
+            .map(ta::src_val)
+            .filter(|x| !x.is_nan()),
+        other => {
+            let x = ta::src_val(other);
+            (!x.is_nan()).then_some(x)
+        }
     }
 }
 
@@ -3994,7 +5117,7 @@ mod tests {
 
     #[test]
     fn tag_table_matches_names() {
-        assert_eq!(LEGACY_NAMES.len(), 78);
+        assert_eq!(LEGACY_NAMES.len(), 97);
         for name in LEGACY_NAMES {
             assert_eq!(
                 builtin_tag(name),
@@ -4077,6 +5200,25 @@ mod tests {
                     "smart_money_flow" => "legacy.smart_money_flow",
                     "voi" => "legacy.voi",
                     "volatility_regime" => "legacy.volatility_regime",
+                    "advanced_breakout_detector" => "legacy.advanced_breakout_detector",
+                    "contrarian_signal" => "legacy.contrarian_signal",
+                    "correlation_filter" => "legacy.correlation_filter",
+                    "drawdown_recovery_level" => "legacy.drawdown_recovery_level",
+                    "economic_impact_score" => "legacy.economic_impact_score",
+                    "employment_cycle_indicator" => "legacy.employment_cycle_indicator",
+                    "gdp_growth_proxy" => "legacy.gdp_growth_proxy",
+                    "inflation_proxy_indicator" => "legacy.inflation_proxy_indicator",
+                    "intelligent_strategy_synthesizer" => "legacy.intelligent_strategy_synthesizer",
+                    "market_structure_pivot" => "legacy.market_structure_pivot",
+                    "market_timing_index" => "legacy.market_timing_index",
+                    "mean_reversion_entry" => "legacy.mean_reversion_entry",
+                    "multi_timeframe_signal" => "legacy.multi_timeframe_signal",
+                    "optimal_entry_zone" => "legacy.optimal_entry_zone",
+                    "position_sizing_score" => "legacy.position_sizing_score",
+                    "regime_adaptive_signal" => "legacy.regime_adaptive_signal",
+                    "rsi_oversold_overbought" => "legacy.rsi_oversold_overbought",
+                    "signal_confluence" => "legacy.signal_confluence",
+                    "volatility_regime_score" => "legacy.volatility_regime_score",
                     _ => unreachable!(),
                 })
             );

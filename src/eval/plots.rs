@@ -51,6 +51,7 @@ pub enum PlotKind {
     Plot,
     PlotShape,
     PlotChar,
+    PlotArrow,
     PlotCandle,
     PlotBar,
     HLine,
@@ -65,6 +66,7 @@ impl std::fmt::Display for PlotKind {
             PlotKind::Plot => "plot",
             PlotKind::PlotShape => "plotshape",
             PlotKind::PlotChar => "plotchar",
+            PlotKind::PlotArrow => "plotarrow",
             PlotKind::PlotCandle => "plotcandle",
             PlotKind::PlotBar => "plotbar",
             PlotKind::HLine => "hline",
@@ -149,12 +151,13 @@ pub(crate) fn linestyle_constant(member: &str) -> Option<&'static str> {
 /// Map a bare callee name to a plot-family tag, or `None`.
 pub fn plot_tag(name: &str) -> Option<&'static str> {
     match name {
-        "plot" | "plotshape" | "plotchar" | "plotcandle" | "plotbar" | "hline" | "fill"
-        | "bgcolor" | "barcolor" | "library" | "indicator" | "study" | "strategy" => {
+        "plot" | "plotshape" | "plotchar" | "plotarrow" | "plotcandle" | "plotbar" | "hline"
+        | "fill" | "bgcolor" | "barcolor" | "library" | "indicator" | "study" | "strategy" => {
             Some(match name {
                 "plot" => "plot.plot",
                 "plotshape" => "plot.plotshape",
                 "plotchar" => "plot.plotchar",
+                "plotarrow" => "plot.plotarrow",
                 "plotcandle" => "plot.plotcandle",
                 "plotbar" => "plot.plotbar",
                 "hline" => "plot.hline",
@@ -448,6 +451,23 @@ const CHAR: &[ParamSpec] = &[
     p("tooltip", OptKind::Str, false),
     p("force_overlay", OptKind::Bool, false),
 ];
+// `plotarrow` carries the Pine v6 parameter set. PYNE's interpreter only
+// reads `series`, `title`, `color` and `force_overlay`; the rest are accepted
+// and recorded verbatim (display-only, like every other plot option).
+const ARROW: &[ParamSpec] = &[
+    p("series", OptKind::Any, true),
+    p("title", OptKind::Str, false),
+    p("color", OptKind::Any, false),
+    p("offset", OptKind::Int, false),
+    p("minheight", OptKind::Int, false),
+    p("maxheight", OptKind::Int, false),
+    p("editable", OptKind::Bool, false),
+    p("show_last", OptKind::Int, false),
+    p("display", OptKind::IntOrStr, false),
+    p("format", OptKind::IntOrStr, false),
+    p("precision", OptKind::Int, false),
+    p("force_overlay", OptKind::Bool, false),
+];
 const OHLC: &[ParamSpec] = &[
     p("open", OptKind::Any, true),
     p("high", OptKind::Any, true),
@@ -519,6 +539,7 @@ pub fn call(
         "plot.plot" => PlotKind::Plot,
         "plot.plotshape" => PlotKind::PlotShape,
         "plot.plotchar" => PlotKind::PlotChar,
+        "plot.plotarrow" => PlotKind::PlotArrow,
         "plot.plotcandle" => PlotKind::PlotCandle,
         "plot.plotbar" => PlotKind::PlotBar,
         "plot.hline" => PlotKind::HLine,
@@ -534,10 +555,11 @@ pub fn call(
     };
 
     match kind {
-        PlotKind::Plot | PlotKind::PlotShape | PlotKind::PlotChar => {
+        PlotKind::Plot | PlotKind::PlotShape | PlotKind::PlotChar | PlotKind::PlotArrow => {
             let (fname, specs) = match kind {
                 PlotKind::Plot => ("plot", PLOT),
                 PlotKind::PlotShape => ("plotshape", SHAPE),
+                PlotKind::PlotArrow => ("plotarrow", ARROW),
                 _ => ("plotchar", CHAR),
             };
             let (args, options) = parse_args(fname, specs, args, named, span)?;

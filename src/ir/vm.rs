@@ -1907,6 +1907,9 @@ impl<'m> Vm<'m> {
                         "alertcondition" => Some(Value::Builtin("alertcondition")),
                         "alert" => Some(Value::Builtin("alert")),
                         "timestamp" => Some(Value::Builtin("timestamp")),
+                        "offset" => Some(Value::Builtin("offset")),
+                        "max_bars_back" => Some(Value::Builtin("max_bars_back")),
+                        "plot.plotarrow" => Some(Value::Builtin("plot.plotarrow")),
                         // Bare v3/v4 alias targets (`sma` → `ta.sma`, `abs`
                         // → `math.abs`, `security` → `request.security`, …):
                         // resolve the namespaced tag through the same table as

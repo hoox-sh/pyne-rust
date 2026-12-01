@@ -3,6 +3,7 @@
 //! Slice 4j: plot-family recording stubs, request.security stub, library/export.
 
 use pyne::eval::{eval_bars, eval_bars_full, Bar, ExportKind, PlotKind, Value};
+use pyne::ir::eval_bars_ir;
 use pyne::parser::parse;
 
 fn all_na(v: &[Value]) -> bool {
@@ -31,6 +32,11 @@ fn run_full(src: &str) -> pyne::eval::EvalOutput {
 fn run_err(src: &str) -> pyne::eval::EvalError {
     let script = parse(src).unwrap();
     eval_bars_full(&script, &bars()).unwrap_err()
+}
+
+fn run_ir(src: &str) -> pyne::eval::EvalOutput {
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
+    eval_bars_ir(&script, &bars()).unwrap_or_else(|e| panic!("IR eval failed for {src:?}: {e}"))
 }
 
 fn expect_err(src: &str, needle: &str) {
@@ -143,6 +149,60 @@ fn plotchar_rejects_multi_char_string() {
         "exactly one character",
     );
     expect_err("plotchar(close, \"t\", \"ab\")\n", "exactly one character");
+}
+
+// ──────────────────────────── plotarrow
+
+#[test]
+fn plotarrow_records_v6_kwargs() {
+    let src = "plotarrow(close - 12, \"Arrows\", color=#00ff00, offset=1, minheight=2, maxheight=5, editable=false, show_last=3, display=4, format=\"price\", precision=2, force_overlay=true)\n";
+    let out = run_full(src);
+    assert_eq!(out.plots.len(), 2);
+    let rec = &out.plots[0];
+    assert_eq!(rec.kind, PlotKind::PlotArrow);
+    assert_eq!(rec.bar, 0);
+    assert_eq!(rec.title.as_deref(), Some("Arrows"));
+    let opts = &rec.options;
+    assert!(opts.contains(&(
+        "color".to_string(),
+        Value::Color(std::rc::Rc::from("#00ff00".to_string()))
+    )));
+    assert!(opts.contains(&("offset".to_string(), Value::Int(1))));
+    assert!(opts.contains(&("minheight".to_string(), Value::Int(2))));
+    assert!(opts.contains(&("maxheight".to_string(), Value::Int(5))));
+    assert!(opts.contains(&("editable".to_string(), Value::Bool(false))));
+    assert!(opts.contains(&("show_last".to_string(), Value::Int(3))));
+    assert!(opts.contains(&("display".to_string(), Value::Int(4))));
+    assert!(opts.contains(&(
+        "format".to_string(),
+        Value::Str(std::rc::Rc::from("price".to_string()))
+    )));
+    assert!(opts.contains(&("precision".to_string(), Value::Int(2))));
+    assert!(opts.contains(&("force_overlay".to_string(), Value::Bool(true))));
+}
+
+#[test]
+fn plotarrow_positional_title_and_handle() {
+    let out = run_full("plotarrow(close, \"A\")\n");
+    assert_eq!(out.plots[0].kind, PlotKind::PlotArrow);
+    assert_eq!(out.plots[0].title.as_deref(), Some("A"));
+    assert_eq!(out.values, vec![Value::Int(0), Value::Int(1)]);
+    assert!(matches!(&out.plots[0].values[0], Value::Series(_)));
+}
+
+#[test]
+fn plotarrow_requires_series() {
+    expect_err("plotarrow()\n", "plotarrow");
+    expect_err("plotarrow(title=\"A\")\n", "series");
+}
+
+#[test]
+fn plotarrow_interpreter_and_ir_agree() {
+    let src = "plotarrow(close - 12, \"Arrows\", offset=1, minheight=2, maxheight=5, display=4)\n";
+    let interp = run_full(src);
+    let ir = run_ir(src);
+    assert_eq!(interp.plots, ir.plots);
+    assert_eq!(interp.values, ir.values);
 }
 
 // ──────────────────────────── candle / bar

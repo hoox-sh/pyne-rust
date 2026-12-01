@@ -2206,6 +2206,8 @@ pub fn global_builtin(name: &str) -> Option<&'static str> {
         "alertcondition" => Some("alertcondition"),
         "alert" => Some("alert"),
         "timestamp" => Some("timestamp"),
+        "offset" => Some("offset"),
+        "max_bars_back" => Some("max_bars_back"),
         _ => bare_alias(name),
     }
 }
@@ -2589,6 +2591,75 @@ fn str_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
     STR_SPECS.iter().find(|(t, _)| *t == tag).map(|(_, s)| *s)
 }
 
+/// Named-argument specs for the two bare utility builtins that PYNE reads
+/// through kwargs: `offset(source, length)` (with `offset` accepted as the
+/// alias PYNE also reads) and `max_bars_back(var, num)`.
+const UTIL_SPECS: &[(&str, &[ParamSpec])] = &[
+    (
+        "offset",
+        &[
+            p("source", OptKind::Any, true),
+            p("length", OptKind::Any, false),
+        ],
+    ),
+    (
+        "max_bars_back",
+        &[p("var", OptKind::Any, true), p("num", OptKind::Any, false)],
+    ),
+];
+
+fn util_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
+    UTIL_SPECS.iter().find(|(t, _)| *t == tag).map(|(_, s)| *s)
+}
+
+/// `offset`'s length argument: `int(float(x))`, clamped to `>= 0`; a missing,
+/// `na` or non-numeric value is `0` (PYNE's `try/except` fallback).
+fn offset_length(v: &Value) -> usize {
+    let f = match v {
+        Value::Int(i) => *i as f64,
+        Value::Float(f) => *f,
+        Value::Bool(b) => i64::from(*b) as f64,
+        Value::Series(s) => s.current(),
+        _ => 0.0,
+    };
+    if f.is_finite() && f > 0.0 {
+        f as usize
+    } else {
+        0
+    }
+}
+
+/// `offset(source, length)` body: `source[length]` for a series/array, a
+/// scalar for `length == 0`, else `na`.
+fn offset_value(source: &Value, length: usize) -> Value {
+    match source {
+        Value::Series(s) => s.value_at(length),
+        Value::Array(items) => {
+            let items = items.borrow();
+            if items.is_empty() {
+                return Value::Na;
+            }
+            if length == 0 {
+                return items[items.len() - 1].clone();
+            }
+            let idx = items.len() as isize - 1 - length as isize;
+            if idx >= 0 {
+                items[idx as usize].clone()
+            } else {
+                Value::Na
+            }
+        }
+        Value::Na => Value::Na,
+        other => {
+            if length == 0 {
+                other.clone()
+            } else {
+                Value::Na
+            }
+        }
+    }
+}
+
 /// Entry point for builtins that may carry named arguments: binds them to
 /// positional slots for the builtins with a spec table (`array.*` and the
 /// `str.replace`/`str.replace_all`/`str.split`/`str.tonumber` set) and
@@ -2605,7 +2676,10 @@ pub(crate) fn call_builtin_named(
     if named.is_empty() {
         return call_builtin(tag, args, span, env);
     }
-    match array_named_spec(tag).or_else(|| str_named_spec(tag)) {
+    match array_named_spec(tag)
+        .or_else(|| str_named_spec(tag))
+        .or_else(|| util_named_spec(tag))
+    {
         Some(specs) => {
             let merged = bind_positional(tag, specs, args.to_vec(), named, span)?;
             call_builtin(tag, &merged, span, env)
@@ -2668,6 +2742,25 @@ pub fn call_builtin(
                 }
             }
             Ok(rep)
+        }
+        // `offset(source, length)` — the documented series lookback
+        // (`source[length]`). PYNE `_builtin_offset` (`utility.py`): a
+        // PineSeries/array returns the value `length` bars ago (`na` when out
+        // of range); a scalar returns itself for `length == 0`, else `na`.
+        // `length` is `int(float(x))`, clamped to `>= 0`; a missing or
+        // non-numeric length is `0`.
+        "offset" => {
+            arity("offset", args, 1, 2, span)?;
+            let length = args.get(1).map(offset_length).unwrap_or(0);
+            Ok(offset_value(&args[0], length))
+        }
+        // `max_bars_back(var, num)` — Pine's history-depth hint. PYNE records
+        // the declaration for hosts and leaves evaluation unbounded; there is
+        // no runtime history limit here either, so this is a no-op that
+        // returns the documented `void` (`na`) and changes no state.
+        "max_bars_back" => {
+            arity("max_bars_back", args, 1, 2, span)?;
+            Ok(Value::Na)
         }
         // ──────────────── global scalar casts (slice 24a)
         "int" => {
