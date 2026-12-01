@@ -580,7 +580,7 @@ strategy.position_size
 
 #[test]
 fn ir_parity_error_messages() {
-    let src = "strategy(\"t\")\nstrategy.exit(\"X\", trail_offset=5)\n";
+    let src = "strategy(\"t\")\nstrategy.exit(\"X\", qty=-1)\n";
     let script = parse(src).unwrap();
     let a = eval_bars_full(&script, &bars_of(TAPE))
         .map(|_| ())
@@ -591,11 +591,11 @@ fn ir_parity_error_messages() {
         .err()
         .map(|e| e.message);
     assert_eq!(a, b);
-    assert!(a.unwrap().contains("not implemented"));
+    assert!(a.unwrap().contains("qty"));
 }
 
 #[test]
-fn trail_offset_is_rejected_even_with_position() {
+fn trail_offset_is_accepted_with_position() {
     let src = r#"
 strategy("t")
 if bar_index == 0
@@ -603,10 +603,13 @@ if bar_index == 0
 if bar_index == 1
     strategy.exit("X", trail_offset=5)
 "#;
-    let msg = run_err(src, TAPE);
-    assert!(msg.contains("strategy.exit"), "{msg}");
-    assert!(msg.contains("trail_offset"), "{msg}");
-    assert!(msg.contains("not implemented"), "{msg}");
+    let out = run(src, TAPE);
+    let st = out.strategy.expect("strategy result");
+    // Bar 2 ratchets the sell stop to high - 5 ticks (115.95) and the low
+    // crosses it, filling at the open (112).
+    assert_eq!(st.trades.len(), 1);
+    assert_eq!(st.trades[0].exit_bar, 2);
+    assert_eq!(st.trades[0].exit_price, 112.0);
 }
 
 #[test]

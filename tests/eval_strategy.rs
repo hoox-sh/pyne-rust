@@ -329,10 +329,8 @@ strategy.position_avg_price
 }
 
 #[test]
-fn commission_kwargs_recorded_but_not_applied() {
-    // Deliberate slice-8a divergence: declaration commission is accepted but not applied.
-    let out = run(ROUNDTRIP); // declares no commission; baseline check below uses explicit commission
-    let _ = out;
+fn commission_kwargs_are_applied() {
+    // Commission is charged on entry and exit fills (PYNE `_calc_commission`).
     let src = r#"
 strategy("t", initial_capital=10000, default_qty_type="fixed", default_qty_value=2, commission_type=strategy.commission.percent, commission_value=10)
 if bar_index == 0
@@ -341,21 +339,25 @@ if bar_index == 2
     strategy.close("L")
 strategy.netprofit
 "#;
-    let out2 = run(src);
-    // 10% commission declared but ignored this slice: profit is still 40.
-    assert_eq!(*series_f64(&out2).last().unwrap(), 40.0);
+    let out = run(src);
+    // Entry 2@110 → 22; exit 2@130 → 26; (130-110)*2 - 48 = -8.
+    assert_eq!(*series_f64(&out).last().unwrap(), -8.0);
+    let st = out.strategy.expect("strategy result");
+    assert_eq!(st.trades.len(), 1);
+    assert_eq!(st.trades[0].commission, 48.0);
 }
 
 #[test]
-fn strategy_exit_trailing_is_not_implemented() {
-    // Slice 8b: exit is implemented; trailing stops are not (slice 8c).
+fn strategy_exit_trailing_is_implemented() {
+    // Flat: a trailing exit is a soft no-op, not an error.
     let src = r#"
 strategy("t")
 strategy.exit("X", "from", trail_offset=5)
 "#;
-    let msg = run_err(src);
-    assert!(msg.contains("strategy.exit"), "{msg}");
-    assert!(msg.contains("not implemented"), "{msg}");
+    let out = run(src);
+    let st = out.strategy.expect("strategy result");
+    assert_eq!(st.open_trades, 0);
+    assert_eq!(st.closed_trades, 0);
 }
 
 #[test]
@@ -388,14 +390,17 @@ strategy.entry("L", strategy.long, bogus=1)
 }
 
 #[test]
-fn limit_price_is_not_implemented() {
+fn entry_limit_is_implemented() {
     let src = r#"
-strategy("t")
-strategy.entry("L", strategy.long, limit=100)
+strategy("t", default_qty_type="fixed", default_qty_value=2)
+strategy.entry("L", strategy.long, limit=95)
 "#;
-    let msg = run_err(src);
-    assert!(msg.contains("limit"), "{msg}");
-    assert!(msg.contains("not implemented"), "{msg}");
+    let out = run(src);
+    let st = out.strategy.expect("strategy result");
+    // Placed on bar 0 (low 95) it cannot fill that bar; later lows stay above
+    // 95, so the limit rests without opening a position.
+    assert_eq!(st.open_trades, 0);
+    assert_eq!(st.closed_trades, 0);
 }
 
 #[test]
@@ -441,7 +446,7 @@ fn ir_parity_roundtrip_and_results() {
 #[test]
 fn ir_parity_error_messages() {
     for src in [
-        "strategy(\"t\")\nstrategy.exit(\"X\", trail_offset=5)\n",
+        "strategy(\"t\")\nstrategy.exit(\"X\", qty=-1)\n",
         "strategy(\"t\")\nstrategy.bogus\n",
         "strategy(\"t\")\nstrategy.entry(\"L\", strategy.long, bogus=1)\n",
     ] {

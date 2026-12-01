@@ -1,11 +1,15 @@
 // Copyright (C) 2026 jango-blockchained (hoox-sh)
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
-//! Slice 8a+8b: strategy core — market entries plus resting bracket/stop/limit
-//! exit orders, and position/equity state reads for backtests.
+//! Slice 8a+8b+40b: strategy core — market and pending entries, bracket /
+//! stop / limit / trailing exits, costs, and position/equity state reads for
+//! backtests.
 //!
-//! Scope (deliberately narrow):
-//! - `strategy.entry` / `strategy.close` / `strategy.close_all` — **market**
-//!   orders only.
+//! Scope:
+//! - `strategy.entry` — market orders plus resting `limit` / `stop` /
+//!   stop-limit entries. `qty_percent` (project extension; PYNE has no entry
+//!   percent) sizes from current equity at the placement mark, capped at 100,
+//!   and wins over `qty`.
+//! - `strategy.close` / `strategy.close_all` — **market** orders only.
 //! - `strategy.order` — raw market/limit/stop/stop-limit orders with optional
 //!   OCA (`cancel` / `reduce`) groups. Raw fills are **net** orders: an
 //!   opposite position is covered first and only the leftover opens (unlike
@@ -19,12 +23,12 @@
 //! - `strategy.exit` — `stop` / `limit` absolute prices and/or
 //!   `loss` / `profit` in **ticks** (`ticks * MINTICK` = 0.01, the PYNE
 //!   headless-host default tick; this engine has no per-symbol tick grid).
-//!   `qty` (absolute, capped at the open size) or `qty_percent` (percent of
-//!   the open size, or of the `from_entry` legs when `from_entry` is given;
-//!   `qty_percent` wins over `qty` when both are set; values > 100 are capped;
-//!   `<= 0` is a soft no-op). `from_entry` restricts which legs are reduced.
-//!   `trail_price`/`trail_points`/`trail_offset` are **not** implemented
-//!   (slice 8c) and hard-error with "not implemented (slice 8b)".
+//!   `trail_price` activates a trailing stop; `trail_points` (wins) /
+//!   `trail_offset` give the distance in ticks. `qty` (absolute, capped at
+//!   the open size) or `qty_percent` (percent of the open size, or of the
+//!   `from_entry` legs when `from_entry` is given; `qty_percent` wins over
+//!   `qty` when both are set; values > 100 are capped; `<= 0` is a soft
+//!   no-op). `from_entry` restricts which legs are reduced.
 //! - State reads: `strategy.position_size`, `strategy.position_avg_price`,
 //!   `strategy.equity`, `strategy.netprofit`, `strategy.openprofit`,
 //!   `strategy.closedtrades`, `strategy.opentrades`, `strategy.wintrades`,
@@ -39,9 +43,13 @@
 //! a market order placed during bar *N* becomes active on bar *N+1* and
 //! fills at that bar's **open** (`process_pending_orders` runs at the top of
 //! the bar, before the script body). The same rule applies to
-//! `strategy.close`/`close_all`. Orders placed on the last bar never fill.
-//! Resting stop/limit exits fill when the bar's range crosses the level —
-//! at the level, or at the **open** when the bar gaps through it:
+//! `strategy.close`/`close_all` and to pending entry/exit orders. Orders
+//! placed on the last bar never fill. Every fill is shifted adversely by
+//! `slippage` ticks and then quoted on the nearest `MINTICK` tick
+//! (PYNE `_apply_fill`).
+//!
+//! Resting stop/limit exits and entries fill when the bar's range crosses
+//! the level — at the level, or at the **open** when the bar gaps through it:
 //! - sell stop (exit long): fills when `low <= stop`, at `stop`, or at the
 //!   open when `open < stop`;
 //! - buy stop (exit short): fills when `high >= stop`, at `stop`, or at the
@@ -49,7 +57,16 @@
 //! - sell limit (exit long): fills when `high >= limit`, at `limit`, or at
 //!   the open when `open > limit`;
 //! - buy limit (exit short): fills when `low <= limit`, at `limit`, or at the
-//!   open when `open < limit`.
+//!   open when `open < limit`;
+//! - stop-limit activates at `stop` and fills at `limit` only when the bar
+//!   still trades through it.
+//!
+//! A trailing exit ratchets before the fill test: a long exit's sell stop
+//! becomes `high − offset` (only rising), a short exit's buy stop becomes
+//! `low + offset` (only falling). `trail_price` delays arming until the
+//! favorable extreme reaches it; a fixed `stop` is the initial floor/ceiling.
+//! Resting `strategy.exit` bracket prices are rounded outward from the mark
+//! on the tick grid (PYNE `_round_order_price`).
 //!
 //! An order never fills on the bar it is placed. Stop/limit legs of one
 //! `strategy.exit` bracket are inserted limit-first and share an OCA-cancel
@@ -65,25 +82,30 @@
 //! Accounting:
 //! - `equity = initial_capital + netprofit + openprofit`, marked to the
 //!   current bar's close (PYNE `_mark_price` = ctx close).
-//! - `openprofit = Σ (mark − leg_entry) × leg_qty × sign` over open legs
-//!   (VWAP entry; commission is **not** modelled in this slice).
+//! - `openprofit = Σ (mark − leg_entry) × leg_qty × sign − leg_commission`
+//!   over open legs (VWAP entry; entry commission is a drag until close).
 //! - `netprofit` is the sum of realized trade profits; a trade's profit is
-//!   `(exit − entry) × qty × sign`.
+//!   `(exit − entry) × qty × sign − entry_commission − exit_commission`
+//!   (PYNE `_close_position`). `percent`, `cash_per_order` and
+//!   `cash_per_contract` commission types are modelled.
 //! - `wintrades`/`losstrades` count closed trades with profit > 0 / < 0
 //!   (scratch trades count in neither, like PYNE's `eventrades`).
 //!
-//! Out of scope (documented divergences from PYNE): commission (all fills are
-//! commission-free; the declaration kwargs `commission_type`/`commission_value`
-//! are recorded but not applied), slippage, margin, trailing stops,
-//! `qty_percent` on entries, OCA groups spanning `strategy.exit` and raw
-//! orders, and pyramiding beyond PYNE's `pyramiding = 0` default
-//! (same-direction re-entry while in position is dropped at placement;
-//! same-bar entries placed while flat merge VWAP like PYNE's single-leg
-//! merge). `pyramiding > 0` appends legs up to the declared cap. Pine's
-//! `when=` kwarg is accepted and ignored (PYNE v6 parity — `when` was removed
-//! in v6 and is ignored there too); `comment_profit`/`comment_loss`/
-//! `alert_profit`/`alert_loss` are accepted and ignored the same way;
-//! any other unknown kwarg is an error naming the supported set.
+//! `leverage` (or a `margin_long` / `margin_short` pair, from which leverage
+//! is derived) feeds `strategy.leverage`, `capital_held` and
+//! `margin_liquidation_price` (`entry × (1 ∓ 1/leverage)`).
+//!
+//! Out of scope (documented divergences from PYNE): OCA groups spanning
+//! `strategy.exit` and raw orders, and pyramiding beyond PYNE's
+//! `pyramiding = 0` default (same-direction re-entry while in position is
+//! dropped at placement; same-bar entries placed while flat merge VWAP like
+//! PYNE's single-leg merge). `pyramiding > 0` appends legs up to the declared
+//! cap. Pine's `when=` kwarg is accepted and ignored (PYNE v6 parity — `when`
+//! was removed in v6 and is ignored there too); `comment_profit`/
+//! `comment_loss`/`alert_profit`/`alert_loss` are accepted and ignored the
+//! same way; any other unknown kwarg is an error naming the supported set.
+//! `strategy.entry(qty_percent=…)` is a project extension (PYNE ignores the
+//! kwarg); it sizes from equity rather than from a target position.
 //!
 //! [`strategy.position_avg_price`] reads `na` while flat. `position_size` is
 //! signed (+long / −short) and `0` while flat.
@@ -149,8 +171,8 @@ const MINTICK: f64 = 0.01;
 
 /// One closed round-trip (or partial) trade. `entry_id` is the entry order's
 /// `id`; `exit_id` is the id of the closing order (PYNE leaves its internal
-/// `exit_id` empty — we record the closer's id). `commission` is `0.0` in
-/// this slice (commission is out of scope).
+/// `exit_id` empty — we record the closer's id). `commission` is the
+/// entry + exit commission charged for this trade.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StrategyTrade {
     pub entry_bar: usize,
@@ -253,6 +275,9 @@ struct OpenLeg {
     entry_price: f64,
     direction: Direction,
     size: f64,
+    /// Entry commission allocated to this leg (PYNE `OpenTrade.commission`).
+    /// Charged as an `openprofit` drag until the leg closes, then realized.
+    commission: f64,
     entry_comment: Rc<str>,
     /// Max adverse excursion (currency) seen while open (PYNE MAE).
     max_drawdown: f64,
@@ -312,9 +337,23 @@ struct PendingOrder {
     oca_reduce: bool,
     /// Leg filter inherited from `strategy.exit(from_entry=…)`.
     from_entry: Option<Rc<str>>,
+    /// Trailing-stop distance in **price units** (`ticks * MINTICK`). `None`
+    /// for a fixed stop; `Some(> 0)` makes a `Stop` order ratchet.
+    trail_offset: Option<f64>,
+    /// `trail_price` activation level; `None` arms the trail immediately.
+    trail_activation: Option<f64>,
+    /// Set once the trail has armed (`trail_activation` reached, or absent).
+    trail_active: bool,
     qty: f64,
     comment: Rc<str>,
     placed_bar: usize,
+}
+
+impl PendingOrder {
+    /// True when a positive trailing distance is configured (PYNE `is_trail`).
+    fn is_trail(&self) -> bool {
+        self.trail_offset.is_some_and(|o| o > 0.0)
+    }
 }
 
 /// Fill context for one pending order filling on this bar.
@@ -365,6 +404,18 @@ pub(crate) struct StrategyState {
     max_contracts_held_short: f64,
     /// `strategy(..., leverage=…)`, `1.0` when unset.
     leverage: f64,
+    /// `strategy(..., commission_type=…)`, normalized to `percent` /
+    /// `cash_per_order` / `cash_per_contract`.
+    commission_type: String,
+    /// `strategy(..., commission_value=…)`, charged on entry and exit fills.
+    commission_value: f64,
+    /// `strategy(..., slippage=…)` in ticks; applied adversely to every fill.
+    slippage_ticks: i64,
+    /// `strategy(..., margin_long=…)` / `margin_short=…` (percent of
+    /// notional). `leverage` wins when both are declared; otherwise leverage
+    /// is derived as `100 / margin`.
+    margin_long: f64,
+    margin_short: f64,
     // ── strategy.risk.* configuration ──
     risk_allow_entry_in: AllowEntry,
     risk_max_position_size_pct: Option<f64>,
@@ -474,6 +525,11 @@ impl StrategyState {
             max_contracts_held_long: 0.0,
             max_contracts_held_short: 0.0,
             leverage: 1.0,
+            commission_type: "percent".to_string(),
+            commission_value: 0.0,
+            slippage_ticks: 0,
+            margin_long: 100.0,
+            margin_short: 100.0,
             risk_allow_entry_in: AllowEntry::All,
             risk_max_position_size_pct: None,
             risk_max_intraday_filled_orders: None,
@@ -599,8 +655,39 @@ impl StrategyState {
         let sign = self.direction.sign();
         self.legs
             .iter()
-            .map(|l| (mark - l.entry_price) * l.size * sign)
+            .map(|l| (mark - l.entry_price) * l.size * sign - l.commission)
             .sum()
+    }
+
+    /// PYNE `_calc_commission`: commission for a fill of `qty` at `price`.
+    /// `percent` is percent of notional; `cash_per_order` is flat; unknown
+    /// types charge nothing (PYNE).
+    fn commission(&self, qty: f64, price: f64) -> f64 {
+        let val = self.commission_value;
+        if val == 0.0 || !val.is_finite() {
+            return 0.0;
+        }
+        let q = qty.abs();
+        let p = price.abs();
+        match self.commission_type.as_str() {
+            "percent" => q * p * (val / 100.0),
+            "cash_per_order" => val,
+            "cash_per_contract" => val * q,
+            _ => 0.0,
+        }
+    }
+
+    /// PYNE `_apply_slippage`: shift the fill adversely by `slippage_ticks`.
+    fn apply_slippage(&self, price: f64, direction: Direction) -> f64 {
+        if self.slippage_ticks <= 0 {
+            return price;
+        }
+        let slip = self.slippage_ticks as f64 * MINTICK;
+        match direction {
+            Direction::Long => price + slip,
+            Direction::Short => price - slip,
+            Direction::Flat => price,
+        }
     }
 
     /// `strategy.opentrades.capital_held`: notional locked by open legs,
@@ -924,7 +1011,7 @@ impl StrategyState {
         let mut unfilled = std::mem::take(&mut self.pending_scratch);
         unfilled.clear();
         while !orders.is_empty() {
-            let order = orders.remove(0);
+            let mut order = orders.remove(0);
             // An order placed this bar must not fill this bar.
             if order.placed_bar == bar_index {
                 unfilled.push(order);
@@ -945,8 +1032,19 @@ impl StrategyState {
                     continue;
                 }
             }
+            // Trail: ratchet the stop from this bar's favorable extreme
+            // before testing the fill (PYNE intratick convention).
+            if order.is_trail() {
+                self.update_trail_stop(&mut order, high, low);
+            }
             match self.trigger_fill(&order, open, high, low) {
-                Some(fill_price) => {
+                Some(raw_price) => {
+                    // PYNE `_apply_fill`: slippage shifts the fill adversely,
+                    // then the price is quoted on the nearest tick.
+                    let fill_price = round_tick(
+                        self.apply_slippage(raw_price, order.direction),
+                        RoundMode::Nearest,
+                    );
                     let group = order.oca.clone();
                     let reduce = order.oca_reduce;
                     let filled_qty = order.qty;
@@ -1101,6 +1199,46 @@ impl StrategyState {
         self.recompute_extremes();
     }
 
+    /// Ratchet a trailing stop from this bar's favorable extreme (PYNE
+    /// `_update_trail_stop`). A long exit is a sell stop (`direction =
+    /// Short`): `stop = high - offset`, only rising. A short exit is a buy
+    /// stop (`direction = Long`): `stop = low + offset`, only falling. A
+    /// fixed `stop_price` set at placement is the initial floor/ceiling.
+    fn update_trail_stop(&mut self, order: &mut PendingOrder, high: f64, low: f64) {
+        if !order.is_trail() {
+            return;
+        }
+        let offset = order.trail_offset.unwrap_or(0.0);
+        if offset <= 0.0 {
+            return;
+        }
+        if !order.trail_active {
+            match order.trail_activation {
+                None => order.trail_active = true,
+                Some(act) => match order.direction {
+                    Direction::Short if high >= act => order.trail_active = true,
+                    Direction::Long if low <= act => order.trail_active = true,
+                    _ => return,
+                },
+            }
+        }
+        match order.direction {
+            Direction::Short => {
+                let candidate = high - offset;
+                if order.stop_price.is_none_or(|s| candidate > s) {
+                    order.stop_price = Some(candidate);
+                }
+            }
+            Direction::Long => {
+                let candidate = low + offset;
+                if order.stop_price.is_none_or(|s| candidate < s) {
+                    order.stop_price = Some(candidate);
+                }
+            }
+            Direction::Flat => {}
+        }
+    }
+
     /// Fill price if the order triggers on this bar, else `None`.
     /// Market fills at the open; limit/stop fill at the level, or at the
     /// open when the bar gapped through (PYNE `_trigger_price`).
@@ -1234,6 +1372,7 @@ impl StrategyState {
             return;
         }
         order.qty = qty;
+        let entry_comm = self.commission(qty, price);
         if self.direction != Direction::Flat && self.direction != want {
             let qty = self.position_size();
             self.close_position(qty, ctx, &order.id, &order.comment, None);
@@ -1241,7 +1380,7 @@ impl StrategyState {
         if self.direction == want && !self.legs.is_empty() {
             if self.pyramiding > 0 {
                 if (self.legs.len() as i64) < self.pyramiding + 1 {
-                    self.push_leg(order, price, ctx.bar_index, ctx.bar_time);
+                    self.push_leg(order, price, ctx.bar_index, ctx.bar_time, entry_comm);
                 }
                 // at the pyramiding cap: the extra leg is dropped
                 self.refresh_vwap();
@@ -1250,11 +1389,13 @@ impl StrategyState {
             // VWAP merge into the single leg (PYNE F2).
             let old_size: f64 = self.legs.iter().map(|l| l.size).sum();
             let old_val: f64 = self.legs.iter().map(|l| l.entry_price * l.size).sum();
+            let old_comm: f64 = self.legs.iter().map(|l| l.commission).sum();
             let new_size = old_size + order.qty;
             self.entry_price_vwap = (old_val + price * order.qty) / new_size;
             if let Some(leg) = self.legs.first_mut() {
                 leg.size = new_size;
                 leg.entry_price = self.entry_price_vwap;
+                leg.commission = old_comm + entry_comm;
             }
             self.note_position_size();
             return;
@@ -1263,10 +1404,17 @@ impl StrategyState {
         debug_assert!(self.legs.is_empty());
         self.direction = want;
         self.entry_price_vwap = price;
-        self.push_leg(order, price, ctx.bar_index, ctx.bar_time);
+        self.push_leg(order, price, ctx.bar_index, ctx.bar_time, entry_comm);
     }
 
-    fn push_leg(&mut self, order: PendingOrder, price: f64, bar_index: usize, bar_time: i64) {
+    fn push_leg(
+        &mut self,
+        order: PendingOrder,
+        price: f64,
+        bar_index: usize,
+        bar_time: i64,
+        commission: f64,
+    ) {
         let entry_id = order.id;
         self.position_entry_name = Rc::clone(&entry_id);
         self.legs.push(OpenLeg {
@@ -1276,6 +1424,7 @@ impl StrategyState {
             entry_price: price,
             direction: order.direction,
             size: order.qty,
+            commission,
             entry_comment: order.comment,
             max_drawdown: 0.0,
             max_runup: 0.0,
@@ -1327,6 +1476,7 @@ impl StrategyState {
         let mut remaining = qty.min(total);
         let closed = remaining;
         let sign = self.direction.sign();
+        let exit_comm_total = self.commission(closed, price);
         let mut new_legs = std::mem::take(&mut self.leg_scratch);
         new_legs.clear();
         let mut old_legs = std::mem::take(&mut self.legs);
@@ -1336,7 +1486,20 @@ impl StrategyState {
                 continue;
             }
             let take = leg.size.min(remaining);
-            let profit = (price - leg.entry_price) * take * sign;
+            // PYNE pro-rates the leg's entry commission and this fill's exit
+            // commission across the closed quantity; both reduce the profit.
+            let entry_comm = if leg.size > 0.0 {
+                leg.commission * (take / leg.size)
+            } else {
+                0.0
+            };
+            let exit_comm = if closed > 0.0 {
+                exit_comm_total * (take / closed)
+            } else {
+                0.0
+            };
+            let gross = (price - leg.entry_price) * take * sign;
+            let profit = gross - entry_comm - exit_comm;
             self.trades.push(StrategyTrade {
                 entry_bar: leg.entry_bar,
                 entry_time: leg.entry_time,
@@ -1351,7 +1514,7 @@ impl StrategyState {
                 exit_id: exit_id.clone(),
                 entry_comment: leg.entry_comment.clone(),
                 exit_comment: exit_comment.clone(),
-                commission: 0.0,
+                commission: entry_comm + exit_comm,
                 max_drawdown: leg.max_drawdown,
                 max_runup: leg.max_runup,
             });
@@ -1374,7 +1537,11 @@ impl StrategyState {
             remaining -= take;
             let left = leg.size - take;
             if left > 1e-12 {
-                new_legs.push(OpenLeg { size: left, ..leg });
+                new_legs.push(OpenLeg {
+                    size: left,
+                    commission: leg.commission - entry_comm,
+                    ..leg
+                });
             }
         }
         self.leg_scratch = std::mem::take(&mut old_legs);
@@ -1460,6 +1627,50 @@ fn day_bucket(ts: i64) -> i64 {
     ts.div_euclid(86_400_000)
 }
 
+/// Round a price to the tick grid (PYNE `_round_tick`). `nearest` is half
+/// away from zero; `up` ceils and `down` floors with a small epsilon so a
+/// value already on the grid stays put.
+fn round_tick(price: f64, mode: RoundMode) -> f64 {
+    if !price.is_finite() || MINTICK <= 0.0 {
+        return price;
+    }
+    let scaled = price / MINTICK;
+    let r = match mode {
+        RoundMode::Up => (scaled - 1e-9).ceil(),
+        RoundMode::Down => (scaled + 1e-9).floor(),
+        RoundMode::Nearest => {
+            if scaled >= 0.0 {
+                (scaled + 0.5).floor()
+            } else {
+                (scaled - 0.5).ceil()
+            }
+        }
+    };
+    r * MINTICK
+}
+
+#[derive(Clone, Copy)]
+enum RoundMode {
+    Nearest,
+    Up,
+    Down,
+}
+
+/// PYNE `_round_order_price`: round a resting order price outward (away from
+/// the current mark) so a bracket triggers no later than the raw level.
+fn round_order_price(price: f64, mark: f64) -> f64 {
+    if !price.is_finite() {
+        return price;
+    }
+    if price > mark {
+        round_tick(price, RoundMode::Up)
+    } else if price < mark {
+        round_tick(price, RoundMode::Down)
+    } else {
+        round_tick(price, RoundMode::Nearest)
+    }
+}
+
 #[inline(always)]
 fn push_slot(buf: &std::rc::Rc<std::cell::RefCell<Vec<Slot>>>, slot: Slot) {
     buf.borrow_mut().push(slot);
@@ -1494,10 +1705,10 @@ fn reduce_oca(
 
 /// Apply the `strategy(...)` declaration kwargs to the run's strategy state.
 /// Called on every bar (declarations re-execute); application is idempotent.
-/// `initial_capital` fails closed (PYNE raises); `default_qty_value` and
-/// `pyramiding` soft-default on garbage (PYNE behaviour). `commission_*`,
-/// `slippage`, `margin_*` and `leverage` are accepted and recorded nowhere —
-/// they are out of scope for this slice (documented divergence).
+/// `initial_capital` fails closed (PYNE raises); `default_qty_value`,
+/// `pyramiding`, commission and slippage soft-default on garbage (PYNE
+/// behaviour). `leverage` wins over `margin_long`/`margin_short`; without
+/// `leverage`, the wider margin derives it (`100 / margin`).
 pub(crate) fn apply_declaration(
     state: &mut StrategyState,
     options: &[(String, Value)],
@@ -1546,14 +1757,58 @@ pub(crate) fn apply_declaration(
         state.pyramiding = p.max(0);
     }
     // `leverage` feeds `strategy.leverage`, `capital_held` and
-    // `margin_liquidation_price`; a non-positive or non-finite value keeps
-    // the previous setting (PYNE `getattr(..., "leverage", 1.0)`).
+    // `margin_liquidation_price`. `leverage` wins when declared; otherwise
+    // `margin_long` / `margin_short` derive it (PYNE `_apply_strategy_declaration`).
     if let Some(v) = opt("leverage") {
-        if let Some(n) = parse_number(v) {
-            if n.is_finite() && n > 0.0 {
-                state.leverage = n;
+        let lev = parse_number(v).unwrap_or(1.0);
+        let lev = if !lev.is_finite() || lev < 1.0 {
+            1.0
+        } else {
+            lev
+        };
+        state.leverage = lev;
+        state.margin_long = 100.0 / lev;
+        state.margin_short = 100.0 / lev;
+    } else {
+        let has_ml = opt("margin_long").is_some();
+        if let Some(v) = opt("margin_long") {
+            let ml = parse_number(v).unwrap_or(100.0);
+            if ml.is_finite() && ml > 0.0 {
+                state.margin_long = ml;
+                state.leverage = (100.0 / ml).max(1.0);
             }
         }
+        if let Some(v) = opt("margin_short") {
+            let ms = parse_number(v).unwrap_or(100.0);
+            if ms.is_finite() && ms > 0.0 {
+                state.margin_short = ms;
+                state.leverage = if has_ml {
+                    (100.0 / state.margin_long.max(state.margin_short)).max(1.0)
+                } else {
+                    (100.0 / ms).max(1.0)
+                };
+            }
+        }
+    }
+    // Commission / slippage are declaration constants; non-numeric values
+    // soft-default (PYNE) instead of aborting the script.
+    if let Some(v) = opt("commission_type") {
+        let raw = value_to_string(v);
+        let raw = raw.trim().to_ascii_lowercase();
+        state.commission_type = raw
+            .strip_prefix("strategy.commission.")
+            .unwrap_or(&raw)
+            .to_string();
+    }
+    if let Some(v) = opt("commission_value") {
+        if let Some(n) = parse_number(v) {
+            if n.is_finite() {
+                state.commission_value = n;
+            }
+        }
+    }
+    if let Some(v) = opt("slippage") {
+        state.slippage_ticks = parse_number(v).map(|f| f as i64).unwrap_or(0);
     }
     Ok(())
 }
@@ -1916,21 +2171,51 @@ pub(crate) fn call(
                 ],
                 span,
             )?;
-            reject_unsupported(&named, span)?;
             let id = string_arg(args, &named, 0, "id", "entry");
             let direction = entry_direction(args, &named, span)?;
-            // Placement-time position check (PYNE): while positioned in the
-            // same direction, further same-direction entries are dropped
-            // unless pyramiding allows more legs.
-            let in_same = st.direction == direction && !st.legs.is_empty();
-            if in_same && !(st.pyramiding > 0 && (st.legs.len() as i64) < st.pyramiding + 1) {
-                return Ok(Value::Na);
+            // Entry order levels (PYNE `_handle_strategy_entry`): positional
+            // id, direction, qty, limit, stop, … or named kwargs.
+            let limit = arg_or_named(args, &named, 3, "limit").and_then(opt_price_value);
+            let stop = arg_or_named(args, &named, 4, "stop").and_then(opt_price_value);
+            let kind = match (limit, stop) {
+                (Some(_), Some(_)) => OrderKind::StopLimit,
+                (None, Some(_)) => OrderKind::Stop,
+                (Some(_), None) => OrderKind::Limit,
+                (None, None) => OrderKind::Market,
+            };
+            // PYNE sizes a pending entry's default qty off the limit price
+            // when present, else the mark.
+            let px_hint = limit.unwrap_or(mark);
+            // Market entries placed while positioned in the same direction
+            // are dropped at placement unless pyramiding allows more legs.
+            // Pending limit/stop entries are always enqueued (PYNE defers the
+            // pyramiding decision to the fill).
+            if kind == OrderKind::Market {
+                let in_same = st.direction == direction && !st.legs.is_empty();
+                if in_same && !(st.pyramiding > 0 && (st.legs.len() as i64) < st.pyramiding + 1) {
+                    return Ok(Value::Na);
+                }
             }
-            let qty = match entry_qty(st, args, &named, span, mark)? {
-                Some(q) => q,
-                None => return Ok(Value::Na), // unresolvable default (e.g. no equity) — no order
+            // `qty_percent` (project extension; PYNE has no entry percent)
+            // wins over `qty`: size = equity * pct/100 * leverage / price.
+            let raw_pct = named
+                .iter()
+                .find(|(k, _)| k == "qty_percent")
+                .map(|(_, v)| v);
+            let qty = match raw_pct.and_then(opt_price_value) {
+                Some(pct) => match entry_qty_percent(st, pct, px_hint) {
+                    Some(q) => q,
+                    None => return Ok(Value::Na),
+                },
+                None => match entry_qty(st, args, &named, span, px_hint)? {
+                    Some(q) => q,
+                    None => return Ok(Value::Na), // unresolvable default — no order
+                },
             };
             let comment = opt_string(&named, "comment", span)?;
+            // PYNE's pending book is keyed by id: re-placing an entry replaces
+            // its resting order instead of stacking duplicates.
+            st.pending.retain(|o| o.id.as_ref() != id.as_ref());
             st.pending.push(PendingOrder {
                 id,
                 exit_id: None,
@@ -1938,11 +2223,14 @@ pub(crate) fn call(
                 is_entry: true,
                 is_raw: false,
                 oca_reduce: false,
-                kind: OrderKind::Market,
-                limit_price: None,
-                stop_price: None,
+                kind,
+                limit_price: limit,
+                stop_price: stop,
                 oca: None,
                 from_entry: None,
+                trail_offset: None,
+                trail_activation: None,
+                trail_active: false,
                 qty,
                 comment,
                 placed_bar: bar_index,
@@ -1971,6 +2259,9 @@ pub(crate) fn call(
                 stop_price: None,
                 oca: None,
                 from_entry: None,
+                trail_offset: None,
+                trail_activation: None,
+                trail_active: false,
                 qty,
                 comment,
                 placed_bar: bar_index,
@@ -1997,6 +2288,9 @@ pub(crate) fn call(
                 stop_price: None,
                 oca: None,
                 from_entry: None,
+                trail_offset: None,
+                trail_activation: None,
+                trail_active: false,
                 qty,
                 comment,
                 placed_bar: bar_index,
@@ -2067,6 +2361,9 @@ pub(crate) fn call(
                 oca,
                 oca_reduce,
                 from_entry: None,
+                trail_offset: None,
+                trail_activation: None,
+                trail_active: false,
                 qty,
                 comment,
                 placed_bar: bar_index,
@@ -2108,7 +2405,6 @@ pub(crate) fn call(
                 ],
                 span,
             )?;
-            reject_trail(&named, span)?;
             let named_get =
                 |key: &str| named.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
             let base = string_arg(args, &named, 0, "id", "exit");
@@ -2189,6 +2485,11 @@ pub(crate) fn call(
                 }
             });
             let raw_qty = named_get("qty").or_else(|| args.get(2).cloned());
+            // Full Pine positional tail: trail_price, trail_points,
+            // trail_offset at indices 8–10 (PYNE `_resolve_trail_params`).
+            let raw_trail_price = named_get("trail_price").or_else(|| args.get(8).cloned());
+            let raw_trail_points = named_get("trail_points").or_else(|| args.get(9).cloned());
+            let raw_trail_offset = named_get("trail_offset").or_else(|| args.get(10).cloned());
 
             // Target size: the `from_entry` legs, or the whole position.
             let mut entry_avg = if st.legs.is_empty() {
@@ -2254,6 +2555,18 @@ pub(crate) fn call(
                     }
                 })
             });
+            // Trailing stop: `trail_points` wins over `trail_offset` when both
+            // are positive; `trail_price` is the optional activation level.
+            let (trail_activation, trail_offset_px) = resolve_trail_params(
+                raw_trail_price.as_ref().and_then(opt_price_value),
+                raw_trail_points.as_ref().and_then(opt_price_value),
+                raw_trail_offset.as_ref().and_then(opt_price_value),
+            );
+            let has_trail = trail_offset_px.is_some();
+            // PYNE quotes resting bracket prices on the tick grid, rounded
+            // outward from the mark.
+            let limit_px = limit_px.map(|p| round_order_price(p, mark));
+            let stop_px = stop_px.map(|p| round_order_price(p, mark));
             let comment = opt_string(&named, "comment", span)?;
             let side = st.direction.opposite();
             // One exit order per id: drop any resting legs of this exit.
@@ -2263,7 +2576,8 @@ pub(crate) fn call(
                       kind: OrderKind,
                       limit_price: Option<f64>,
                       stop_price: Option<f64>,
-                      oca: Option<Rc<str>>| PendingOrder {
+                      oca: Option<Rc<str>>,
+                      trail: Option<(f64, Option<f64>)>| PendingOrder {
                 id,
                 exit_id: Some(base.clone()),
                 direction: side,
@@ -2275,41 +2589,66 @@ pub(crate) fn call(
                 stop_price,
                 oca,
                 from_entry: from_entry.clone(),
+                trail_offset: trail.map(|(o, _)| o),
+                trail_activation: trail.and_then(|(_, a)| a),
+                trail_active: trail.is_none_or(|(_, a)| a.is_none()),
                 qty,
                 comment: comment.clone(),
                 placed_bar: bar_index,
             };
-            match (limit_px, stop_px) {
-                (None, None) => {
-                    st.pending
-                        .push(mk(base.clone(), OrderKind::Market, None, None, None));
-                }
-                (Some(l), None) => {
-                    st.pending
-                        .push(mk(base.clone(), OrderKind::Limit, Some(l), None, None));
-                }
-                (None, Some(s)) => {
-                    st.pending
-                        .push(mk(base.clone(), OrderKind::Stop, None, Some(s), None));
-                }
-                (Some(l), Some(s)) => {
-                    // Bracket: limit first (it wins same-bar ties), both legs
-                    // share the OCA-cancel group `base`.
+            let trail = trail_offset_px.map(|o| (o, trail_activation));
+            if let Some(l) = limit_px {
+                if stop_px.is_some() || has_trail {
+                    // Two-leg bracket: limit first (it wins same-bar ties),
+                    // both legs share the OCA-cancel group `base`. A trail
+                    // replaces the fixed stop when no `stop` is set.
+                    let stop_id = if stop_px.is_some() {
+                        Rc::from(format!("{base}:stop"))
+                    } else {
+                        Rc::from(format!("{base}:trail"))
+                    };
                     st.pending.push(mk(
                         Rc::from(format!("{base}:limit")),
                         OrderKind::Limit,
                         Some(l),
                         None,
                         Some(base.clone()),
+                        None,
                     ));
                     st.pending.push(mk(
-                        Rc::from(format!("{base}:stop")),
+                        stop_id,
                         OrderKind::Stop,
                         None,
-                        Some(s),
+                        stop_px,
                         Some(base.clone()),
+                        trail,
+                    ));
+                } else {
+                    st.pending.push(mk(
+                        base.clone(),
+                        OrderKind::Limit,
+                        Some(l),
+                        None,
+                        None,
+                        None,
                     ));
                 }
+            } else if has_trail {
+                // Trail-only (optionally with a fixed stop as initial floor).
+                st.pending.push(mk(
+                    base.clone(),
+                    OrderKind::Stop,
+                    None,
+                    stop_px,
+                    None,
+                    trail,
+                ));
+            } else if let Some(s) = stop_px {
+                st.pending
+                    .push(mk(base.clone(), OrderKind::Stop, None, Some(s), None, None));
+            } else {
+                st.pending
+                    .push(mk(base.clone(), OrderKind::Market, None, None, None, None));
             }
             Ok(Value::Na)
         }
@@ -2517,9 +2856,11 @@ fn open_trade_read(legs: &[OpenLeg], attr: &str, args: &[Value], mark: f64) -> V
         "entry_price" => Value::Float(l.entry_price),
         "entry_id" => Value::Str(Rc::clone(&l.entry_id)),
         "entry_comment" => Value::Str(Rc::clone(&l.entry_comment)),
-        "profit" => Value::Float((mark - l.entry_price) * l.size * l.direction.sign()),
+        "profit" => {
+            Value::Float((mark - l.entry_price) * l.size * l.direction.sign() - l.commission)
+        }
         "size" => Value::Float(l.size),
-        "commission" => Value::Float(0.0),
+        "commission" => Value::Float(l.commission),
         "max_drawdown" => Value::Float(l.max_drawdown),
         "max_runup" => Value::Float(l.max_runup),
         _ => Value::Float(0.0),
@@ -2728,20 +3069,26 @@ fn opt_price_value(v: &Value) -> Option<f64> {
     }
 }
 
-/// `trail_*` is recognised (it is valid Pine) but not implemented in this
-/// slice — a clear error beats a silently wrong trailing exit.
-fn reject_trail(named: &[(String, Value)], span: Span) -> Result<(), EvalError> {
-    for (k, v) in named {
-        if matches!(k.as_str(), "trail_price" | "trail_points" | "trail_offset")
-            && !matches!(v, Value::Na)
-        {
-            return Err(EvalError::at(
-                span,
-                format!("strategy.exit: `{k}` is not implemented (slice 8b)"),
-            ));
-        }
+/// Resolve `strategy.exit` trail parameters (PYNE `_resolve_trail_params`):
+/// `trail_points` wins over `trail_offset` when both are positive; the chosen
+/// distance is in **ticks** and converted to price units with [`MINTICK`].
+/// `trail_price` is the optional activation level. `na` / `<= 0` is ignored
+/// so a valid sibling can still apply.
+fn resolve_trail_params(
+    price: Option<f64>,
+    points: Option<f64>,
+    offset: Option<f64>,
+) -> (Option<f64>, Option<f64>) {
+    let ticks = match (points, offset) {
+        (Some(p), _) if p > 0.0 => p,
+        (_, Some(o)) if o > 0.0 => o,
+        _ => return (None, None),
+    };
+    let offset_price = ticks * MINTICK;
+    if !offset_price.is_finite() || offset_price <= 0.0 {
+        return (None, None);
     }
-    Ok(())
+    (price, Some(offset_price))
 }
 
 /// Resolve `strategy.exit` size. PYNE: `qty_percent` (percent of the open
@@ -2784,30 +3131,21 @@ fn resolve_exit_qty(
     }
 }
 
-/// PYNE's `when=` is a v6-removed no-op; `alert_message` is accepted here for
-/// corpus compatibility and ignored. `limit`/`stop`/`qty_percent` are known
-/// but out of scope for this slice — a clear error beats a silent wrong fill.
-fn reject_unsupported(named: &[(String, Value)], span: Span) -> Result<(), EvalError> {
-    for (k, v) in named {
-        match k.as_str() {
-            "limit" | "stop" if !matches!(v, Value::Na) => {
-                return Err(EvalError::at(
-                    span,
-                    format!(
-                        "strategy.entry: `{k}` is not implemented (market orders only in slice 8a)"
-                    ),
-                ));
-            }
-            "qty_percent" if !matches!(v, Value::Na) => {
-                return Err(EvalError::at(
-                    span,
-                    "strategy.entry: `qty_percent` is not implemented (slice 8a)",
-                ));
-            }
-            _ => {}
-        }
+/// `strategy.entry` `qty_percent` (project extension — PYNE has no entry
+/// percent): size as a percent of current equity, capped at 100, using the
+/// declaration leverage. `<= 0` / non-finite / a bad price is a soft no-op.
+fn entry_qty_percent(st: &StrategyState, pct: f64, mark: f64) -> Option<f64> {
+    if !pct.is_finite() || pct <= 0.0 || !mark.is_finite() || mark <= 0.0 {
+        return None;
     }
-    Ok(())
+    let lev = if st.leverage > 0.0 { st.leverage } else { 1.0 };
+    let equity = st.initial_capital + st.net_profit + st.open_profit(mark);
+    let qty = equity * (pct.min(100.0) / 100.0) * lev / mark;
+    if qty.is_finite() && qty > 0.0 {
+        Some(qty)
+    } else {
+        None
+    }
 }
 
 fn entry_direction(
@@ -2889,7 +3227,8 @@ fn default_qty(st: &StrategyState, mark: f64) -> Option<f64> {
                 return None;
             }
             let equity = st.initial_capital + st.net_profit + st.open_profit(mark);
-            let qty = (equity * (st.default_qty_value / 100.0)) / mark;
+            let lev = if st.leverage > 0.0 { st.leverage } else { 1.0 };
+            let qty = (equity * (st.default_qty_value / 100.0) * lev) / mark;
             if qty > 0.0 && qty.is_finite() {
                 Some(qty)
             } else {
@@ -2900,7 +3239,8 @@ fn default_qty(st: &StrategyState, mark: f64) -> Option<f64> {
             if !mark.is_finite() || mark <= 0.0 {
                 return None;
             }
-            let qty = st.default_qty_value / mark;
+            let lev = if st.leverage > 0.0 { st.leverage } else { 1.0 };
+            let qty = (st.default_qty_value * lev) / mark;
             if qty > 0.0 && qty.is_finite() {
                 Some(qty)
             } else {
