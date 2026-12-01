@@ -1750,7 +1750,14 @@ impl Lowerer {
                 let builtin = if user_fn {
                     None
                 } else {
-                    crate::eval::global_builtin(&n.id).or_else(|| crate::eval::plot_tag(&n.id))
+                    // Same precedence as the interpreter: global builtins,
+                    // then the plot family, then the bare legacy indicators
+                    // (`ao`, `aroon`, …). The last one is interpreter-only in
+                    // name resolution; the VM dispatches its `legacy.*` tag
+                    // through `legacy::call`.
+                    crate::eval::global_builtin(&n.id)
+                        .or_else(|| crate::eval::plot_tag(&n.id))
+                        .or_else(|| crate::eval::legacy::builtin_tag(&n.id))
                 };
                 if let Some(tag) = builtin {
                     let idx = self.intern_string(tag);

@@ -598,6 +598,30 @@ impl<'m> Vm<'m> {
                                 stack.push(v);
                                 continue;
                             }
+                            // Bare legacy indicators (`ao`, `aroon`, …) lower to
+                            // `legacy.<name>`; dispatch exactly like the
+                            // interpreter — no named args, span-keyed state and
+                            // memo inside `legacy::call`, series-wrapped here.
+                            if let Some(rest) = tag.strip_prefix("legacy.") {
+                                if !named.is_empty() {
+                                    return Err(EvalError {
+                                        message: format!(
+                                            "builtin `{tag}` does not accept named arguments"
+                                        ),
+                                        span: Some(span),
+                                    });
+                                }
+                                let v = crate::eval::legacy::call(rest, &positional, span, cx.env)?;
+                                stack.push(crate::eval::maybe_wrap_series(
+                                    cx.env,
+                                    crate::eval::SiteKey::Slot(
+                                        module.site_series[ins.span as usize],
+                                    ),
+                                    any_series,
+                                    v,
+                                ));
+                                continue;
+                            }
                             // `input.*` accepts named args (merged PYNE-style by
                             // call_input); `array.*` maps them onto parameter slots
                             // via its spec table; everything else rejects them
@@ -1910,6 +1934,14 @@ impl<'m> Vm<'m> {
                         "offset" => Some(Value::Builtin("offset")),
                         "max_bars_back" => Some(Value::Builtin("max_bars_back")),
                         "plot.plotarrow" => Some(Value::Builtin("plot.plotarrow")),
+                        // Bare legacy indicators lower to `legacy.<name>`; map
+                        // the tag back through the canonical table so it stays
+                        // a `&'static str` (there is no `legacy` namespace to
+                        // route through `namespace_member`).
+                        t if t.starts_with("legacy.") => {
+                            crate::eval::legacy::builtin_tag(&t["legacy.".len()..])
+                                .map(Value::Builtin)
+                        }
                         // Bare v3/v4 alias targets (`sma` → `ta.sma`, `abs`
                         // → `math.abs`, `security` → `request.security`, …):
                         // resolve the namespaced tag through the same table as
