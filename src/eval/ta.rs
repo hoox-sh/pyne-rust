@@ -633,6 +633,24 @@ pub(crate) const TA_MEMBERS: &[&str] = &[
     "volatility_regime_score",
     "advanced_breakout_detector",
     "pullback_bounce_level",
+    // slice 39a — PYNE extension batch 3 (the final 17 `ta.*` names)
+    "bid_ask_imbalance",
+    "breakout_detection",
+    "contrarian_signal",
+    "correlation_filter",
+    "divergence_detector",
+    "economic_impact_score",
+    "employment_cycle_indicator",
+    "gdp_growth_proxy",
+    "inflation_proxy_indicator",
+    "intelligent_strategy_synthesizer",
+    "momentum_divergence",
+    "multi_timeframe_signal",
+    "signal_confluence",
+    "spread_analysis",
+    "volume_profile_high",
+    "volume_profile_low",
+    "volume_weighted_momentum",
 ];
 
 /// Entry point. `tag` is the member name without the `ta.` prefix.
@@ -5460,6 +5478,908 @@ fn dispatch(
             }
             unreachable!()
         }
+        // ════════════════════════════════════════════════════════════════════
+        // Slice 39a — PYNE extension batch 3 (the final 17 `ta.*` names in
+        // `parity/gaps.json`). Each arm is a direct port of the PYNE 0.7.6
+        // handler selected by the mixin MRO: `AdvancedIndicators` wins over
+        // `EconomicsIndicators`/`StrategiesIndicators`/`SynthesizerIndicators`
+        // for the duplicated names, so the advanced formulas are used where
+        // both exist. The heuristic / mock formulas are reproduced verbatim
+        // and tagged "PYNE-parity" rather than "corrected": the requirement
+        // is the 942-name surface, not a re-derived TA library.
+        //
+        // Multi-field PYNE dict results are Pine maps (`Value::Map`) so the
+        // key names survive. List-taking handlers accumulate a chronological
+        // per-call-site history (PYNE `_SERIES_MAX` = 256) and use an array
+        // argument as-is, matching the existing bare legacy ports.
+        // ════════════════════════════════════════════════════════════════════
+        // `ta.bid_ask_imbalance(bid_size, ask_size, bid_price, ask_price)` —
+        // PYNE-parity microstructure dict; zero size -> zero ratio and spread,
+        // spread is `ask - bid` only when `bid > 0`.
+        "bid_ask_imbalance" => {
+            let name = "ta.bid_ask_imbalance";
+            check_arity(args, 4, 4, name, span)?;
+            let bid_size = scalar_or(&args[0], 0.0);
+            let ask_size = scalar_or(&args[1], 0.0);
+            let bid_price = scalar_or(&args[2], 0.0);
+            let ask_price = scalar_or(&args[3], 0.0);
+            let total = bid_size + ask_size;
+            let (imbalance, spread) = if total == 0.0 {
+                (0.0, 0.0)
+            } else {
+                let imbalance = (bid_size - ask_size) / total;
+                let spread = if bid_price > 0.0 {
+                    ask_price - bid_price
+                } else {
+                    0.0
+                };
+                (imbalance, spread)
+            };
+            Ok(dict(
+                span,
+                &[
+                    ("imbalance_ratio", to_value(imbalance)),
+                    ("spread", to_value(spread)),
+                ],
+            ))
+        }
+        // `ta.breakout_detection(close, resistance, support)` — PYNE-parity
+        // resistance/support breakout classifier; strength is percent beyond
+        // the level, `0.0` for a non-positive level.
+        "breakout_detection" => {
+            let name = "ta.breakout_detection";
+            check_arity(args, 3, 3, name, span)?;
+            let close = scalar_or(&args[0], 0.0);
+            let resistance = scalar_or(&args[1], 0.0);
+            let support = scalar_or(&args[2], 0.0);
+            if close > resistance {
+                let strength = if resistance > 0.0 {
+                    (close - resistance) / resistance * 100.0
+                } else {
+                    0.0
+                };
+                return Ok(dict(
+                    span,
+                    &[
+                        ("is_breakout", Value::Bool(true)),
+                        ("breakout_type", str_value("resistance")),
+                        ("breakout_strength", to_value(strength)),
+                    ],
+                ));
+            }
+            if close < support {
+                let strength = if support > 0.0 {
+                    (support - close) / support * 100.0
+                } else {
+                    0.0
+                };
+                return Ok(dict(
+                    span,
+                    &[
+                        ("is_breakout", Value::Bool(true)),
+                        ("breakout_type", str_value("support")),
+                        ("breakout_strength", to_value(strength)),
+                    ],
+                ));
+            }
+            Ok(dict(
+                span,
+                &[
+                    ("is_breakout", Value::Bool(false)),
+                    ("breakout_type", str_value("none")),
+                    ("breakout_strength", Value::Float(0.0)),
+                ],
+            ))
+        }
+        // `ta.contrarian_signal(sentiment, volatility, time_since_extreme)` —
+        // PYNE-parity five-band contrarian classifier with fixed confidences.
+        "contrarian_signal" => {
+            let name = "ta.contrarian_signal";
+            check_arity(args, 3, 3, name, span)?;
+            let sentiment = scalar_or(&args[0], 50.0);
+            let volatility = scalar_or(&args[1], 1.0);
+            let time_extreme = scalar_or(&args[2], 10.0);
+            let strong_extreme =
+                !(20.0..=80.0).contains(&sentiment) && time_extreme < 5.0 && volatility > 2.0;
+            let (signal, strength, confidence) = if strong_extreme {
+                ("strong_contrarian", 0.9, 0.8)
+            } else if !(35.0..=65.0).contains(&sentiment) {
+                ("mild_contrarian", 0.6, 0.6)
+            } else if sentiment > 45.0 && sentiment < 55.0 {
+                ("follow_crowd", 0.3, 0.4)
+            } else {
+                ("neutral", 0.5, 0.5)
+            };
+            Ok(dict(
+                span,
+                &[
+                    ("signal", str_value(signal)),
+                    ("strength", Value::Float(strength)),
+                    ("confidence", Value::Float(confidence)),
+                ],
+            ))
+        }
+        // `ta.correlation_filter(sig1, sig2, sig3, num_signals, threshold)` —
+        // PYNE-parity pairwise sign agreement of the three signals' latest
+        // samples; `num_signals` is validated but unused (PYNE discards it).
+        "correlation_filter" => {
+            let name = "ta.correlation_filter";
+            check_arity(args, 5, 5, name, span)?;
+            let _num_signals = int_any(args, 3, name, span)?;
+            let threshold = scalar_or(&args[4], 0.7);
+            let mut last_vals = Vec::with_capacity(3);
+            for arg in args.iter().take(3) {
+                let v = last_sample(arg);
+                if !v.is_nan() {
+                    last_vals.push(v);
+                }
+            }
+            if last_vals.len() < 2 {
+                return Ok(dict(
+                    span,
+                    &[
+                        ("is_correlated", Value::Bool(false)),
+                        ("signal_agreement", Value::Float(0.0)),
+                        ("divergence_count", Value::Int(0)),
+                    ],
+                ));
+            }
+            let mut agreement = 0usize;
+            let mut divergence = 0usize;
+            for i in 0..last_vals.len() {
+                for j in (i + 1)..last_vals.len() {
+                    if last_vals[i] * last_vals[j] > 0.0 {
+                        agreement += 1;
+                    } else {
+                        divergence += 1;
+                    }
+                }
+            }
+            let total_pairs = last_vals.len() * (last_vals.len() - 1) / 2;
+            let signal_agreement = if total_pairs > 0 {
+                agreement as f64 / total_pairs as f64 * 100.0
+            } else {
+                0.0
+            };
+            let is_correlated = signal_agreement / 100.0 >= threshold;
+            Ok(dict(
+                span,
+                &[
+                    ("is_correlated", Value::Bool(is_correlated)),
+                    ("signal_agreement", to_value(signal_agreement)),
+                    ("divergence_count", Value::Int(divergence as i64)),
+                ],
+            ))
+        }
+        // `ta.divergence_detector(price, indicator, lookback)` — PYNE-parity
+        // first/last comparison of the last `lookback` numeric samples.
+        "divergence_detector" => {
+            let name = "ta.divergence_detector";
+            check_arity(args, 3, 3, name, span)?;
+            let lookback = int_any(args, 2, name, span)?;
+            let neutral = || {
+                dict(
+                    span,
+                    &[
+                        ("is_bullish", Value::Bool(false)),
+                        ("is_bearish", Value::Bool(false)),
+                        ("strength", Value::Float(0.0)),
+                    ],
+                )
+            };
+            if lookback < 1 || lookback as usize > SERIES_MAX {
+                return Ok(neutral());
+            }
+            let n = lookback as usize;
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(n),
+                b: VecDeque::with_capacity(n),
+            });
+            if let TaState::TwoWindow {
+                a: price_ring,
+                b: ind_ring,
+            } = &mut *st
+            {
+                let price_hist = hist_or_array(&args[0], price_ring);
+                let ind_hist = hist_or_array(&args[1], ind_ring);
+                if price_hist.len() < n || ind_hist.len() < n {
+                    return Ok(neutral());
+                }
+                let prices = numeric_only(&last_n(&price_hist, n));
+                let indicators = numeric_only(&last_n(&ind_hist, n));
+                if prices.len() < 2 || indicators.len() < 2 {
+                    return Ok(neutral());
+                }
+                let price_last = prices[prices.len() - 1];
+                let ind_last = indicators[indicators.len() - 1];
+                let bullish = price_last < prices[0] && ind_last > indicators[0];
+                let bearish = price_last > prices[0] && ind_last < indicators[0];
+                let strength = ((ind_last - indicators[0]).abs() / 100.0).min(1.0);
+                return Ok(dict(
+                    span,
+                    &[
+                        ("is_bullish", Value::Bool(bullish)),
+                        ("is_bearish", Value::Bool(bearish)),
+                        ("strength", to_value(strength)),
+                    ],
+                ));
+            }
+            unreachable!()
+        }
+        // `ta.economic_impact_score(price_change, volatility, volume_change)`
+        // — PYNE-parity weighted impact score in [0, 100].
+        "economic_impact_score" => {
+            let name = "ta.economic_impact_score";
+            check_arity(args, 3, 3, name, span)?;
+            let price_change = scalar_or(&args[0], 0.0);
+            let volatility = scalar_or(&args[1], 0.0);
+            let volume_change = scalar_or(&args[2], 0.0);
+            let pc_score = (price_change.abs() * 20.0).min(100.0);
+            let vol_score = (volatility * 30.0).min(100.0);
+            let vc_score = (volume_change * 25.0).min(100.0);
+            let impact = ((pc_score + vol_score + vc_score) / 3.0).clamp(0.0, 100.0);
+            Ok(to_value(impact))
+        }
+        // `ta.employment_cycle_indicator(cyclical, defensive, unemployment)` —
+        // PYNE-parity cycle classifier from the first/last sample of each
+        // history; empty history -> "mid_cycle", na unemployment -> 0.05.
+        "employment_cycle_indicator" => {
+            let name = "ta.employment_cycle_indicator";
+            check_arity(args, 3, 3, name, span)?;
+            let mut st = env.ta_state(key, || TaState::ThreeWindow {
+                a: VecDeque::with_capacity(SERIES_MAX),
+                b: VecDeque::with_capacity(SERIES_MAX),
+                c: VecDeque::with_capacity(SERIES_MAX),
+            });
+            if let TaState::ThreeWindow { a, b, c } = &mut *st {
+                let cyclical = hist_or_array(&args[0], a);
+                let defensive = hist_or_array(&args[1], b);
+                let unemployment = hist_or_array(&args[2], c);
+                if cyclical.is_empty() || defensive.is_empty() || unemployment.is_empty() {
+                    return Ok(str_value("mid_cycle"));
+                }
+                let cyc_first = cyclical[0];
+                let cyc_last = cyclical[cyclical.len() - 1];
+                let cyc_perf = if !cyc_first.is_nan() && !cyc_last.is_nan() && cyc_first != 0.0 {
+                    (cyc_last - cyc_first) / cyc_first
+                } else {
+                    0.0
+                };
+                let def_first = defensive[0];
+                let def_last = defensive[defensive.len() - 1];
+                let def_perf = if !def_first.is_nan() && !def_last.is_nan() && def_first != 0.0 {
+                    (def_last - def_first) / def_first
+                } else {
+                    0.0
+                };
+                let unemp = unemployment[unemployment.len() - 1];
+                let unemp = if unemp.is_nan() { 0.05 } else { unemp };
+                let out = if cyc_perf > def_perf && unemp < 0.04 {
+                    "early_cycle"
+                } else if cyc_perf > def_perf && unemp < 0.06 {
+                    "mid_cycle"
+                } else if cyc_perf < def_perf && unemp > 0.05 {
+                    "late_cycle"
+                } else {
+                    "recession"
+                };
+                return Ok(str_value(out));
+            }
+            unreachable!()
+        }
+        // `ta.gdp_growth_proxy(breadth, volume, momentum)` — PYNE-parity
+        // growth estimate in [-2, 4] from breadth, volume change and momentum.
+        "gdp_growth_proxy" => {
+            let name = "ta.gdp_growth_proxy";
+            check_arity(args, 3, 3, name, span)?;
+            let mut st = env.ta_state(key, || TaState::ThreeWindow {
+                a: VecDeque::with_capacity(SERIES_MAX),
+                b: VecDeque::with_capacity(SERIES_MAX),
+                c: VecDeque::with_capacity(SERIES_MAX),
+            });
+            if let TaState::ThreeWindow { a, b, c } = &mut *st {
+                let breadth = hist_or_array(&args[0], a);
+                let volume = hist_or_array(&args[1], b);
+                let momentum = hist_or_array(&args[2], c);
+                if breadth.is_empty() || volume.is_empty() || momentum.is_empty() {
+                    return Ok(Value::Float(0.0));
+                }
+                let b_last = breadth[breadth.len() - 1];
+                let b_score = (if b_last.is_nan() { 0.5 } else { b_last }) * 2.0 - 1.0;
+                let v_first = volume[0];
+                let v_last = volume[volume.len() - 1];
+                let v_change = if !v_first.is_nan() && !v_last.is_nan() && v_first != 0.0 {
+                    (v_last - v_first) / v_first * 100.0
+                } else {
+                    0.0
+                };
+                let m_last = momentum[momentum.len() - 1];
+                let m_score = (if m_last.is_nan() { 0.0 } else { m_last }) / 100.0;
+                let gdp = (b_score * 1.5 + v_change / 100.0 + m_score).clamp(-2.0, 4.0);
+                return Ok(to_value(gdp));
+            }
+            unreachable!()
+        }
+        // `ta.inflation_proxy_indicator(usd, commodities, yields)` — PYNE-
+        // parity pressure estimate in [-100, 100] from first/last changes.
+        "inflation_proxy_indicator" => {
+            let name = "ta.inflation_proxy_indicator";
+            check_arity(args, 3, 3, name, span)?;
+            let mut st = env.ta_state(key, || TaState::ThreeWindow {
+                a: VecDeque::with_capacity(SERIES_MAX),
+                b: VecDeque::with_capacity(SERIES_MAX),
+                c: VecDeque::with_capacity(SERIES_MAX),
+            });
+            if let TaState::ThreeWindow { a, b, c } = &mut *st {
+                let usd = hist_or_array(&args[0], a);
+                let commodities = hist_or_array(&args[1], b);
+                let yields = hist_or_array(&args[2], c);
+                if usd.is_empty() || commodities.is_empty() || yields.is_empty() {
+                    return Ok(Value::Float(0.0));
+                }
+                let usd_first = usd[0];
+                let usd_last = usd[usd.len() - 1];
+                let usd_change = if !usd_first.is_nan() && !usd_last.is_nan() && usd_first != 0.0 {
+                    -((usd_last - usd_first) / usd_first * 100.0)
+                } else {
+                    0.0
+                };
+                let comm_first = commodities[0];
+                let comm_last = commodities[commodities.len() - 1];
+                let comm_change =
+                    if !comm_first.is_nan() && !comm_last.is_nan() && comm_first != 0.0 {
+                        (comm_last - comm_first) / comm_first * 100.0
+                    } else {
+                        0.0
+                    };
+                let y_first = yields[0];
+                let y_last = yields[yields.len() - 1];
+                let yields_change = if !y_first.is_nan() && !y_last.is_nan() {
+                    y_last - y_first
+                } else {
+                    0.0
+                };
+                let pressure = usd_change * 0.3 + comm_change * 0.4 + yields_change * 0.3;
+                return Ok(to_value((pressure * 10.0).clamp(-100.0, 100.0)));
+            }
+            unreachable!()
+        }
+        // `ta.intelligent_strategy_synthesizer(trend, momentum, volatility,
+        // volume, market_condition, risk_profile)` — PYNE-parity meta-signal
+        // with its fixed recommendation/confidence/priority bands.
+        "intelligent_strategy_synthesizer" => {
+            let name = "ta.intelligent_strategy_synthesizer";
+            check_arity(args, 6, 6, name, span)?;
+            let market_condition = match &args[4] {
+                Value::Str(s) => s.as_ref(),
+                _ => "ranging",
+            };
+            let risk_profile = match &args[5] {
+                Value::Str(s) => s.as_ref(),
+                _ => "balanced",
+            };
+            let mut st = env.ta_state(key, || TaState::FourWindow {
+                a: VecDeque::with_capacity(SERIES_MAX),
+                b: VecDeque::with_capacity(SERIES_MAX),
+                c: VecDeque::with_capacity(SERIES_MAX),
+                d: VecDeque::with_capacity(SERIES_MAX),
+            });
+            if let TaState::FourWindow { a, b, c, d } = &mut *st {
+                let trend = hist_or_array(&args[0], a);
+                let momentum = hist_or_array(&args[1], b);
+                let volatility = hist_or_array(&args[2], c);
+                let volume = hist_or_array(&args[3], d);
+                let trend_avg = mean_or(&numeric_only(&trend), 0.0);
+                let momentum_avg = mean_or(&numeric_only(&momentum), 0.0);
+                let volatility_avg = mean_or(&numeric_only(&volatility), 0.5);
+                let volume_avg = mean_or(&numeric_only(&volume), 0.0);
+                let volatility_normalized = volatility_avg.clamp(0.0, 1.0);
+                let composite =
+                    (trend_avg * 0.4 + momentum_avg * 0.35 + volume_avg * 0.25).clamp(-1.0, 1.0);
+                let mut agreement_count = 0u32;
+                if trend_avg.abs() > 0.3 {
+                    agreement_count += 1;
+                }
+                if momentum_avg.abs() > 0.3 {
+                    agreement_count += 1;
+                }
+                if volume_avg.abs() > 0.3 {
+                    agreement_count += 1;
+                }
+                let base_confidence = agreement_count as f64 / 3.0;
+                let confidence_level =
+                    (base_confidence - volatility_normalized * 0.3).clamp(0.1, 0.99);
+                let recommendation = if composite > 0.6 {
+                    if risk_profile == "aggressive" {
+                        "aggressive_long"
+                    } else {
+                        "conservative_long"
+                    }
+                } else if composite > 0.2 {
+                    "conservative_long"
+                } else if composite < -0.6 {
+                    if risk_profile == "aggressive" {
+                        "aggressive_short"
+                    } else {
+                        "conservative_short"
+                    }
+                } else if composite < -0.2 {
+                    "conservative_short"
+                } else {
+                    "hold"
+                };
+                let risk_mult = if risk_profile == "conservative" {
+                    0.5
+                } else if risk_profile == "aggressive" {
+                    1.5
+                } else {
+                    1.0
+                };
+                let risk_level = volatility_normalized * 50.0 * risk_mult;
+                let abs_signal = composite.abs();
+                let expected_return = abs_signal * 3.0;
+                let holding_period = if volatility_normalized > 0.7 {
+                    "scalp"
+                } else if volatility_normalized > 0.5 {
+                    "day_trade"
+                } else if abs_signal > 0.5 {
+                    "swing"
+                } else {
+                    "position"
+                };
+                let stop_loss_priority = if recommendation == "aggressive_short"
+                    || recommendation == "conservative_short"
+                {
+                    -0.7
+                } else if recommendation == "aggressive_long"
+                    || recommendation == "conservative_long"
+                {
+                    -0.2
+                } else {
+                    -0.15
+                };
+                let take_profit_priority = if recommendation == "aggressive_long"
+                    || recommendation == "aggressive_short"
+                {
+                    1.5
+                } else if recommendation == "conservative_long"
+                    || recommendation == "conservative_short"
+                {
+                    1.0
+                } else {
+                    0.5
+                };
+                let regime_alignment = match market_condition {
+                    "trending_up" => {
+                        if composite > 0.0 {
+                            90.0
+                        } else if composite > -0.3 {
+                            60.0
+                        } else {
+                            30.0
+                        }
+                    }
+                    "trending_down" => {
+                        if composite < 0.0 {
+                            90.0
+                        } else if composite < 0.3 {
+                            60.0
+                        } else {
+                            30.0
+                        }
+                    }
+                    "ranging" => 50.0 + (1.0 - abs_signal) * 30.0,
+                    "volatile" => 30.0 + abs_signal * 40.0,
+                    _ => 40.0,
+                };
+                return Ok(dict(
+                    span,
+                    &[
+                        ("composite_signal", to_value(composite)),
+                        ("confidence_level", to_value(confidence_level)),
+                        ("strategy_recommendation", str_value(recommendation)),
+                        ("risk_level", to_value(risk_level.clamp(0.0, 100.0))),
+                        ("expected_return", to_value(expected_return)),
+                        ("holding_period", str_value(holding_period)),
+                        ("stop_loss_priority", Value::Float(stop_loss_priority)),
+                        ("take_profit_priority", Value::Float(take_profit_priority)),
+                        (
+                            "regime_alignment",
+                            to_value(regime_alignment.clamp(0.0, 100.0)),
+                        ),
+                    ],
+                ));
+            }
+            unreachable!()
+        }
+        // `ta.momentum_divergence(price, momentum_fast, momentum_slow)` —
+        // PYNE-parity last-two-sample divergence across two momentum legs.
+        "momentum_divergence" => {
+            let name = "ta.momentum_divergence";
+            check_arity(args, 3, 3, name, span)?;
+            let neutral = || {
+                dict(
+                    span,
+                    &[
+                        ("divergence_type", str_value("none")),
+                        ("strength", Value::Float(0.0)),
+                        ("bars_since", Value::Int(0)),
+                    ],
+                )
+            };
+            let mut st = env.ta_state(key, || TaState::ThreeWindow {
+                a: VecDeque::with_capacity(2),
+                b: VecDeque::with_capacity(2),
+                c: VecDeque::with_capacity(2),
+            });
+            if let TaState::ThreeWindow { a, b, c } = &mut *st {
+                let price = hist_or_array(&args[0], a);
+                let mom_fast = hist_or_array(&args[1], b);
+                let mom_slow = hist_or_array(&args[2], c);
+                if price.len() < 2 || mom_fast.len() < 2 || mom_slow.len() < 2 {
+                    return Ok(neutral());
+                }
+                let price_vals = numeric_only(&last_n(&price, 2));
+                let mf_vals = numeric_only(&last_n(&mom_fast, 2));
+                let ms_vals = numeric_only(&last_n(&mom_slow, 2));
+                if price_vals.len() < 2 || mf_vals.len() < 2 || ms_vals.len() < 2 {
+                    return Ok(neutral());
+                }
+                let price_lower = price_vals[1] < price_vals[0];
+                let mf_higher = mf_vals[1] > mf_vals[0];
+                let ms_higher = ms_vals[1] > ms_vals[0];
+                let bullish = price_lower && mf_higher && ms_higher;
+                let bearish = !price_lower && !mf_higher && !ms_higher;
+                let div_type = if bullish {
+                    "bullish"
+                } else if bearish {
+                    "bearish"
+                } else {
+                    "none"
+                };
+                let strength = ((mf_vals[1] - mf_vals[0]).abs() / 100.0).min(1.0);
+                return Ok(dict(
+                    span,
+                    &[
+                        ("divergence_type", str_value(div_type)),
+                        ("strength", to_value(strength)),
+                        ("bars_since", Value::Int(1)),
+                    ],
+                ));
+            }
+            unreachable!()
+        }
+        // `ta.multi_timeframe_signal(sig_short, sig_mid, sig_long, w_short,
+        // w_mid, w_long)` — PYNE-parity weighted alignment across timeframes.
+        "multi_timeframe_signal" => {
+            let name = "ta.multi_timeframe_signal";
+            check_arity(args, 6, 6, name, span)?;
+            let sig_short = scalar_or(&args[0], 0.0);
+            let sig_mid = scalar_or(&args[1], 0.0);
+            let sig_long = scalar_or(&args[2], 0.0);
+            let w_short = scalar_or(&args[3], 0.33);
+            let w_mid = scalar_or(&args[4], 0.33);
+            let w_long = scalar_or(&args[5], 0.34);
+            let combined =
+                (sig_short * w_short + sig_mid * w_mid + sig_long * w_long).clamp(-1.0, 1.0);
+            // PYNE's nested branch table collapses to: all three the same
+            // sign -> 3, any same-sign pair -> 2, otherwise 0. A value cannot
+            // be both positive and negative, so the counts are exclusive.
+            let positive = [sig_short > 0.0, sig_mid > 0.0, sig_long > 0.0]
+                .iter()
+                .filter(|b| **b)
+                .count();
+            let negative = [sig_short < 0.0, sig_mid < 0.0, sig_long < 0.0]
+                .iter()
+                .filter(|b| **b)
+                .count();
+            let agreement = if positive == 3 || negative == 3 {
+                3
+            } else if positive == 2 || negative == 2 {
+                2
+            } else {
+                0
+            };
+            let alignment_quality = agreement as f64 / 3.0 * 100.0;
+            Ok(dict(
+                span,
+                &[
+                    ("combined_signal", to_value(combined)),
+                    ("signal_agreement", Value::Int(agreement)),
+                    ("alignment_quality", to_value(alignment_quality)),
+                ],
+            ))
+        }
+        // `ta.signal_confluence(signals)` — PYNE-parity count of non-zero
+        // numeric map values and their bullish/bearish majority.
+        "signal_confluence" => {
+            let name = "ta.signal_confluence";
+            check_arity(args, 1, 1, name, span)?;
+            let (signal_count, bullish, bearish, total) = match &args[0] {
+                Value::Map(m) => {
+                    let map = m.borrow();
+                    let values = map.values();
+                    let total = values.len();
+                    let mut signal_count = 0usize;
+                    let mut bullish = 0usize;
+                    let mut bearish = 0usize;
+                    for value in &values {
+                        let x = src_val(value);
+                        if x.is_nan() {
+                            continue;
+                        }
+                        if x > 0.0 {
+                            bullish += 1;
+                            signal_count += 1;
+                        } else if x < 0.0 {
+                            bearish += 1;
+                            signal_count += 1;
+                        }
+                    }
+                    (signal_count, bullish, bearish, total)
+                }
+                _ => (0, 0, 0, 0),
+            };
+            let total = if total > 0 { total } else { 1 };
+            let confluence_level = signal_count as f64 / total as f64;
+            let primary = if bullish > bearish {
+                "buy"
+            } else if bearish > bullish {
+                "sell"
+            } else {
+                "neutral"
+            };
+            Ok(dict(
+                span,
+                &[
+                    ("signal_count", Value::Int(signal_count as i64)),
+                    ("confluence_level", to_value(confluence_level)),
+                    ("primary_signal", str_value(primary)),
+                ],
+            ))
+        }
+        // `ta.spread_analysis(bid, ask, period)` — PYNE-parity bid/ask spread
+        // average, percent of the current mid and increasing/decreasing trend.
+        "spread_analysis" => {
+            let name = "ta.spread_analysis";
+            check_arity(args, 3, 3, name, span)?;
+            let period = int_any(args, 2, name, span)?;
+            let default = || {
+                dict(
+                    span,
+                    &[
+                        ("avg_spread", Value::Float(0.0)),
+                        ("spread_percent", Value::Float(0.0)),
+                        ("spread_trend", str_value("stable")),
+                    ],
+                )
+            };
+            if period < 1 || period as usize > SERIES_MAX {
+                return Ok(default());
+            }
+            let n = period as usize;
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(n),
+                b: VecDeque::with_capacity(n),
+            });
+            if let TaState::TwoWindow {
+                a: bid_ring,
+                b: ask_ring,
+            } = &mut *st
+            {
+                let bid_hist = hist_or_array(&args[0], bid_ring);
+                let ask_hist = hist_or_array(&args[1], ask_ring);
+                if bid_hist.len() < n || ask_hist.len() < n {
+                    return Ok(default());
+                }
+                let bid_window = last_n(&bid_hist, n);
+                let ask_window = last_n(&ask_hist, n);
+                let mut spreads = Vec::new();
+                for (b, a) in bid_window.iter().zip(ask_window.iter()) {
+                    if !b.is_nan() && !a.is_nan() && *a > *b && *b > 0.0 {
+                        spreads.push(*a - *b);
+                    }
+                }
+                if spreads.is_empty() {
+                    return Ok(default());
+                }
+                let avg_spread = spreads.iter().sum::<f64>() / spreads.len() as f64;
+                let last_bid = bid_window[n - 1];
+                let last_ask = ask_window[n - 1];
+                let mid = if last_bid.is_nan() || last_ask.is_nan() {
+                    100.0
+                } else {
+                    (last_ask + last_bid) / 2.0
+                };
+                let spread_percent = if mid > 0.0 {
+                    avg_spread / mid * 100.0
+                } else {
+                    0.0
+                };
+                let trend = if spreads.len() >= 2 {
+                    let first = spreads[0];
+                    let last = spreads[spreads.len() - 1];
+                    if last > first * 1.1 {
+                        "increasing"
+                    } else if last < first * 0.9 {
+                        "decreasing"
+                    } else {
+                        "stable"
+                    }
+                } else {
+                    "stable"
+                };
+                return Ok(dict(
+                    span,
+                    &[
+                        ("avg_spread", to_value(avg_spread)),
+                        ("spread_percent", to_value(spread_percent)),
+                        ("spread_trend", str_value(trend)),
+                    ],
+                ));
+            }
+            unreachable!()
+        }
+        // `ta.volume_profile_high(price, volume)` — PYNE-parity POC price: the
+        // price at the first strictly-highest numeric volume in the history.
+        "volume_profile_high" => {
+            let name = "ta.volume_profile_high";
+            check_arity(args, 2, 2, name, span)?;
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(SERIES_MAX),
+                b: VecDeque::with_capacity(SERIES_MAX),
+            });
+            if let TaState::TwoWindow {
+                a: price_ring,
+                b: volume_ring,
+            } = &mut *st
+            {
+                let prices = hist_or_array(&args[0], price_ring);
+                let volumes = hist_or_array(&args[1], volume_ring);
+                if prices.is_empty() || volumes.is_empty() || prices.len() != volumes.len() {
+                    return Ok(Value::Float(0.0));
+                }
+                let mut max_volume = 0.0;
+                let mut max_price = 0.0;
+                for (p, v) in prices.iter().zip(volumes.iter()) {
+                    if !v.is_nan() && *v > max_volume {
+                        max_volume = *v;
+                        max_price = if p.is_nan() { 0.0 } else { *p };
+                    }
+                }
+                return Ok(to_value(max_price));
+            }
+            unreachable!()
+        }
+        // `ta.volume_profile_low(close, volume, period, levels)` — PYNE-parity
+        // LVN price: lower edge of the lowest-volume bucket over `period`.
+        "volume_profile_low" => {
+            let name = "ta.volume_profile_low";
+            check_arity(args, 4, 4, name, span)?;
+            let period = int_any(args, 2, name, span)?;
+            let levels = int_any(args, 3, name, span)?;
+            let cap = if period >= 1 {
+                (period as usize).min(SERIES_MAX)
+            } else {
+                SERIES_MAX
+            };
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(cap),
+                b: VecDeque::with_capacity(cap),
+            });
+            if let TaState::TwoWindow {
+                a: close_ring,
+                b: volume_ring,
+            } = &mut *st
+            {
+                let closes = hist_or_array(&args[0], close_ring);
+                let volumes = hist_or_array(&args[1], volume_ring);
+                let default = || {
+                    if closes.is_empty() {
+                        Value::Float(100.0)
+                    } else {
+                        to_value(closes[closes.len() - 1])
+                    }
+                };
+                if period < 1
+                    || levels < 1
+                    || period as usize > SERIES_MAX
+                    || closes.len() < period as usize
+                {
+                    return Ok(default());
+                }
+                let n = period as usize;
+                let levels = levels as usize;
+                let closes = last_n(&closes, n);
+                let volumes = last_n(&volumes, n);
+                if volumes.len() < n {
+                    return Ok(default());
+                }
+                let data: Vec<(f64, f64)> = closes
+                    .iter()
+                    .zip(volumes.iter())
+                    .filter(|(p, v)| !p.is_nan() && !v.is_nan())
+                    .map(|(p, v)| (*p, *v))
+                    .collect();
+                if data.is_empty() {
+                    return Ok(default());
+                }
+                let min_price = data.iter().map(|(p, _)| *p).fold(f64::INFINITY, f64::min);
+                let max_price = data
+                    .iter()
+                    .map(|(p, _)| *p)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                if min_price == max_price {
+                    return Ok(to_value(min_price));
+                }
+                let bucket_size = (max_price - min_price) / levels as f64;
+                let mut buckets = vec![0.0; levels];
+                for (price, volume) in &data {
+                    let idx = (((price - min_price) / bucket_size) as usize).min(levels - 1);
+                    buckets[idx] += volume;
+                }
+                let mut min_idx = 0;
+                for (i, v) in buckets.iter().enumerate().skip(1) {
+                    if *v < buckets[min_idx] {
+                        min_idx = i;
+                    }
+                }
+                return Ok(to_value(min_price + min_idx as f64 * bucket_size));
+            }
+            unreachable!()
+        }
+        // `ta.volume_weighted_momentum(series, volume, length)` — PYNE-parity
+        // `sum(Δprice * volume) / sum(volume)`; short window or na price -> na,
+        // na volume counts as 0, zero volume sum -> 0.0.
+        "volume_weighted_momentum" => {
+            let name = "ta.volume_weighted_momentum";
+            check_arity(args, 3, 3, name, span)?;
+            let length = int_any(args, 2, name, span)?;
+            if length < 1 || length as usize > SERIES_MAX {
+                return Ok(Value::Na);
+            }
+            let n = length as usize;
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(n + 1),
+                b: VecDeque::with_capacity(n),
+            });
+            if let TaState::TwoWindow {
+                a: price_ring,
+                b: volume_ring,
+            } = &mut *st
+            {
+                push_window(price_ring, last_sample(&args[0]), n + 1);
+                push_window(volume_ring, last_sample(&args[1]), n);
+                if volume_ring.len() < n {
+                    return Ok(Value::Na);
+                }
+                let prices: Vec<f64> = price_ring.iter().copied().collect();
+                let volumes: Vec<f64> = volume_ring.iter().copied().collect();
+                let mut momentum_sum = 0.0;
+                let mut volume_sum = 0.0;
+                for i in 0..n {
+                    let end = prices.len() - 1 - i;
+                    if end == 0 {
+                        break;
+                    }
+                    let current = prices[end];
+                    let previous = prices[end - 1];
+                    if current.is_nan() || previous.is_nan() {
+                        return Ok(Value::Na);
+                    }
+                    let vol = volumes[volumes.len() - 1 - i];
+                    let vol = if vol.is_nan() { 0.0 } else { vol };
+                    momentum_sum += (current - previous) * vol;
+                    volume_sum += vol;
+                }
+                return Ok(if volume_sum > 0.0 {
+                    to_value(momentum_sum / volume_sum)
+                } else {
+                    Value::Float(0.0)
+                });
+            }
+            unreachable!()
+        }
         other => Err(EvalError::at(
             span,
             format!(
@@ -5531,6 +6451,51 @@ fn numeric_vec(v: &Value) -> Vec<f64> {
     match v {
         Value::Array(items) => items.borrow().iter().map(src_val).collect(),
         other => vec![src_val(other)],
+    }
+}
+
+/// PYNE `_SERIES_MAX`: handler helpers cap a materialized history at 256
+/// samples, so a list-taking extension handler's per-call-site ring is capped
+/// the same way.
+const SERIES_MAX: usize = 256;
+
+/// Effective history for a list-taking extension handler: an array argument is
+/// used as-is (capped at [`SERIES_MAX`]), a series/scalar is appended to the
+/// call site's ring and the ring is returned. Mirrors the bare legacy
+/// `hist_or_array` helper so `ta.*` and the bare aliases agree.
+fn hist_or_array(arg: &Value, ring: &mut VecDeque<f64>) -> Vec<f64> {
+    match arg {
+        Value::Array(items) => {
+            let all: Vec<f64> = items.borrow().iter().map(src_val).collect();
+            let start = all.len().saturating_sub(SERIES_MAX);
+            all[start..].to_vec()
+        }
+        other => {
+            push_window(ring, src_val(other), SERIES_MAX);
+            ring.iter().copied().collect()
+        }
+    }
+}
+
+/// The last `n` samples of a history (`n` larger than the history → all).
+fn last_n(values: &[f64], n: usize) -> Vec<f64> {
+    let start = values.len().saturating_sub(n);
+    values[start..].to_vec()
+}
+
+/// The numeric samples of a history (`na` slots dropped), PYNE's
+/// `[x for x in xs if isinstance(x, (int, float))]`.
+fn numeric_only(values: &[f64]) -> Vec<f64> {
+    values.iter().copied().filter(|v| !v.is_nan()).collect()
+}
+
+/// Mean of `values`, or `default` for an empty slice (PYNE
+/// `sum(xs) / len(xs) if xs else default`).
+fn mean_or(values: &[f64], default: f64) -> f64 {
+    if values.is_empty() {
+        default
+    } else {
+        values.iter().sum::<f64>() / values.len() as f64
     }
 }
 
