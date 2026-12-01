@@ -862,7 +862,7 @@ fn typed_new_wrong_initial_type_errors() {
 #[test]
 fn typed_new_unknown_members_still_error() {
     assert_err("array.new_foo()\n", "unknown member");
-    assert_err("array.new_label()\n", "unknown member");
+    assert_err("array.new_double()\n", "unknown member");
 }
 
 #[test]

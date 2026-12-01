@@ -776,12 +776,7 @@ table.cell_get_text(t, 0, 0)
 
 #[test]
 fn unknown_member_errors_both_engines() {
-    for bad in [
-        "table.bogus",
-        "table.merge_cells",
-        "table.all",
-        "table.copy",
-    ] {
+    for bad in ["table.bogus", "table.copy"] {
         let err = run_err(&format!("{bad}\n"));
         assert!(err.message.contains("unknown member"), "{bad}: {err}");
         let src = parse(&format!("{bad}\n")).unwrap();

@@ -864,6 +864,11 @@ const TA_FNS: &[&str] = crate::eval::ta::TA_MEMBERS;
 const LINE_FNS: &[&str] = &[
     "new",
     "delete",
+    "copy",
+    "all",
+    "fill",
+    "set_first_point",
+    "set_second_point",
     "set_x1",
     "set_y1",
     "set_x2",
@@ -884,6 +889,9 @@ const LINE_FNS: &[&str] = &[
 const LABEL_FNS: &[&str] = &[
     "new",
     "delete",
+    "copy",
+    "all",
+    "set_point",
     "set_xy",
     "set_x",
     "set_y",
@@ -911,6 +919,8 @@ const LABEL_FNS: &[&str] = &[
 const TABLE_FNS: &[&str] = &[
     "new",
     "delete",
+    "all",
+    "merge_cells",
     "cell",
     "clear",
     "cell_set_text",
@@ -1104,11 +1114,10 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "time",
         "timeframe",
     ];
-    // Scalar typed constructors (`array.new_float` …) plus the CamelCase
-    // spellings PYNE accepts (`array.newfloat` …). Drawing/object-typed
-    // constructors (label/line/box/table/…) are deliberately not exposed:
-    // this engine has no drawing-object model, so they error as unknown
-    // members instead of returning a fake array.
+    // Scalar typed constructors (`array.new_float` …), the drawing/object
+    // typed constructors (`array.new_line` …; 38c) plus the CamelCase
+    // spellings PYNE accepts (`array.newfloat` …). `array.new<chart.point>`
+    // is the nested `array.new_chart` namespace, resolved separately below.
     const ARRAY_FNS: &[&str] = &[
         "new",
         "from",
@@ -1160,11 +1169,23 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "new_bool",
         "new_string",
         "new_color",
+        "new_line",
+        "new_box",
+        "new_label",
+        "new_table",
+        "new_linefill",
+        "new_polyline",
         "newfloat",
         "newint",
         "newbool",
         "newstring",
         "newcolor",
+        "newline",
+        "newbox",
+        "newlabel",
+        "newtable",
+        "newlinefill",
+        "newpolyline",
     ];
     match ns {
         "math" => {
@@ -1181,8 +1202,18 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "input" if INPUT_FNS.contains(&member) => {
             return Ok(Value::Builtin(builtin_tag("input", member)));
         }
-        "array" if ARRAY_FNS.contains(&member) => {
-            return Ok(Value::Builtin(builtin_tag("array", member)));
+        "array" => {
+            // `array.new<chart.point>` surfaces as the nested namespace
+            // `array.new_chart`; its only member is `point`.
+            if member == "new_chart" {
+                return Ok(Value::Namespace("array.new_chart"));
+            }
+            if ARRAY_FNS.contains(&member) {
+                return Ok(Value::Builtin(builtin_tag("array", member)));
+            }
+        }
+        "array.new_chart" if member == "point" => {
+            return Ok(Value::Builtin("array.new_chart.point"));
         }
         "matrix" => {
             if let Some((_, tag)) = super::matrix::MEMBERS.iter().find(|(m, _)| *m == member) {
@@ -1896,6 +1927,12 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("array", "new_bool") | ("array", "newbool") => "array.new_bool",
         ("array", "new_string") | ("array", "newstring") => "array.new_string",
         ("array", "new_color") | ("array", "newcolor") => "array.new_color",
+        ("array", "new_line") | ("array", "newline") => "array.new_line",
+        ("array", "new_box") | ("array", "newbox") => "array.new_box",
+        ("array", "new_label") | ("array", "newlabel") => "array.new_label",
+        ("array", "new_table") | ("array", "newtable") => "array.new_table",
+        ("array", "new_linefill") | ("array", "newlinefill") => "array.new_linefill",
+        ("array", "new_polyline") | ("array", "newpolyline") => "array.new_polyline",
         ("array", "from") => "array.from",
         ("array", "size") => "array.size",
         ("array", "get") => "array.get",
@@ -2144,6 +2181,55 @@ const ARRAY_SPECS: &[(&str, &[ParamSpec])] = &[
     ),
     (
         "array.new_color",
+        &[
+            p("size", OptKind::Any, false),
+            p("initial_value", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.new_line",
+        &[
+            p("size", OptKind::Any, false),
+            p("initial_value", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.new_box",
+        &[
+            p("size", OptKind::Any, false),
+            p("initial_value", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.new_label",
+        &[
+            p("size", OptKind::Any, false),
+            p("initial_value", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.new_table",
+        &[
+            p("size", OptKind::Any, false),
+            p("initial_value", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.new_linefill",
+        &[
+            p("size", OptKind::Any, false),
+            p("initial_value", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.new_polyline",
+        &[
+            p("size", OptKind::Any, false),
+            p("initial_value", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.new_chart.point",
         &[
             p("size", OptKind::Any, false),
             p("initial_value", OptKind::Any, false),
@@ -3148,6 +3234,31 @@ pub fn call_builtin(
                 match args.get(1) {
                     Some(v) => coerce_array_initial(v, kind, tag, span)?,
                     None => Value::Na, // SoT: `initial = args[1] if len(args) > 1 else None`
+                }
+            };
+            Ok(make_array(vec![init; size]))
+        }
+        // Drawing/object-typed constructors (38c): an array of `size` copies
+        // of `initial_value` (default `na`). `line`/`label`/`table` handles
+        // are plain `Int`s in this engine, so those three accept any `Int`
+        // (the handle discipline is enforced by the setters, not here);
+        // `box`/`linefill`/`polyline`/`chart.point` carry distinct value
+        // kinds and are validated. `na`/0 size yields an empty array and
+        // ignores `initial` (PYNE `[initial] * 0 == []`).
+        "array.new_line"
+        | "array.new_box"
+        | "array.new_label"
+        | "array.new_table"
+        | "array.new_linefill"
+        | "array.new_polyline"
+        | "array.new_chart.point" => {
+            let size = array_new_size(args, tag, span)?;
+            let init = if size == 0 {
+                Value::Na
+            } else {
+                match args.get(1) {
+                    Some(v) => coerce_drawing_initial(v, tag, span)?,
+                    None => Value::Na,
                 }
             };
             Ok(make_array(vec![init; size]))
@@ -4570,6 +4681,42 @@ fn coerce_array_initial(
                 super::type_name(v)
             ),
         )),
+    }
+}
+
+/// Validate the drawing-typed constructor `initial` argument (38c).
+///
+/// `na` is accepted for every kind and a `Series` initial is stored as-is
+/// (consistent with the scalar constructors). `line`/`label`/`table`
+/// handles are plain `Int`s in this engine, so those accept any `Int`;
+/// `box`/`linefill`/`polyline`/`chart.point` carry distinct value kinds and
+/// must match.
+fn coerce_drawing_initial(v: &Value, tag: &str, span: Span) -> Result<Value, EvalError> {
+    if matches!(v, Value::Series(_)) {
+        return Ok(v.clone());
+    }
+    if is_na_value(v) {
+        return Ok(Value::Na);
+    }
+    let (ok, expected) = match tag {
+        "array.new_box" => (matches!(v, Value::Box(_)), "a box (or na)"),
+        "array.new_linefill" => (matches!(v, Value::Linefill(_)), "a linefill (or na)"),
+        "array.new_polyline" => (matches!(v, Value::Polyline(_)), "a polyline (or na)"),
+        "array.new_chart.point" => (matches!(v, Value::ChartPoint(_)), "a chart.point (or na)"),
+        // line/label/table handles are `Int`s; no distinct value kind.
+        _ => (matches!(v, Value::Int(_)), "an int handle (or na)"),
+    };
+    if ok {
+        Ok(v.clone())
+    } else {
+        Err(EvalError::at(
+            span,
+            format!(
+                "{tag} initial_value: expected {}, got {}",
+                expected,
+                super::type_name(v)
+            ),
+        ))
     }
 }
 

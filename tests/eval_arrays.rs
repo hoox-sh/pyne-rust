@@ -1006,12 +1006,7 @@ fn typed_constructors_camelcase_aliases() {
 
 #[test]
 fn unknown_array_new_members_still_error() {
-    for src in [
-        "array.new_foo()\n",
-        "array.new_double()\n",
-        "array.new_label()\n",
-        "array.new_table()\n",
-    ] {
+    for src in ["array.new_foo()\n", "array.new_double()\n"] {
         let err = run_err(src);
         assert!(err.message.contains("unknown member"), "{src}: {err}");
     }

@@ -476,7 +476,10 @@ fn unknown_constant_members_error() {
         "a = label.frobnicate\n",
         "unknown member `label.frobnicate`",
     );
-    expect_err("a = label.copy\n", "unknown member `label.copy`");
+    expect_err(
+        "a = label.bogus_member\n",
+        "unknown member `label.bogus_member`",
+    );
 }
 
 // ──────────────────────────── argument validation

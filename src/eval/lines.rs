@@ -29,10 +29,10 @@
 //!   at call time (PYNE `_snapshot_scalar`), never stored as live series.
 //! - **No GC cap**: PYNE marks the oldest lines deleted past
 //!   `max_lines_count`; there is no declaration-driven cap here — every
-//!   `line.new` is recorded. `line.copy`, `line.all`, `line.set_first_point`,
-//!   `line.set_second_point` (needs `chart.point.*`, which this engine does
-//!   not have) and `force_overlay` are not implemented; calling them yields
-//!   the unknown-member error listing the supported surface.
+//!   `line.new` is recorded. `line.copy` (38c) appends an independent copy;
+//!   `line.all` (38c) returns the live handles; `line.set_first_point`/
+//!   `line.set_second_point` (38c) read `chart.point` values; `line.fill` is
+//!   the PYNE alias of `linefill.new`. `force_overlay` is still not exposed.
 //! - **Deleted lines keep their record** with `deleted: true` (PYNE stops
 //!   exporting them; we keep them so hosts see the full lifecycle).
 //! - **Validated constants**: `xloc` (`"bar_index"`/`"bar_time"`), `extend`
@@ -46,10 +46,12 @@
 //! place (`updated_bar` records the bar of the last mutation).
 
 use super::args::{p, parse_args, OptKind, ParamSpec};
+use super::chart_points::ChartPoint;
 use super::plots::handle_int;
 use super::{BarSession, Env, EvalError, Value};
 use crate::eval::type_name;
 use crate::lexer::Span;
+use std::rc::Rc;
 
 /// One recorded line (`line.new` + in-place `set_*`/`delete` updates).
 /// `#[derive(PartialEq)]` works because [`Value`] is `PartialEq`; records
@@ -100,6 +102,7 @@ const NEW: &[ParamSpec] = &[
 ];
 const ID_ONLY: &[ParamSpec] = &[p("id", OptKind::Any, true)];
 const GET_PRICE: &[ParamSpec] = &[p("id", OptKind::Any, true), p("x", OptKind::Any, true)];
+const SET_POINT: &[ParamSpec] = &[p("id", OptKind::Any, true), p("point", OptKind::Any, true)];
 const SET_XY: &[ParamSpec] = &[
     p("id", OptKind::Any, true),
     p("x", OptKind::Any, true),
@@ -335,6 +338,120 @@ fn line_delete(
     let idx = resolve(&s, &id, "line.delete", span)?;
     s.lines[idx].deleted = true;
     s.lines[idx].updated_bar = bar;
+    Ok(Value::Na)
+}
+
+/// `line.copy(id)` (38c): append an independent copy of the line's geometry
+/// and style fields (PYNE `_handle_line_copy`), returning the new handle.
+fn line_copy(
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+) -> Result<Value, EvalError> {
+    let (args, named) = parse_args("line.copy", ID_ONLY, args, named, span)?;
+    let id = bound(&args, &named, 0, "id").expect("required").clone();
+    let bar = env.bar_index();
+    let sess = ensure_session(env);
+    let mut s = sess.borrow_mut();
+    let idx = resolve(&s, &id, "line.copy", span)?;
+    let src = s.lines[idx].clone();
+    let handle = s.lines.len();
+    s.lines.push(LineRecord {
+        handle,
+        bar,
+        updated_bar: bar,
+        x1: src.x1,
+        y1: src.y1,
+        x2: src.x2,
+        y2: src.y2,
+        xloc: src.xloc,
+        extend: src.extend,
+        color: src.color,
+        style: src.style,
+        width: src.width,
+        deleted: false,
+    });
+    Ok(Value::Int(handle as i64))
+}
+
+/// `line.all()` (38c): an array of the run's live line handles, in creation
+/// order. Deleted lines are excluded (PYNE `_active`); the array is a
+/// snapshot.
+fn line_all(
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+) -> Result<Value, EvalError> {
+    parse_args("line.all", &[], args, named, span)?;
+    let sess = ensure_session(env);
+    let s = sess.borrow();
+    let handles: Vec<Value> = s
+        .lines
+        .iter()
+        .filter(|rec| !rec.deleted)
+        .map(|rec| Value::Int(rec.handle as i64))
+        .collect();
+    Ok(Value::Array(Rc::new(std::cell::RefCell::new(handles))))
+}
+
+/// Resolve a `chart.point` argument for the point setters (38c).
+fn point_arg(v: Value, fname: &str, name: &str, span: Span) -> Result<Rc<ChartPoint>, EvalError> {
+    match snapshot(v) {
+        Value::ChartPoint(p) => Ok(p),
+        other => Err(EvalError::at(
+            span,
+            format!(
+                "`{fname}` argument `{name}` must be a chart.point, got {}",
+                type_name(&other)
+            ),
+        )),
+    }
+}
+
+/// `line.set_first_point(id, point)` / `line.set_second_point(id, point)`
+/// (38c): x from the point per the line's `xloc` (`bar_index` → `index`,
+/// `bar_time` → `time`), y from `point.price`. Same rule as the box point
+/// setters; PYNE ignores `xloc` and falls back index → time.
+fn set_point(
+    first: bool,
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+    fname: &'static str,
+) -> Result<Value, EvalError> {
+    let (args, named) = parse_args(fname, SET_POINT, args, named, span)?;
+    let point = point_arg(
+        bound(&args, &named, 1, "point").expect("required").clone(),
+        fname,
+        "point",
+        span,
+    )?;
+    let sess = ensure_session(env);
+    let bar = env.bar_index();
+    let mut s = sess.borrow_mut();
+    let idx = resolve(
+        &s,
+        bound(&args, &named, 0, "id").expect("required"),
+        fname,
+        span,
+    )?;
+    let rec = &mut s.lines[idx];
+    let x = if rec.xloc == "bar_time" {
+        point.time.clone()
+    } else {
+        point.index.clone()
+    };
+    if first {
+        rec.x1 = x;
+        rec.y1 = point.price.clone();
+    } else {
+        rec.x2 = x;
+        rec.y2 = point.price.clone();
+    }
+    rec.updated_bar = bar;
     Ok(Value::Na)
 }
 
@@ -582,6 +699,14 @@ pub fn call(
     match tag {
         "line.new" => line_new(args, named, span, env),
         "line.delete" => line_delete(args, named, span, env),
+        "line.copy" => line_copy(args, named, span, env),
+        "line.all" => line_all(args, named, span, env),
+        // PYNE maps `line.fill` onto the `linefill.new` handler.
+        "line.fill" => super::linefills::call("linefill.new", args, named, span, env),
+        "line.set_first_point" => set_point(true, args, named, span, env, "line.set_first_point"),
+        "line.set_second_point" => {
+            set_point(false, args, named, span, env, "line.set_second_point")
+        }
         "line.set_x1" => set_coord(0, "x1", args, named, span, env, "line.set_x1"),
         "line.set_y1" => set_coord(1, "y1", args, named, span, env, "line.set_y1"),
         "line.set_x2" => set_coord(2, "x2", args, named, span, env, "line.set_x2"),

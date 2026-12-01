@@ -87,7 +87,7 @@ pub use lines::LineRecord;
 pub use plots::{ExportKind, ExportRecord, LibraryInfo, PlotKind, PlotRecord};
 pub use polylines::PolylineRecord;
 pub use strategy::{StrategyResult, StrategyTrade};
-pub use tables::{CellRecord, TableRecord};
+pub use tables::{CellRecord, MergeRange, TableRecord};
 
 /// One bar of series history. Ints stay ints and bools stay bools all the
 /// way through the buffer, so `x[1]` on an int/bool series reads back the

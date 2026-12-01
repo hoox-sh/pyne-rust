@@ -64,10 +64,12 @@
 //! place (`updated_bar` records the bar of the last mutation).
 
 use super::args::{p, parse_args, OptKind, ParamSpec};
+use super::chart_points::ChartPoint;
 use super::plots::handle_int;
 use super::{BarSession, Env, EvalError, Value};
 use crate::eval::type_name;
 use crate::lexer::Span;
+use std::rc::Rc;
 
 /// One recorded label (`label.new` + in-place `set_*`/`delete` updates).
 /// `#[derive(PartialEq)]` works because [`Value`] is `PartialEq`; records
@@ -173,6 +175,7 @@ const NEW: &[ParamSpec] = &[
     p("force_overlay", OptKind::Bool, false),
 ];
 const ID_ONLY: &[ParamSpec] = &[p("id", OptKind::Any, true)];
+const SET_POINT: &[ParamSpec] = &[p("id", OptKind::Any, true), p("point", OptKind::Any, true)];
 const SET_XY: &[ParamSpec] = &[
     p("id", OptKind::Any, true),
     p("x", OptKind::Any, true),
@@ -512,6 +515,121 @@ fn label_delete(
     Ok(Value::Na)
 }
 
+/// `label.copy(id)` (38c): append an independent copy of every label field
+/// (PYNE `_handle_label_copy`), returning the new handle.
+fn label_copy(
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+) -> Result<Value, EvalError> {
+    let (args, named) = parse_args("label.copy", ID_ONLY, args, named, span)?;
+    let id = bound(&args, &named, 0, "id").expect("required").clone();
+    let bar = env.bar_index();
+    let sess = ensure_session(env);
+    let mut s = sess.borrow_mut();
+    let idx = resolve(&s, &id, "label.copy", span)?;
+    let src = s.labels[idx].clone();
+    let handle = s.labels.len();
+    s.labels.push(LabelRecord {
+        handle,
+        bar,
+        updated_bar: bar,
+        x: src.x,
+        y: src.y,
+        text: src.text,
+        xloc: src.xloc,
+        yloc: src.yloc,
+        color: src.color,
+        style: src.style,
+        textcolor: src.textcolor,
+        size: src.size,
+        textalign: src.textalign,
+        textvalign: src.textvalign,
+        text_font_family: src.text_font_family,
+        text_formatting: src.text_formatting,
+        border_color: src.border_color,
+        border_width: src.border_width,
+        border_style: src.border_style,
+        tooltip: src.tooltip,
+        force_overlay: src.force_overlay,
+        deleted: false,
+    });
+    Ok(Value::Int(handle as i64))
+}
+
+/// `label.all()` (38c): an array of the run's live label handles, in
+/// creation order. Deleted labels are excluded (PYNE `_active`).
+fn label_all(
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+) -> Result<Value, EvalError> {
+    parse_args("label.all", &[], args, named, span)?;
+    let sess = ensure_session(env);
+    let s = sess.borrow();
+    let handles: Vec<Value> = s
+        .labels
+        .iter()
+        .filter(|rec| !rec.deleted)
+        .map(|rec| Value::Int(rec.handle as i64))
+        .collect();
+    Ok(Value::Array(Rc::new(std::cell::RefCell::new(handles))))
+}
+
+/// Resolve a `chart.point` argument for `label.set_point` (38c).
+fn point_arg(v: Value, fname: &str, name: &str, span: Span) -> Result<Rc<ChartPoint>, EvalError> {
+    match snapshot(v) {
+        Value::ChartPoint(p) => Ok(p),
+        other => Err(EvalError::at(
+            span,
+            format!(
+                "`{fname}` argument `{name}` must be a chart.point, got {}",
+                type_name(&other)
+            ),
+        )),
+    }
+}
+
+/// `label.set_point(id, point)` (38c): x from the point per the label's
+/// `xloc` (`bar_index` → `index`, `bar_time` → `time`), y from
+/// `point.price`. Same rule as the box point setters; PYNE ignores `xloc`
+/// and falls back index → time.
+fn label_set_point(
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+) -> Result<Value, EvalError> {
+    let (args, named) = parse_args("label.set_point", SET_POINT, args, named, span)?;
+    let point = point_arg(
+        bound(&args, &named, 1, "point").expect("required").clone(),
+        "label.set_point",
+        "point",
+        span,
+    )?;
+    let sess = ensure_session(env);
+    let bar = env.bar_index();
+    let mut s = sess.borrow_mut();
+    let idx = resolve(
+        &s,
+        bound(&args, &named, 0, "id").expect("required"),
+        "label.set_point",
+        span,
+    )?;
+    let rec = &mut s.labels[idx];
+    let x = if rec.xloc == "bar_time" {
+        point.time.clone()
+    } else {
+        point.index.clone()
+    };
+    rec.x = x;
+    rec.y = point.price.clone();
+    rec.updated_bar = bar;
+    Ok(Value::Na)
+}
+
 /// Shared shape for `set_x`/`set_y`.
 fn set_coord(
     which: usize,
@@ -816,6 +934,9 @@ pub fn call(
     match tag {
         "label.new" => label_new(args, named, span, env),
         "label.delete" => label_delete(args, named, span, env),
+        "label.copy" => label_copy(args, named, span, env),
+        "label.all" => label_all(args, named, span, env),
+        "label.set_point" => label_set_point(args, named, span, env),
         "label.set_xy" => set_xy(args, named, span, env),
         "label.set_x" => set_coord(0, "x", args, named, span, env, "label.set_x"),
         "label.set_y" => set_coord(1, "y", args, named, span, env, "label.set_y"),

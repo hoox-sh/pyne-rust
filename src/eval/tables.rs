@@ -38,9 +38,10 @@
 //!   at call time (PYNE `_snapshot_scalar`), never stored as live series.
 //! - **No GC cap**: PYNE marks the oldest tables deleted past
 //!   `max_tables_count`; there is no declaration-driven cap here — every
-//!   `table.new` is recorded. `table.all`, `table.merge_cells` and copies are
-//!   not implemented; calling them yields the unknown-member error listing
-//!   the supported surface.
+//!   `table.new` is recorded. `table.all` (38c) returns the live handles;
+//!   `table.merge_cells` (38c) records merged ranges on the table record.
+//!   Copies are still not implemented; calling them yields the
+//!   unknown-member error listing the supported surface.
 //! - **Deleted tables keep their record** with `deleted: true` (PYNE stops
 //!   exporting them; we keep them so hosts see the full lifecycle).
 //! - **Cells are keyed by (column, row)** and stored inline in the table
@@ -117,6 +118,17 @@ pub struct CellRecord {
     pub tooltip: String,
 }
 
+/// One merged cell range recorded by `table.merge_cells` (38c). Column/row
+/// are 0-based and inclusive; the engine validates them against the table
+/// bounds and rejects overlaps (Pine errors; PYNE soft-ignores).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergeRange {
+    pub start_column: usize,
+    pub start_row: usize,
+    pub end_column: usize,
+    pub end_row: usize,
+}
+
 /// One recorded `table.new` + `set_*`/`cell`/`clear`/`delete` mutations.
 ///
 /// Cells are stored inline in source order of first write; `table.clear`
@@ -152,6 +164,8 @@ pub struct TableRecord {
     /// Live cells (entries removed by `table.clear` are gone), in insertion
     /// order. Updated in place by repeated `table.cell` calls.
     pub cells: Vec<CellRecord>,
+    /// Merged ranges recorded by `table.merge_cells`, in insertion order.
+    pub merged: Vec<MergeRange>,
     /// True after `table.delete(handle)`. The record is kept.
     pub deleted: bool,
 }
@@ -209,6 +223,13 @@ const CLEAR: &[ParamSpec] = &[
     p("start_row", OptKind::Int, false),
     p("end_column", OptKind::Int, false),
     p("end_row", OptKind::Int, false),
+];
+const MERGE: &[ParamSpec] = &[
+    p("table_id", OptKind::Any, true),
+    p("start_column", OptKind::Int, true),
+    p("start_row", OptKind::Int, true),
+    p("end_column", OptKind::Int, true),
+    p("end_row", OptKind::Int, true),
 ];
 
 fn cell_value_spec(name: &'static str) -> [ParamSpec; 4] {
@@ -594,6 +615,7 @@ fn table_new(
         border_width,
         force_overlay,
         cells: Vec::new(),
+        merged: Vec::new(),
         deleted: false,
     });
     Ok(Value::Int(handle as i64))
@@ -809,6 +831,138 @@ fn table_clear(
     Ok(Value::Na)
 }
 
+/// `table.all()` (38c): an array of the run's live table handles, in
+/// creation order. Deleted tables are excluded (PYNE `_active`).
+fn table_all(
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+) -> Result<Value, EvalError> {
+    parse_args("table.all", &[], args, named, span)?;
+    let sess = ensure_session(env);
+    let s = sess.borrow();
+    let handles: Vec<Value> = s
+        .tables
+        .iter()
+        .filter(|rec| !rec.deleted)
+        .map(|rec| Value::Int(rec.handle as i64))
+        .collect();
+    Ok(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+        handles,
+    ))))
+}
+
+/// `table.merge_cells(table_id, start_column, start_row, end_column,
+/// end_row)` (38c). Column-before-row, like every other `table.*` entry
+/// point in this engine. The four indices must be inside the table, the
+/// start must not follow the end, and the range must not overlap an existing
+/// merge (Pine errors; PYNE soft-ignores).
+fn table_merge_cells(
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+) -> Result<Value, EvalError> {
+    let fname = "table.merge_cells";
+    let (args, named) = parse_args(fname, MERGE, args, named, span)?;
+    let bar = env.bar_index();
+    let sess = ensure_session(env);
+    let tidx = {
+        let s = sess.borrow();
+        resolve(
+            &s,
+            bound(&args, &named, 0, "table_id").expect("required"),
+            fname,
+            span,
+        )?
+    };
+    let (columns, rows) = {
+        let s = sess.borrow();
+        (s.tables[tidx].columns, s.tables[tidx].rows)
+    };
+    let start_column = cell_index(
+        bound(&args, &named, 1, "start_column")
+            .expect("required")
+            .clone(),
+        columns,
+        tidx,
+        fname,
+        "start_column",
+        span,
+    )?;
+    let start_row = cell_index(
+        bound(&args, &named, 2, "start_row")
+            .expect("required")
+            .clone(),
+        rows,
+        tidx,
+        fname,
+        "start_row",
+        span,
+    )?;
+    let end_column = cell_index(
+        bound(&args, &named, 3, "end_column")
+            .expect("required")
+            .clone(),
+        columns,
+        tidx,
+        fname,
+        "end_column",
+        span,
+    )?;
+    let end_row = cell_index(
+        bound(&args, &named, 4, "end_row")
+            .expect("required")
+            .clone(),
+        rows,
+        tidx,
+        fname,
+        "end_row",
+        span,
+    )?;
+    if start_column > end_column {
+        return Err(EvalError::at(
+            span,
+            format!(
+                "`{fname}` argument `start_column` ({start_column}) must be <= `end_column` ({end_column})"
+            ),
+        ));
+    }
+    if start_row > end_row {
+        return Err(EvalError::at(
+            span,
+            format!(
+                "`{fname}` argument `start_row` ({start_row}) must be <= `end_row` ({end_row})"
+            ),
+        ));
+    }
+    let mut s = sess.borrow_mut();
+    let t = &mut s.tables[tidx];
+    let overlaps = t.merged.iter().any(|r| {
+        !(end_column < r.start_column
+            || r.end_column < start_column
+            || end_row < r.start_row
+            || r.end_row < start_row)
+    });
+    if overlaps {
+        return Err(EvalError::at(
+            span,
+            format!(
+                "`{fname}`: range ({start_column}, {start_row})..({end_column}, {end_row}) overlaps an existing merged range"
+            ),
+        ));
+    }
+    t.merged.push(MergeRange {
+        start_column,
+        start_row,
+        end_column,
+        end_row,
+    });
+    t.updated_bar = bar;
+    Ok(Value::Na)
+}
+
 /// Shared shape for the `cell_set_*` family: resolve the table, validate the
 /// (column, row) pair and the value, then write into the cell — creating it
 /// when missing (PYNE `_table_cell_at` semantics).
@@ -968,6 +1122,8 @@ pub fn call(
     match tag {
         "table.new" => table_new(args, named, span, env),
         "table.delete" => table_delete(args, named, span, env),
+        "table.all" => table_all(args, named, span, env),
+        "table.merge_cells" => table_merge_cells(args, named, span, env),
         "table.cell" => table_cell(args, named, span, env),
         "table.clear" => table_clear(args, named, span, env),
         "table.cell_set_text" => cell_set(args, named, span, env, "table.cell_set_text", "text"),
