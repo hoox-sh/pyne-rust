@@ -373,15 +373,15 @@ fn get_rejects_a_non_box_handle() {
 fn unimplemented_member_lists_supported_surface() {
     let src = "\
 b = box.new(0, 0.0, 1, 1.0)
-box.set_text(b, \"x\")
+box.set_frame_color(b, color.red)
 ";
     let (a, b) = err_both(src);
     for msg in [a, b] {
         assert!(
-            msg.contains("unknown member `box.set_text`"),
+            msg.contains("unknown member `box.set_frame_color`"),
             "message: {msg}"
         );
-        assert!(msg.contains("box.set_extend"), "message: {msg}");
+        assert!(msg.contains("box.set_text"), "message: {msg}");
     }
 }
 
@@ -437,4 +437,253 @@ box.set_top(b, 1.0)
 ";
     let (a, b) = err_both(src);
     assert_eq!(a, b);
+}
+
+// ──────────────────────────── slice 36b: remainder
+
+#[test]
+fn box_all_returns_live_handles() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+c = box.new(1, 1.0, 2, 2.0)
+box.delete(c)
+box.all()
+";
+    let out = run_full(src);
+    // `box.all` spans the whole run: one live `b` per bar (handles 0, 2, 4);
+    // every `c` was deleted.
+    match out.values.last().expect("value") {
+        Value::Array(items) => assert_eq!(
+            items.borrow().as_slice(),
+            &[Value::Box(0), Value::Box(2), Value::Box(4)]
+        ),
+        other => panic!("expected an array from box.all, got {other:?}"),
+    }
+}
+
+#[test]
+fn box_all_is_empty_after_every_box_is_deleted() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+box.delete(b)
+box.all()
+";
+    let out = run_full(src);
+    match out.values.last().expect("value") {
+        Value::Array(items) => assert!(items.borrow().is_empty()),
+        other => panic!("expected an array from box.all, got {other:?}"),
+    }
+}
+
+#[test]
+fn set_border_style_and_closed() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+box.set_border_style(b, line.style_dashed)
+box.set_closed(b, false)
+";
+    let out = run_full(src);
+    let rec = &out.boxes[0];
+    assert_eq!(rec.border_style, "dashed");
+    assert!(!rec.closed);
+    assert!(out.values.last().expect("value").is_na());
+}
+
+#[test]
+fn set_border_style_rejects_unknown_value() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+box.set_border_style(b, \"zigzag\")
+";
+    let (a, b) = err_both(src);
+    for msg in [a, b] {
+        assert!(msg.contains("must be one of"), "message: {msg}");
+        assert!(msg.contains("zigzag"), "message: {msg}");
+    }
+}
+
+#[test]
+fn set_lefttop_and_rightbottom() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+box.set_lefttop(b, 2, 3.5)
+box.set_rightbottom(b, 4, 5.5)
+";
+    let out = run_full(src);
+    let rec = &out.boxes[0];
+    assert_eq!(rec.left, Value::Int(2));
+    assert_eq!(rec.top, Value::Float(3.5));
+    assert_eq!(rec.right, Value::Int(4));
+    assert_eq!(rec.bottom, Value::Float(5.5));
+}
+
+#[test]
+fn set_lefttop_named_args() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+box.set_lefttop(id=b, top=9.5, left=9)
+";
+    let out = run_full(src);
+    assert_eq!(out.boxes[0].left, Value::Int(9));
+    assert_eq!(out.boxes[0].top, Value::Float(9.5));
+}
+
+#[test]
+fn set_xloc_replaces_both_borders_and_kind() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+box.set_xloc(b, 1000, 2000, xloc.bar_time)
+";
+    let out = run_full(src);
+    let rec = &out.boxes[0];
+    assert_eq!(rec.left, Value::Int(1000));
+    assert_eq!(rec.right, Value::Int(2000));
+    assert_eq!(rec.xloc, "bar_time");
+}
+
+#[test]
+fn set_xloc_rejects_unknown_kind() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+box.set_xloc(b, 0, 1, \"pixels\")
+";
+    let (a, b) = err_both(src);
+    for msg in [a, b] {
+        assert!(msg.contains("must be one of"), "message: {msg}");
+        assert!(msg.contains("pixels"), "message: {msg}");
+    }
+}
+
+#[test]
+fn set_top_left_point_uses_index_for_bar_index_xloc() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+p = chart.point.new(1000, 7, 3.5)
+box.set_top_left_point(b, p)
+";
+    let out = run_full(src);
+    let rec = &out.boxes[0];
+    assert_eq!(rec.left, Value::Int(7));
+    assert_eq!(rec.top, Value::Float(3.5));
+}
+
+#[test]
+fn set_bottom_right_point_uses_index_for_bar_index_xloc() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+p = chart.point.from_index(9, 4.5)
+box.set_bottom_right_point(b, p)
+";
+    let out = run_full(src);
+    let rec = &out.boxes[0];
+    assert_eq!(rec.right, Value::Int(9));
+    assert_eq!(rec.bottom, Value::Float(4.5));
+}
+
+#[test]
+fn point_setters_use_time_when_xloc_is_bar_time() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0, xloc=xloc.bar_time)
+p = chart.point.from_time(1700000000000, 3.5)
+box.set_top_left_point(b, p)
+q = chart.point.new(1700000001000, 99, 4.5)
+box.set_bottom_right_point(b, q)
+";
+    let out = run_full(src);
+    let rec = &out.boxes[0];
+    assert_eq!(rec.left, Value::Int(1_700_000_000_000));
+    assert_eq!(rec.top, Value::Float(3.5));
+    assert_eq!(rec.right, Value::Int(1_700_000_001_000));
+    assert_eq!(rec.bottom, Value::Float(4.5));
+}
+
+#[test]
+fn point_setters_reject_a_non_point() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+box.set_top_left_point(b, 3)
+";
+    let (a, b) = err_both(src);
+    for msg in [a, b] {
+        assert!(msg.contains("must be a chart.point"), "message: {msg}");
+        assert!(msg.contains("got int"), "message: {msg}");
+    }
+}
+
+#[test]
+fn set_text_fields() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+box.set_text(b, \"zone\")
+box.set_text_color(b, color.red)
+box.set_text_font_family(b, \"monospace\")
+box.set_text_formatting(b, \"bold\")
+box.set_text_halign(b, text.align_left)
+box.set_text_valign(b, text.align_bottom)
+box.set_text_size(b, 14)
+box.set_text_wrap(b, \"auto\")
+";
+    let out = run_full(src);
+    let rec = &out.boxes[0];
+    assert_eq!(rec.text, "zone");
+    assert_eq!(rec.text_color, color("#f23645"));
+    assert_eq!(rec.text_font_family, "monospace");
+    assert_eq!(rec.text_formatting, "bold");
+    assert_eq!(rec.text_halign, "align_left");
+    assert_eq!(rec.text_valign, "align_bottom");
+    assert_eq!(rec.text_size, Value::Int(14));
+    assert_eq!(rec.text_wrap, "auto");
+    assert!(out.values.last().expect("value").is_na());
+}
+
+#[test]
+fn set_text_named_and_size_constant() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+box.set_text(id=b, text=\"hi\")
+box.set_text_size(b, size.large)
+";
+    let out = run_full(src);
+    assert_eq!(out.boxes[0].text, "hi");
+    assert_eq!(out.boxes[0].text_size, Value::Int(16));
+}
+
+#[test]
+fn set_text_size_rejects_a_non_numeric_value() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+box.set_text_size(b, true)
+";
+    let (a, b) = err_both(src);
+    for msg in [a, b] {
+        assert!(msg.contains("text_size"), "message: {msg}");
+        assert!(msg.contains("must be an int"), "message: {msg}");
+    }
+}
+
+#[test]
+fn both_engines_agree_on_the_new_setters() {
+    let src = "\
+b = box.new(0, 0.0, 1, 1.0)
+box.set_border_style(b, line.style_dotted)
+box.set_closed(b, false)
+box.set_lefttop(b, 2, 3.5)
+box.set_rightbottom(b, 4, 5.5)
+box.set_text(b, \"zone\")
+box.set_text_color(b, color.red)
+box.set_text_size(b, 14)
+box.set_text_wrap(b, \"auto\")
+p = chart.point.from_index(9, 4.5)
+box.set_bottom_right_point(b, p)
+box.all()
+";
+    let (a, b) = both(src);
+    assert_eq!(a.boxes.len(), b.boxes.len());
+    for (ra, rb) in a.boxes.iter().zip(b.boxes.iter()) {
+        assert_eq!(ra, rb);
+    }
+    assert_eq!(a.values.len(), b.values.len());
+    for (i, (va, vb)) in a.values.iter().zip(b.values.iter()).enumerate() {
+        assert_same(va, vb, &format!("values[{i}]"));
+    }
 }

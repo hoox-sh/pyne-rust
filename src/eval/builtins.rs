@@ -390,6 +390,10 @@ fn str_of_value(v: &Value) -> String {
         Value::Box(h) => format!("<box {h}>"),
         Value::Polyline(h) => format!("<polyline {h}>"),
         Value::Linefill(h) => format!("<linefill {h}>"),
+        Value::ChartPoint(p) => format!(
+            "chart.point(time={}, index={}, price={})",
+            p.time, p.index, p.price
+        ),
         Value::Series(sr) => crate::ast::py_repr_float(sr.current()),
         Value::Namespace(ns) => format!("<namespace {ns}>"),
         Value::Builtin(tag) => format!("<builtin {tag}>"),
@@ -923,6 +927,7 @@ const BOX_FNS: &[&str] = &[
     "new",
     "delete",
     "copy",
+    "all",
     "get_left",
     "get_top",
     "get_right",
@@ -934,7 +939,22 @@ const BOX_FNS: &[&str] = &[
     "set_bgcolor",
     "set_border_color",
     "set_border_width",
+    "set_border_style",
     "set_extend",
+    "set_xloc",
+    "set_closed",
+    "set_lefttop",
+    "set_rightbottom",
+    "set_top_left_point",
+    "set_bottom_right_point",
+    "set_text",
+    "set_text_color",
+    "set_text_font_family",
+    "set_text_halign",
+    "set_text_valign",
+    "set_text_size",
+    "set_text_formatting",
+    "set_text_wrap",
 ];
 /// The `polyline.*` surface implemented by [`super::polylines`].
 const POLYLINE_FNS: &[&str] = &[
@@ -962,6 +982,8 @@ const LINEFILL_FNS: &[&str] = &[
     "get_line2",
     "all",
 ];
+/// The `chart.point.*` surface implemented by [`super::chart_points`].
+const CHART_POINT_FNS: &[&str] = &["new", "now", "from_index", "from_time", "copy"];
 
 /// `"{ns}.{member}"` as `&'static str`, interned once per member. `members`
 /// is the namespace's member list; returns `None` for unlisted members.
@@ -1633,6 +1655,33 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             return Err(EvalError::at(
                 span,
                 format!("unknown member `polyline.{member}` (supported: {supported})"),
+            ));
+        }
+        // Slice 36b: `chart.point` is a nested namespace. `chart.point`
+        // resolves to the namespace value; its five members are builtin tags
+        // dispatched to `chart_points::call`.
+        "chart" => {
+            if member == "point" {
+                return Ok(Value::Namespace("chart.point"));
+            }
+            return Err(EvalError::at(
+                span,
+                format!("unknown member `chart.{member}` (supported: point)"),
+            ));
+        }
+        "chart.point" => {
+            static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+            if let Some(tag) = interned_tag("chart.point", CHART_POINT_FNS, &TAGS, member) {
+                return Ok(Value::Builtin(tag));
+            }
+            let supported = CHART_POINT_FNS
+                .iter()
+                .map(|m| format!("chart.point.{m}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(EvalError::at(
+                span,
+                format!("unknown member `chart.point.{member}` (supported: {supported})"),
             ));
         }
         // Slice 36c: `linefill.*` drawing objects. No linefill-specific

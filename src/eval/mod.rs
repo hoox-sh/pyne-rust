@@ -55,6 +55,7 @@ pub use request::{
 pub use rng::DEFAULT_RANDOM_SEED;
 mod alerts;
 mod boxes;
+pub(crate) mod chart_points;
 mod labels;
 pub(crate) mod legacy;
 mod linefills;
@@ -74,6 +75,7 @@ mod timestamp;
 
 pub use alerts::AlertConditionRecord;
 pub use boxes::BoxRecord;
+pub use chart_points::ChartPoint;
 pub use labels::LabelRecord;
 pub use linefills::LinefillRecord;
 pub use lines::LineRecord;
@@ -290,6 +292,9 @@ pub enum Value {
     /// A `linefill.*` drawing handle (per-run index into the run's linefill
     /// table). Distinct from `Int` for the same reasons as [`Value::Box`].
     Linefill(usize),
+    /// A `chart.point` value (immutable time/index/price triple). `Rc` so
+    /// clones are cheap and `Value` stays 24 bytes; no per-run table.
+    ChartPoint(std::rc::Rc<chart_points::ChartPoint>),
     /// A bar series (OHLCV in this slice). Scalar contexts coerce to `current`.
     Series(std::rc::Rc<Series>),
     /// A builtin namespace (`math`, `str`, `input`).
@@ -339,6 +344,9 @@ impl PartialEq for Value {
             (Value::Box(a), Value::Box(b)) => a == b,
             (Value::Polyline(a), Value::Polyline(b)) => a == b,
             (Value::Linefill(a), Value::Linefill(b)) => a == b,
+            // Points are values: field-by-field (na fields never compare
+            // equal, same rule as every other `Value`).
+            (Value::ChartPoint(a), Value::ChartPoint(b)) => a == b,
             (Value::Series(a), Value::Series(b)) => a.current() == b.current(),
             (Value::Series(a), other) | (other, Value::Series(a)) => {
                 compare_eq(&Value::Float(a.current()), other)
@@ -362,6 +370,7 @@ impl PartialEq for Value {
             (Value::Box(_), _) | (_, Value::Box(_)) => false,
             (Value::Polyline(_), _) | (_, Value::Polyline(_)) => false,
             (Value::Linefill(_), _) | (_, Value::Linefill(_)) => false,
+            (Value::ChartPoint(_), _) | (_, Value::ChartPoint(_)) => false,
             (Value::Namespace(_), _) | (_, Value::Namespace(_)) => false,
             (Value::Builtin(_), _) | (_, Value::Builtin(_)) => false,
             (Value::BoundBuiltin(_), _) | (_, Value::BoundBuiltin(_)) => false,
@@ -438,6 +447,11 @@ impl fmt::Display for Value {
             Value::Box(h) => write!(f, "<box {h}>"),
             Value::Polyline(h) => write!(f, "<polyline {h}>"),
             Value::Linefill(h) => write!(f, "<linefill {h}>"),
+            Value::ChartPoint(p) => write!(
+                f,
+                "chart.point(time={}, index={}, price={})",
+                p.time, p.index, p.price
+            ),
             Value::Na => write!(f, "na"),
         }
     }
@@ -469,13 +483,14 @@ impl Value {
             | Value::Library(_)
             | Value::LibraryFn(_) => true,
             Value::Array(a) => !a.borrow().is_empty(),
-            // A matrix/map/box/polyline/linefill object is truthy even when
-            // empty (Python object).
+            // A matrix/map/box/polyline/linefill/chart.point object is
+            // truthy even when empty (Python object).
             Value::Matrix(_)
             | Value::Map(_)
             | Value::Box(_)
             | Value::Polyline(_)
-            | Value::Linefill(_) => true,
+            | Value::Linefill(_)
+            | Value::ChartPoint(_) => true,
         }
     }
     fn is_str_like(&self) -> bool {
@@ -954,6 +969,7 @@ impl Env {
         global.insert("box".to_string(), Value::Namespace("box"));
         global.insert("polyline".to_string(), Value::Namespace("polyline"));
         global.insert("linefill".to_string(), Value::Namespace("linefill"));
+        global.insert("chart".to_string(), Value::Namespace("chart"));
         global.insert("position".to_string(), Value::Namespace("position"));
         global.insert("yloc".to_string(), Value::Namespace("yloc"));
         global.insert("time".to_string(), Value::Int(0));
@@ -1549,6 +1565,10 @@ fn soft_str(v: &Value) -> String {
         Value::Box(h) => format!("<box {h}>"),
         Value::Polyline(h) => format!("<polyline {h}>"),
         Value::Linefill(h) => format!("<linefill {h}>"),
+        Value::ChartPoint(p) => format!(
+            "chart.point(time={}, index={}, price={})",
+            p.time, p.index, p.price
+        ),
     }
 }
 
@@ -2300,6 +2320,10 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         let v = linefills::call(tag, positional, named, call.span, env)?;
                         return Ok(Flow::Value(Some(v)));
                     }
+                    if chart_points::is_tag(tag) {
+                        let v = chart_points::call(tag, positional, named, call.span, env)?;
+                        return Ok(Flow::Value(Some(v)));
+                    }
                     // Builtins accept positional args; input.* merges named
                     // args (UI parameters are inert headless) and the
                     // `array.*` family maps them onto parameter slots via its
@@ -2485,6 +2509,16 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         a.span,
                         format!(
                             "no method or property `{}` on map (try map.* functions)",
+                            a.attr
+                        ),
+                    )),
+                },
+                Value::ChartPoint(p) => match chart_points::field(&p, &a.attr) {
+                    Some(v) => Ok(Flow::Value(Some(v))),
+                    None => Err(EvalError::at(
+                        a.span,
+                        format!(
+                            "unknown member `{}` on chart.point (supported: time, index, price)",
                             a.attr
                         ),
                     )),
@@ -2763,6 +2797,7 @@ pub(crate) fn type_name(v: &Value) -> String {
         Value::Box(_) => "box".into(),
         Value::Polyline(_) => "polyline".into(),
         Value::Linefill(_) => "linefill".into(),
+        Value::ChartPoint(_) => "chart.point".into(),
         Value::Series(_) => "series".into(),
         Value::Namespace(_) => "namespace".into(),
         Value::Builtin(_) | Value::BoundBuiltin(..) => "builtin".into(),
@@ -4655,6 +4690,7 @@ pub fn eval_bars_full_with_timeframe_and_options(
 
 pub(crate) use alerts::call as alerts_call;
 pub(crate) use boxes::{call as boxes_call, is_box_tag};
+pub(crate) use chart_points::{call as chart_points_call, is_tag as is_chart_point_tag};
 pub(crate) use labels::{call as labels_call, is_label_tag};
 pub(crate) use linefills::{call as linefills_call, is_linefill_tag};
 pub(crate) use lines::{call as lines_call, is_line_tag};

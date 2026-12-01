@@ -574,6 +574,17 @@ impl<'m> Vm<'m> {
                                 stack.push(v);
                                 continue;
                             }
+                            if crate::eval::is_chart_point_tag(tag) {
+                                let v = crate::eval::chart_points_call(
+                                    tag,
+                                    positional.into_owned(),
+                                    named,
+                                    span,
+                                    cx.env,
+                                )?;
+                                stack.push(v);
+                                continue;
+                            }
                             // `input.*` accepts named args (merged PYNE-style by
                             // call_input); `array.*` maps them onto parameter slots
                             // via its spec table; everything else rejects them
@@ -1666,6 +1677,19 @@ impl<'m> Vm<'m> {
                                 })
                             }
                         },
+                        Value::ChartPoint(p) => {
+                            match crate::eval::chart_points::field(p, attr) {
+                                Some(v) => stack.push(v),
+                                None => {
+                                    return Err(EvalError {
+                                        message: format!(
+                                            "unknown member `{attr}` on chart.point (supported: time, index, price)"
+                                        ),
+                                        span: Some(span),
+                                    })
+                                }
+                            }
+                        }
                         Value::Int(_)
                         | Value::Float(_)
                         | Value::Bool(_)

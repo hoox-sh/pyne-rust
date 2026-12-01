@@ -53,9 +53,16 @@
 //! - **`text`/`text_font_family`/`text_formatting`/`text_wrap`** are
 //!   stringified (`na` → `""` for `text`, PYNE defaults for the rest);
 //!   `text_size` is the string `"auto"` or an integral point count, matching
-//!   the label family. The `text_*` fields are recorded by `box.new` but the
-//!   `box.set_text*` setters are outside this batch (they error as unknown
-//!   members).
+//!   the label family. `box.new` records all `text_*` fields and the
+//!   `box.set_text*` setters (36b) update them in place.
+//! - **Point setters** (`box.set_top_left_point`/`box.set_bottom_right_point`,
+//!   36b) read `chart.point` values. The x coordinate follows the box's
+//!   `xloc`: `bar_index` (default) takes `point.index`, `bar_time` takes
+//!   `point.time`; y takes `point.price`. PYNE ignores `xloc` and prefers
+//!   `index` then `time` — a documented divergence, since a time-anchored box
+//!   must not store a bar index.
+//! - **`box.all`** (36b) returns an array of the run's live box handles
+//!   (deleted boxes excluded), matching PYNE's `_active` filter.
 //! - **`box.copy`** copies the geometry/style fields PYNE's handler copies
 //!   (`left/top/right/bottom/xloc/closed/bgcolor/border_color/border_width/
 //!   border_style/extend`) and leaves the text/`force_overlay` fields at
@@ -65,9 +72,11 @@
 //! record in place (`updated_bar` records the bar of the last mutation).
 
 use super::args::{p, parse_args, OptKind, ParamSpec};
+use super::chart_points::ChartPoint;
 use super::{BarSession, Env, EvalError, Value};
 use crate::eval::type_name;
 use crate::lexer::Span;
+use std::rc::Rc;
 
 /// One recorded box (`box.new`/`box.copy` + in-place `set_*`/`delete`).
 /// `#[derive(PartialEq)]` works because [`Value`] is `PartialEq`; records
@@ -152,6 +161,23 @@ const NEW: &[ParamSpec] = &[
     p("closed", OptKind::Bool, false),
 ];
 const ID_ONLY: &[ParamSpec] = &[p("id", OptKind::Any, true)];
+const SET_XLOC: &[ParamSpec] = &[
+    p("id", OptKind::Any, true),
+    p("left", OptKind::Any, true),
+    p("right", OptKind::Any, true),
+    p("xloc", OptKind::Str, true),
+];
+const SET_LEFTTOP: &[ParamSpec] = &[
+    p("id", OptKind::Any, true),
+    p("left", OptKind::Any, true),
+    p("top", OptKind::Any, true),
+];
+const SET_RIGHTBOTTOM: &[ParamSpec] = &[
+    p("id", OptKind::Any, true),
+    p("right", OptKind::Any, true),
+    p("bottom", OptKind::Any, true),
+];
+const SET_POINT: &[ParamSpec] = &[p("id", OptKind::Any, true), p("point", OptKind::Any, true)];
 
 fn id_value_spec(pname: &'static str) -> [ParamSpec; 2] {
     [p("id", OptKind::Any, true), p(pname, OptKind::Any, true)]
@@ -660,6 +686,307 @@ fn set_extend(
     Ok(Value::Na)
 }
 
+fn set_border_style(
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+) -> Result<Value, EvalError> {
+    let spec = [p("id", OptKind::Any, true), p("style", OptKind::Str, true)];
+    let (args, named) = parse_args("box.set_border_style", &spec, args, named, span)?;
+    let value = enum_arg(
+        bound(&args, &named, 1, "style").cloned(),
+        None,
+        BORDER_STYLES,
+        "box.set_border_style",
+        "style",
+        span,
+    )?;
+    let sess = ensure_session(env);
+    let bar = env.bar_index();
+    let mut s = sess.borrow_mut();
+    let idx = resolve(
+        &s,
+        bound(&args, &named, 0, "id").expect("required"),
+        "box.set_border_style",
+        span,
+    )?;
+    s.boxes[idx].border_style = value;
+    s.boxes[idx].updated_bar = bar;
+    Ok(Value::Na)
+}
+
+fn set_closed(
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+) -> Result<Value, EvalError> {
+    let spec = [
+        p("id", OptKind::Any, true),
+        p("closed", OptKind::Bool, true),
+    ];
+    let (args, named) = parse_args("box.set_closed", &spec, args, named, span)?;
+    let closed = bool_arg(
+        Some(bound(&args, &named, 1, "closed").expect("required").clone()),
+        true,
+        "box.set_closed",
+        "closed",
+        span,
+    )?;
+    let sess = ensure_session(env);
+    let bar = env.bar_index();
+    let mut s = sess.borrow_mut();
+    let idx = resolve(
+        &s,
+        bound(&args, &named, 0, "id").expect("required"),
+        "box.set_closed",
+        span,
+    )?;
+    s.boxes[idx].closed = closed;
+    s.boxes[idx].updated_bar = bar;
+    Ok(Value::Na)
+}
+
+/// Resolve a `chart.point` argument (36b point setters). A non-point is an
+/// error, like a bad box handle.
+fn point_arg(v: Value, fname: &str, name: &str, span: Span) -> Result<Rc<ChartPoint>, EvalError> {
+    match snapshot(v) {
+        Value::ChartPoint(p) => Ok(p),
+        other => Err(EvalError::at(
+            span,
+            format!(
+                "`{fname}` argument `{name}` must be a chart.point, got {}",
+                type_name(&other)
+            ),
+        )),
+    }
+}
+
+/// The x coordinate a point contributes to a box: the box's `xloc` picks
+/// `index` (bar_index) or `time` (bar_time). See the module docs.
+fn point_x(rec: &BoxRecord, point: &ChartPoint) -> Value {
+    if rec.xloc == "bar_time" {
+        point.time.clone()
+    } else {
+        point.index.clone()
+    }
+}
+
+/// `box.set_top_left_point` / `box.set_bottom_right_point`: x from the point
+/// per `xloc`, y from `point.price`.
+fn set_point_corner(
+    top_left: bool,
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+    fname: &'static str,
+) -> Result<Value, EvalError> {
+    let (args, named) = parse_args(fname, SET_POINT, args, named, span)?;
+    let point = point_arg(
+        bound(&args, &named, 1, "point").expect("required").clone(),
+        fname,
+        "point",
+        span,
+    )?;
+    let sess = ensure_session(env);
+    let bar = env.bar_index();
+    let mut s = sess.borrow_mut();
+    let idx = resolve(
+        &s,
+        bound(&args, &named, 0, "id").expect("required"),
+        fname,
+        span,
+    )?;
+    let rec = &mut s.boxes[idx];
+    let x = point_x(rec, &point);
+    if top_left {
+        rec.left = x;
+        rec.top = point.price.clone();
+    } else {
+        rec.right = x;
+        rec.bottom = point.price.clone();
+    }
+    rec.updated_bar = bar;
+    Ok(Value::Na)
+}
+
+/// `box.set_lefttop` / `box.set_rightbottom`: two coordinates in one call.
+#[allow(clippy::too_many_arguments)]
+fn set_two_coords(
+    spec: &[ParamSpec],
+    n1: &'static str,
+    n2: &'static str,
+    top_left: bool,
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+    fname: &'static str,
+) -> Result<Value, EvalError> {
+    let (args, named) = parse_args(fname, spec, args, named, span)?;
+    let v1 = coord(
+        bound(&args, &named, 1, n1).expect("required").clone(),
+        fname,
+        n1,
+        span,
+    )?;
+    let v2 = coord(
+        bound(&args, &named, 2, n2).expect("required").clone(),
+        fname,
+        n2,
+        span,
+    )?;
+    let sess = ensure_session(env);
+    let bar = env.bar_index();
+    let mut s = sess.borrow_mut();
+    let idx = resolve(
+        &s,
+        bound(&args, &named, 0, "id").expect("required"),
+        fname,
+        span,
+    )?;
+    let rec = &mut s.boxes[idx];
+    if top_left {
+        rec.left = v1;
+        rec.top = v2;
+    } else {
+        rec.right = v1;
+        rec.bottom = v2;
+    }
+    rec.updated_bar = bar;
+    Ok(Value::Na)
+}
+
+/// `box.set_xloc(id, left, right, xloc)`: replaces both x borders and the
+/// coordinate kind in one call.
+fn set_xloc(
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+) -> Result<Value, EvalError> {
+    let (args, named) = parse_args("box.set_xloc", SET_XLOC, args, named, span)?;
+    let left = coord(
+        bound(&args, &named, 1, "left").expect("required").clone(),
+        "box.set_xloc",
+        "left",
+        span,
+    )?;
+    let right = coord(
+        bound(&args, &named, 2, "right").expect("required").clone(),
+        "box.set_xloc",
+        "right",
+        span,
+    )?;
+    let xloc = enum_arg(
+        bound(&args, &named, 3, "xloc").cloned(),
+        None,
+        XLOCS,
+        "box.set_xloc",
+        "xloc",
+        span,
+    )?;
+    let sess = ensure_session(env);
+    let bar = env.bar_index();
+    let mut s = sess.borrow_mut();
+    let idx = resolve(
+        &s,
+        bound(&args, &named, 0, "id").expect("required"),
+        "box.set_xloc",
+        span,
+    )?;
+    let rec = &mut s.boxes[idx];
+    rec.left = left;
+    rec.right = right;
+    rec.xloc = xloc;
+    rec.updated_bar = bar;
+    Ok(Value::Na)
+}
+
+/// The value a `box.set_text*` call writes, validated before the session is
+/// borrowed so a bad argument leaves the record untouched.
+enum TextUpdate {
+    Text(String),
+    Color(Value),
+    Size(Value),
+    Str(String),
+}
+
+/// Shared shape for `box.set_text` and the seven `box.set_text_*` setters.
+/// `which`: 0 text, 1 color, 2 size, 3 font family, 4 formatting, 5 halign,
+/// 6 valign, 7 wrap.
+fn set_text_attr(
+    pname: &'static str,
+    which: u8,
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+    fname: &'static str,
+) -> Result<Value, EvalError> {
+    let spec = id_value_spec(pname);
+    let (args, named) = parse_args(fname, &spec, args, named, span)?;
+    let raw = bound(&args, &named, 1, pname).expect("required").clone();
+    let update = match which {
+        0 => TextUpdate::Text(str_arg(&snapshot(raw))),
+        1 => TextUpdate::Color(snapshot(raw)),
+        2 => TextUpdate::Size(size_arg(
+            Some(raw),
+            Value::Str(super::builtins::intern_const("auto")),
+            fname,
+            span,
+        )?),
+        3..=7 => TextUpdate::Str(str_arg(&snapshot(raw))),
+        _ => unreachable!("text field index"),
+    };
+    let sess = ensure_session(env);
+    let bar = env.bar_index();
+    let mut s = sess.borrow_mut();
+    let idx = resolve(
+        &s,
+        bound(&args, &named, 0, "id").expect("required"),
+        fname,
+        span,
+    )?;
+    let rec = &mut s.boxes[idx];
+    match update {
+        TextUpdate::Text(v) => rec.text = v,
+        TextUpdate::Color(v) => rec.text_color = v,
+        TextUpdate::Size(v) => rec.text_size = v,
+        TextUpdate::Str(v) => match which {
+            3 => rec.text_font_family = v,
+            4 => rec.text_formatting = v,
+            5 => rec.text_halign = v,
+            6 => rec.text_valign = v,
+            _ => rec.text_wrap = v,
+        },
+    }
+    rec.updated_bar = bar;
+    Ok(Value::Na)
+}
+
+/// `box.all()`: an array of the run's live box handles, in creation order.
+/// Deleted boxes are excluded (PYNE `_active`); the array is a snapshot.
+fn box_all(
+    args: Vec<Value>,
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+) -> Result<Value, EvalError> {
+    parse_args("box.all", &[], args, named, span)?;
+    let sess = ensure_session(env);
+    let s = sess.borrow();
+    let handles: Vec<Value> = s
+        .boxes
+        .iter()
+        .filter(|b| !b.deleted)
+        .map(|b| Value::Box(b.handle))
+        .collect();
+    Ok(Value::Array(Rc::new(std::cell::RefCell::new(handles))))
+}
+
 fn get_coord(
     which: usize,
     args: Vec<Value>,
@@ -705,7 +1032,85 @@ pub fn call(
         "box.set_bgcolor" => set_color(args, named, span, env, "box.set_bgcolor", 0),
         "box.set_border_color" => set_color(args, named, span, env, "box.set_border_color", 1),
         "box.set_border_width" => set_border_width(args, named, span, env),
+        "box.set_border_style" => set_border_style(args, named, span, env),
         "box.set_extend" => set_extend(args, named, span, env),
+        "box.set_xloc" => set_xloc(args, named, span, env),
+        "box.set_closed" => set_closed(args, named, span, env),
+        "box.set_lefttop" => set_two_coords(
+            SET_LEFTTOP,
+            "left",
+            "top",
+            true,
+            args,
+            named,
+            span,
+            env,
+            "box.set_lefttop",
+        ),
+        "box.set_rightbottom" => set_two_coords(
+            SET_RIGHTBOTTOM,
+            "right",
+            "bottom",
+            false,
+            args,
+            named,
+            span,
+            env,
+            "box.set_rightbottom",
+        ),
+        "box.set_top_left_point" => {
+            set_point_corner(true, args, named, span, env, "box.set_top_left_point")
+        }
+        "box.set_bottom_right_point" => {
+            set_point_corner(false, args, named, span, env, "box.set_bottom_right_point")
+        }
+        "box.set_text" => set_text_attr("text", 0, args, named, span, env, "box.set_text"),
+        "box.set_text_color" => {
+            set_text_attr("color", 1, args, named, span, env, "box.set_text_color")
+        }
+        "box.set_text_size" => {
+            set_text_attr("text_size", 2, args, named, span, env, "box.set_text_size")
+        }
+        "box.set_text_font_family" => set_text_attr(
+            "text_font_family",
+            3,
+            args,
+            named,
+            span,
+            env,
+            "box.set_text_font_family",
+        ),
+        "box.set_text_formatting" => set_text_attr(
+            "text_formatting",
+            4,
+            args,
+            named,
+            span,
+            env,
+            "box.set_text_formatting",
+        ),
+        "box.set_text_halign" => set_text_attr(
+            "text_halign",
+            5,
+            args,
+            named,
+            span,
+            env,
+            "box.set_text_halign",
+        ),
+        "box.set_text_valign" => set_text_attr(
+            "text_valign",
+            6,
+            args,
+            named,
+            span,
+            env,
+            "box.set_text_valign",
+        ),
+        "box.set_text_wrap" => {
+            set_text_attr("text_wrap", 7, args, named, span, env, "box.set_text_wrap")
+        }
+        "box.all" => box_all(args, named, span, env),
         "box.get_left" => get_coord(0, args, named, span, env, "box.get_left"),
         "box.get_top" => get_coord(1, args, named, span, env, "box.get_top"),
         "box.get_right" => get_coord(2, args, named, span, env, "box.get_right"),

@@ -140,6 +140,7 @@ fn show(v: &Value) -> String {
         Value::Box(h) => format!("box:{h}"),
         Value::Polyline(h) => format!("polyline:{h}"),
         Value::Linefill(h) => format!("linefill:{h}"),
+        Value::ChartPoint(_) => "chart.point".to_string(),
         Value::Library(m) => format!("library:{}", m.id()),
         Value::LibraryFn(f) => format!("library-fn:{}", f.name),
     }
