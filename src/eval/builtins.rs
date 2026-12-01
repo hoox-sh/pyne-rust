@@ -1045,6 +1045,23 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "stdev",
         "median",
         "mode",
+        "sort",
+        "sort_indices",
+        "indexof",
+        "lastindexof",
+        "includes",
+        "slice",
+        "fill",
+        "concat",
+        "first",
+        "last",
+        "reverse",
+        "percentrank",
+        "percentile_linear_interpolation",
+        "binary_search",
+        "binary_search_leftmost",
+        "range",
+        "variance",
         "new_float",
         "new_int",
         "new_bool",
@@ -1656,6 +1673,23 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
         ("array", "stdev") => "array.stdev",
         ("array", "median") => "array.median",
         ("array", "mode") => "array.mode",
+        ("array", "sort") => "array.sort",
+        ("array", "sort_indices") => "array.sort_indices",
+        ("array", "indexof") => "array.indexof",
+        ("array", "lastindexof") => "array.lastindexof",
+        ("array", "includes") => "array.includes",
+        ("array", "slice") => "array.slice",
+        ("array", "fill") => "array.fill",
+        ("array", "concat") => "array.concat",
+        ("array", "first") => "array.first",
+        ("array", "last") => "array.last",
+        ("array", "reverse") => "array.reverse",
+        ("array", "percentrank") => "array.percentrank",
+        ("array", "percentile_linear_interpolation") => "array.percentile_linear_interpolation",
+        ("array", "binary_search") => "array.binary_search",
+        ("array", "binary_search_leftmost") => "array.binary_search_leftmost",
+        ("array", "range") => "array.range",
+        ("array", "variance") => "array.variance",
         ("color", "new") => "color.new",
         ("color", "rgb") => "color.rgb",
         ("color", "r") => "color.r",
@@ -1930,6 +1964,98 @@ const ARRAY_SPECS: &[(&str, &[ParamSpec])] = &[
     ),
     ("array.median", &[p("id", OptKind::Any, true)]),
     ("array.mode", &[p("id", OptKind::Any, true)]),
+    // Slice 33b — ordering / selection / search family. Parameter names are
+    // the SoT `_KWARG_ORDER` where declared, otherwise the Pine reference
+    // signature (`array.concat` id1/id2; percentrank/percentile take
+    // `value`/`percentile`). All slots `OptKind::Any`: the handlers own
+    // value validation, so named and positional calls behave identically.
+    (
+        "array.sort",
+        &[
+            p("id", OptKind::Any, true),
+            p("order", OptKind::Any, false),
+            p("sort_field", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.sort_indices",
+        &[
+            p("id", OptKind::Any, true),
+            p("order", OptKind::Any, false),
+            p("sort_field", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.indexof",
+        &[p("id", OptKind::Any, true), p("value", OptKind::Any, true)],
+    ),
+    (
+        "array.lastindexof",
+        &[p("id", OptKind::Any, true), p("value", OptKind::Any, true)],
+    ),
+    (
+        "array.includes",
+        &[p("id", OptKind::Any, true), p("value", OptKind::Any, true)],
+    ),
+    (
+        "array.slice",
+        &[
+            p("id", OptKind::Any, true),
+            p("index_from", OptKind::Any, true),
+            p("index_to", OptKind::Any, true),
+        ],
+    ),
+    (
+        "array.fill",
+        &[
+            p("id", OptKind::Any, true),
+            p("value", OptKind::Any, true),
+            p("index_from", OptKind::Any, false),
+            p("index_to", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.concat",
+        &[p("id1", OptKind::Any, true), p("id2", OptKind::Any, true)],
+    ),
+    ("array.first", &[p("id", OptKind::Any, true)]),
+    ("array.last", &[p("id", OptKind::Any, true)]),
+    ("array.reverse", &[p("id", OptKind::Any, true)]),
+    (
+        "array.percentrank",
+        &[p("id", OptKind::Any, true), p("value", OptKind::Any, true)],
+    ),
+    (
+        "array.percentile_linear_interpolation",
+        &[
+            p("id", OptKind::Any, true),
+            p("percentile", OptKind::Any, true),
+        ],
+    ),
+    (
+        "array.binary_search",
+        &[
+            p("id", OptKind::Any, true),
+            p("value", OptKind::Any, true),
+            p("sort_field", OptKind::Any, false),
+        ],
+    ),
+    (
+        "array.binary_search_leftmost",
+        &[
+            p("id", OptKind::Any, true),
+            p("value", OptKind::Any, true),
+            p("sort_field", OptKind::Any, false),
+        ],
+    ),
+    ("array.range", &[p("id", OptKind::Any, true)]),
+    (
+        "array.variance",
+        &[
+            p("id", OptKind::Any, true),
+            p("biased", OptKind::Any, false),
+        ],
+    ),
 ];
 
 fn array_named_spec(tag: &str) -> Option<&'static [ParamSpec]> {
@@ -3055,6 +3181,261 @@ pub fn call_builtin(
                 Ok(borrowed[best_idx].clone())
             })
         }
+        // ───── Slice 33b: ordering / selection / search family ─────
+        // SoT: pynescript `builtins/arrays.py` (`_builtin_array_sort`,
+        // `_sort_with_na_last`, `_parse_sort_args`, `_binary_search_by_field`,
+        // `_builtin_array_*`). Engine convention: a non-array receiver is a
+        // hard error with a span (PYNE soft-returns na); empty
+        // `array.first`/`array.last` keep PYNE's hard error.
+        "array.sort" => {
+            arity(tag, args, 1, 3, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let (reverse, field) = array_sort_args(args);
+                array_sort_in_place(&mut a.borrow_mut(), reverse, field.as_ref());
+                Ok(args[0].clone())
+            })
+        }
+        "array.sort_indices" => {
+            arity(tag, args, 1, 3, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let (reverse, field) = array_sort_args(args);
+                let elems = a.borrow();
+                let mut order: Vec<usize> = (0..elems.len()).collect();
+                order.sort_by(|&i, &j| {
+                    array_sort_cmp(&elems[i], &elems[j], field.as_ref(), reverse)
+                });
+                Ok(make_array(
+                    order.into_iter().map(|i| Value::Int(i as i64)).collect(),
+                ))
+            })
+        }
+        "array.indexof" | "array.lastindexof" => {
+            arity(tag, args, 2, 2, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let elems = a.borrow();
+                let found = if tag == "array.indexof" {
+                    elems.iter().position(|x| array_values_eq(x, &args[1]))
+                } else {
+                    elems.iter().rposition(|x| array_values_eq(x, &args[1]))
+                };
+                Ok(Value::Int(found.map(|i| i as i64).unwrap_or(-1)))
+            })
+        }
+        "array.includes" => {
+            arity(tag, args, 2, 2, span)?;
+            with_array(&args[0], tag, span, |a| {
+                Ok(Value::Bool(
+                    a.borrow().iter().any(|x| array_values_eq(x, &args[1])),
+                ))
+            })
+        }
+        "array.slice" => {
+            arity(tag, args, 3, 3, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let start = index_arg(&args[1], tag, span)?;
+                let end = index_arg(&args[2], tag, span)?;
+                let (Some(start), Some(end)) = (start, end) else {
+                    return Ok(make_array(Vec::new())); // PYNE: na bounds → empty
+                };
+                let elems = a.borrow();
+                let len = elems.len() as i64;
+                let start = start.max(0);
+                if end < start {
+                    return Ok(make_array(Vec::new()));
+                }
+                let from = start.min(len) as usize;
+                let to = end.clamp(0, len) as usize;
+                Ok(make_array(elems[from..to].to_vec()))
+            })
+        }
+        "array.fill" => {
+            arity(tag, args, 2, 4, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let mut elems = a.borrow_mut();
+                let n = elems.len();
+                let start = match args.get(2) {
+                    None | Some(Value::Na) => 0,
+                    Some(v) => index_arg(v, tag, span)?.unwrap_or(0),
+                };
+                let end = match args.get(3) {
+                    None | Some(Value::Na) => n as i64,
+                    Some(v) => index_arg(v, tag, span)?.unwrap_or(n as i64),
+                };
+                let start = start.clamp(0, n as i64) as usize;
+                let end = end.clamp(0, n as i64) as usize;
+                if end >= start {
+                    for slot in &mut elems[start..end] {
+                        *slot = args[1].clone();
+                    }
+                }
+                Ok(args[0].clone())
+            })
+        }
+        "array.concat" => {
+            arity(tag, args, 2, 2, span)?;
+            with_array(&args[0], tag, span, |left| {
+                with_array(&args[1], tag, span, |right| {
+                    let mut out = left.borrow().clone();
+                    out.extend(right.borrow().iter().cloned());
+                    Ok(make_array(out))
+                })
+            })
+        }
+        "array.first" | "array.last" => {
+            arity(tag, args, 1, 1, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let elems = a.borrow();
+                let v = if tag == "array.first" {
+                    elems.first()
+                } else {
+                    elems.last()
+                };
+                match v {
+                    Some(v) => Ok(v.clone()),
+                    None => Err(EvalError::at(span, format!("{tag} takes non-empty array"))),
+                }
+            })
+        }
+        "array.reverse" => {
+            arity(tag, args, 1, 1, span)?;
+            with_array(&args[0], tag, span, |a| {
+                a.borrow_mut().reverse();
+                Ok(args[0].clone())
+            })
+        }
+        "array.percentrank" => {
+            arity(tag, args, 2, 2, span)?;
+            with_array(&args[0], tag, span, |a| {
+                if a.borrow().is_empty() {
+                    return Err(EvalError::at(
+                        span,
+                        "array.percentrank requires non-empty array",
+                    ));
+                }
+                if is_na_value(&args[1]) {
+                    return Ok(Value::Na);
+                }
+                let mut count = 0usize;
+                let mut n = 0usize;
+                for raw in a.borrow().iter() {
+                    let item = array_order_value(raw);
+                    if is_na_value(&item) {
+                        continue;
+                    }
+                    n += 1;
+                    match array_partial_cmp(&item, &args[1]) {
+                        Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal) => count += 1,
+                        Some(_) => {}
+                        None => return Ok(Value::Na), // PYNE TypeError → na
+                    }
+                }
+                if n == 0 {
+                    return Ok(Value::Na);
+                }
+                if n == 1 {
+                    return Ok(Value::Float(0.0));
+                }
+                Ok(Value::Float(
+                    ((count as f64) - 1.0) / ((n as f64) - 1.0) * 100.0,
+                ))
+            })
+        }
+        "array.percentile_linear_interpolation" => {
+            arity(tag, args, 2, 2, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let percentile = percentile_arg(&args[1], span)?;
+                let elems = a.borrow();
+                if elems.is_empty() {
+                    return Err(EvalError::at(
+                        span,
+                        "array.percentile_linear_interpolation requires non-empty array",
+                    ));
+                }
+                let mut nums: Vec<Value> = elems
+                    .iter()
+                    .map(array_order_value)
+                    .filter(|v| !is_na_value(v))
+                    .collect();
+                if nums.is_empty() {
+                    return Ok(Value::Na);
+                }
+                nums.sort_by(array_order_cmp);
+                let n = nums.len();
+                let h = (percentile / 100.0) * ((n - 1) as f64);
+                let floor = h.floor() as i64;
+                let at = |i: usize| -> Option<f64> { value_as_f64(&nums[i]) };
+                if floor >= (n as i64) - 1 {
+                    return Ok(match at(n - 1) {
+                        Some(v) => Value::Float(v),
+                        None => Value::Na,
+                    });
+                }
+                if floor < 0 {
+                    return Ok(match at(0) {
+                        Some(v) => Value::Float(v),
+                        None => Value::Na,
+                    });
+                }
+                let frac = h - floor as f64;
+                let (Some(lo), Some(hi)) = (at(floor as usize), at(floor as usize + 1)) else {
+                    return Ok(Value::Na);
+                };
+                Ok(Value::Float(lo * (1.0 - frac) + hi * frac))
+            })
+        }
+        "array.binary_search" | "array.binary_search_leftmost" => {
+            arity(tag, args, 2, 3, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let elems = a.borrow();
+                let field = binary_search_field(&elems, args.get(2));
+                let target = array_field_key(&args[1], field.as_ref());
+                let idx = if tag == "array.binary_search" {
+                    binary_search_any(&elems, &target, field.as_ref())
+                } else {
+                    binary_search_leftmost(&elems, &target, field.as_ref())
+                };
+                Ok(Value::Int(idx))
+            })
+        }
+        "array.range" => {
+            arity(tag, args, 1, 1, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let nums = numeric_values(&a.borrow());
+                match (
+                    nums.iter().copied().reduce(f64::min),
+                    nums.iter().copied().reduce(f64::max),
+                ) {
+                    (Some(lo), Some(hi)) => Ok(Value::Float(hi - lo)),
+                    _ => Ok(Value::Na),
+                }
+            })
+        }
+        "array.variance" => {
+            arity(tag, args, 1, 2, span)?;
+            with_array(&args[0], tag, span, |a| {
+                let biased = match args.get(1) {
+                    None => true,
+                    Some(v) => as_scalar(v).truthy(),
+                };
+                // SoT variance filter: int/float only (bool excluded), NaN kept.
+                let nums: Vec<f64> = a
+                    .borrow()
+                    .iter()
+                    .filter_map(|v| match v {
+                        Value::Int(i) => Some(*i as f64),
+                        Value::Float(f) => Some(*f),
+                        _ => None,
+                    })
+                    .collect();
+                if nums.len() < 2 {
+                    return Ok(Value::Na);
+                }
+                let n = nums.len() as f64;
+                let mean = nums.iter().sum::<f64>() / n;
+                let ss: f64 = nums.iter().map(|x| (x - mean).powi(2)).sum();
+                Ok(Value::Float(ss / if biased { n } else { n - 1.0 }))
+            })
+        }
         // Shallow-copies a UDT instance (fields cloned; nested values shared).
         "udt.copy" => {
             arity("copy", args, 1, 1, span)?;
@@ -3828,6 +4209,281 @@ fn numeric_values(items: &[Value]) -> Vec<f64> {
         }
     }
     out
+}
+
+/// Snapshot a possibly-Series element for ordering. Unlike `as_scalar`, an
+/// Array element stays an Array (PYNE compares lists lexicographically).
+fn array_order_value(v: &Value) -> Value {
+    match v {
+        Value::Series(s) => s.current_value(),
+        other => other.clone(),
+    }
+}
+
+/// Numeric view used by array ordering: bool is numeric in Python, numeric
+/// strings are not (Python raises TypeError on `"2" < 1`).
+fn order_number(v: &Value) -> Option<f64> {
+    match v {
+        Value::Int(i) => Some(*i as f64),
+        Value::Float(f) if !f.is_nan() => Some(*f),
+        Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        _ => None,
+    }
+}
+
+fn value_as_f64(v: &Value) -> Option<f64> {
+    match v {
+        Value::Int(i) => Some(*i as f64),
+        Value::Float(f) if !f.is_nan() => Some(*f),
+        Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        Value::Str(s) => s.trim().parse::<f64>().ok().filter(|f| !f.is_nan()),
+        _ => None,
+    }
+}
+
+fn order_type_rank(v: &Value) -> u8 {
+    match v {
+        Value::Bool(_) => 0,
+        Value::Float(_) => 1,
+        Value::Int(_) => 2,
+        Value::Str(_) | Value::Color(_) => 3,
+        Value::Na => 5,
+        _ => 4,
+    }
+}
+
+/// Total order for `array.sort`/`array.sort_indices`/percentiles: numbers
+/// numerically, strings/colors lexicographically, `na`/NaN last. Mixed
+/// incomparable values fall back to `(type rank, debug repr)` so a sort
+/// never panics (PYNE falls back to `(str(type), str(value))`).
+fn array_order_cmp(a: &Value, b: &Value) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let a = array_order_value(a);
+    let b = array_order_value(b);
+    let (an, bn) = (is_na_value(&a), is_na_value(&b));
+    match (an, bn) {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Greater,
+        (false, true) => return Ordering::Less,
+        _ => {}
+    }
+    if let (Some(x), Some(y)) = (order_number(&a), order_number(&b)) {
+        return x.partial_cmp(&y).unwrap_or(Ordering::Equal);
+    }
+    match (&a, &b) {
+        (Value::Str(x), Value::Str(y))
+        | (Value::Color(x), Value::Color(y))
+        | (Value::Str(x), Value::Color(y))
+        | (Value::Color(x), Value::Str(y)) => x.cmp(y),
+        _ => order_type_rank(&a)
+            .cmp(&order_type_rank(&b))
+            .then_with(|| format!("{a:?}").cmp(&format!("{b:?}"))),
+    }
+}
+
+/// PYNE `_key_lt` comparison used by `array.percentrank`: `None` means the
+/// two values are not comparable (Python TypeError → na).
+fn array_partial_cmp(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
+    let a = array_order_value(a);
+    let b = array_order_value(b);
+    if is_na_value(&a) || is_na_value(&b) {
+        return None;
+    }
+    if let (Some(x), Some(y)) = (order_number(&a), order_number(&b)) {
+        return x.partial_cmp(&y);
+    }
+    match (&a, &b) {
+        (Value::Str(x), Value::Str(y))
+        | (Value::Color(x), Value::Color(y))
+        | (Value::Str(x), Value::Color(y))
+        | (Value::Color(x), Value::Str(y)) => Some(x.cmp(y)),
+        _ => None,
+    }
+}
+
+/// PYNE equality for array membership/search: two `na`/NaN payloads match
+/// (`None in [None]` is true), unlike the engine's general `Value::eq`.
+fn array_values_eq(a: &Value, b: &Value) -> bool {
+    (is_na_value(a) && is_na_value(b)) || a == b
+}
+
+/// PYNE `_udt_field_key`: extract a UDT field by const name or field index;
+/// non-objects and missing fields pass through unchanged.
+fn array_field_key(item: &Value, field: Option<&Value>) -> Value {
+    let Some(field) = field else {
+        return item.clone();
+    };
+    let Value::Object(obj) = item else {
+        return item.clone();
+    };
+    let obj = obj.borrow();
+    match field {
+        Value::Str(name) => obj
+            .fields
+            .iter()
+            .find(|(n, _)| n.as_str() == name.as_ref())
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| item.clone()),
+        other => match order_number(other) {
+            Some(f) if f.is_finite() && f >= 0.0 => obj
+                .fields
+                .get(f as usize)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| item.clone()),
+            _ => item.clone(),
+        },
+    }
+}
+
+/// PYNE `_is_descending_order`: bool → itself; negative number → descending;
+/// text containing "desc" → descending.
+fn array_is_descending(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::Int(i) => *i < 0,
+        Value::Float(f) => *f < 0.0,
+        Value::Str(s) => s.to_lowercase().contains("desc"),
+        Value::Series(s) => array_is_descending(&s.current_value()),
+        _ => false,
+    }
+}
+
+/// PYNE `_parse_sort_args`: `(reverse, sort_field)`. A two-argument second
+/// value is `order` when it is bool/±1/"asc…"/"desc…", otherwise the UDT
+/// `sort_field` (name or field index).
+fn array_sort_args(args: &[Value]) -> (bool, Option<Value>) {
+    let mut reverse = false;
+    let mut field = None;
+    if args.len() <= 1 {
+        return (reverse, field);
+    }
+    if args.len() >= 3 {
+        reverse = array_is_descending(&args[1]);
+        field = Some(args[2].clone());
+        return (reverse, field);
+    }
+    match &args[1] {
+        Value::Na => {}
+        Value::Str(s) => {
+            let low = s.to_lowercase();
+            if matches!(low.as_str(), "ascending" | "descending" | "asc" | "desc") {
+                reverse = array_is_descending(&args[1]);
+            } else {
+                field = Some(args[1].clone());
+            }
+        }
+        Value::Int(_) | Value::Float(_) => {
+            let f = order_number(&args[1]).unwrap_or(0.0);
+            if f == 1.0 || f == -1.0 {
+                reverse = array_is_descending(&args[1]);
+            } else {
+                field = Some(args[1].clone());
+            }
+        }
+        other => reverse = array_is_descending(other),
+    }
+    (reverse, field)
+}
+
+/// Comparator behind `array.sort`/`array.sort_indices`: `na` (and NaN) are
+/// always last, regardless of direction (PYNE `_sort_with_na_last`).
+fn array_sort_cmp(
+    a: &Value,
+    b: &Value,
+    field: Option<&Value>,
+    reverse: bool,
+) -> std::cmp::Ordering {
+    let ka = array_field_key(a, field);
+    let kb = array_field_key(b, field);
+    let (an, bn) = (is_na_value(&ka), is_na_value(&kb));
+    if an || bn {
+        return an.cmp(&bn);
+    }
+    let ord = array_order_cmp(&ka, &kb);
+    if reverse {
+        ord.reverse()
+    } else {
+        ord
+    }
+}
+
+fn array_sort_in_place(elems: &mut [Value], reverse: bool, field: Option<&Value>) {
+    elems.sort_by(|a, b| array_sort_cmp(a, b, field, reverse));
+}
+
+/// PYNE `_resolve_search_field`: an omitted `sort_field` defaults to field 0
+/// when the array holds UDT objects.
+fn binary_search_field(elems: &[Value], explicit: Option<&Value>) -> Option<Value> {
+    if let Some(v) = explicit {
+        return Some(v.clone());
+    }
+    if elems.iter().any(|v| matches!(v, Value::Object(_))) {
+        return Some(Value::Int(0));
+    }
+    None
+}
+
+fn binary_search_any(elems: &[Value], target: &Value, field: Option<&Value>) -> i64 {
+    let mut lo: i64 = 0;
+    let mut hi = elems.len() as i64 - 1;
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let key = array_field_key(&elems[mid as usize], field);
+        if array_values_eq(&key, target) {
+            return mid;
+        }
+        if array_order_cmp(&key, target) == std::cmp::Ordering::Less {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    -1
+}
+
+fn binary_search_leftmost(elems: &[Value], target: &Value, field: Option<&Value>) -> i64 {
+    let mut lo = 0usize;
+    let mut hi = elems.len();
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let key = array_field_key(&elems[mid], field);
+        if array_order_cmp(&key, target) == std::cmp::Ordering::Less {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if lo < elems.len() && array_values_eq(&array_field_key(&elems[lo], field), target) {
+        lo as i64
+    } else {
+        -1
+    }
+}
+
+/// Percentile argument: numeric scalar in `[0, 100]`; `na`, non-numeric and
+/// out-of-range values keep PYNE's spanned error.
+fn percentile_arg(v: &Value, span: Span) -> Result<f64, EvalError> {
+    let scalar = match v {
+        Value::Series(s) => s.current_value(),
+        other => other.clone(),
+    };
+    let p = match scalar {
+        Value::Int(i) => i as f64,
+        Value::Float(f) if f.is_finite() => f,
+        Value::Bool(b) => {
+            if b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        _ => return Err(EvalError::at(span, "Percentile must be between 0 and 100")),
+    };
+    if (0.0..=100.0).contains(&p) {
+        Ok(p)
+    } else {
+        Err(EvalError::at(span, "Percentile must be between 0 and 100"))
+    }
 }
 
 /// Total-order key for `array.mode` grouping. Numbers (int/float/bool) share
