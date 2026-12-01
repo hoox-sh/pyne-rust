@@ -139,9 +139,10 @@ authoritative audit. Against PYNE 0.7.6's **942** registered builtins:
 | `--all-features` tests | **3,168 passed / 0 failed / 3 ignored** (opt-in timing gates) |
 
 The flaky `jit_strategy_parity` test was fixed with a test-only mutex; it was a
-shared-counter race, not a JIT behavior change. `PARITY.md` carries the full
-942-name inventory and the per-namespace table; this page keeps the gate-level
-view. Every namespace is at **100%** of its PYNE 0.7.6 registered names.
+shared-counter race, not a JIT behavior change. `parity/gaps.json` carries the
+full 942-name classification; `PARITY.md` is the completion headline and known
+divergences. This page keeps the gate-level view. Every namespace is at **100%**
+of its PYNE 0.7.6 registered names.
 
 ## Invariants & edge cases
 
