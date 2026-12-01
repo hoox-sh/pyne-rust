@@ -17,6 +17,7 @@ accdist	implemented
 acceleration_factor	implemented
 acos	implemented
 ad	implemented
+advanced_breakout_detector	implemented
 adx	implemented
 alert	implemented
 alert.freq_all	implemented
@@ -182,7 +183,9 @@ color.teal	implemented
 color.white	implemented
 color.yellow	implemented
 comovement	implemented
+contrarian_signal	implemented
 correlation	implemented
+correlation_filter	implemented
 cos	implemented
 cross	implemented
 crossover	implemented
@@ -200,8 +203,11 @@ dmi	implemented
 donchian	implemented	interpreter-only (slice 32b); IR lowering pending
 double_top_bottom	implemented	interpreter-only (slice 33c); IR lowering pending
 dpo	implemented	interpreter-only (slice 31d); IR lowering pending
+drawdown_recovery_level	implemented
+economic_impact_score	implemented
 ema	implemented
 ema_cross_signal	implemented
+employment_cycle_indicator	implemented
 emv	implemented	interpreter-only (slice 31d); IR lowering pending
 engulfing	implemented	interpreter-only (slice 33c); IR lowering pending
 exp	implemented
@@ -225,6 +231,7 @@ fractal	implemented	interpreter-only (slice 33c); IR lowering pending
 gamma_levels	implemented
 gap_detector	implemented	interpreter-only (slice 33c); IR lowering pending
 garman_klass	implemented	interpreter-only (slice 32b); IR lowering pending
+gdp_growth_proxy	implemented
 hammer	implemented	interpreter-only (slice 33c); IR lowering pending
 heikinashi	implemented
 highest	implemented
@@ -236,6 +243,7 @@ ichimoku	implemented	interpreter-only (slice 32b); IR lowering pending
 iff	implemented
 iii	implemented
 indicator	implemented
+inflation_proxy_indicator	implemented
 input	implemented
 input.bool	implemented
 input.color	implemented
@@ -252,6 +260,7 @@ input.time	implemented
 input.timeframe	implemented
 inside_bar_pattern	implemented	interpreter-only (slice 33c); IR lowering pending
 int	implemented
+intelligent_strategy_synthesizer	implemented
 kagi	implemented
 kama	implemented
 kc	implemented
@@ -346,6 +355,8 @@ map.remove	implemented
 map.size	implemented
 map.values	implemented
 market_condition	implemented
+market_structure_pivot	implemented
+market_timing_index	implemented
 math.abs	implemented
 math.acos	implemented
 math.asin	implemented
@@ -375,14 +386,23 @@ matrix.add_col	implemented
 matrix.add_row	implemented
 matrix.avg	implemented
 matrix.avg_all	implemented
+matrix.avg_col	implemented
+matrix.avg_row	implemented
 matrix.col	implemented
 matrix.columns	implemented
 matrix.concat	implemented
 matrix.copy	implemented
+matrix.copy_col	implemented
+matrix.copy_row	implemented
 matrix.det	implemented
 matrix.diff	implemented
+matrix.eigenvalues	implemented
+matrix.eigenvectors	implemented
 matrix.elements_count	implemented
 matrix.fill	implemented
+matrix.fill_col	implemented
+matrix.fill_diagonal	implemented
+matrix.fill_row	implemented
 matrix.get	implemented
 matrix.inv	implemented
 matrix.is_antidiagonal	implemented
@@ -398,10 +418,17 @@ matrix.is_zero	implemented
 matrix.kron	implemented
 matrix.max	implemented
 matrix.max_all	implemented
+matrix.max_col	implemented
+matrix.max_row	implemented
 matrix.median	implemented
 matrix.min	implemented
 matrix.min_all	implemented
+matrix.min_col	implemented
+matrix.min_row	implemented
 matrix.mode	implemented
+matrix.mode_all	implemented
+matrix.mode_col	implemented
+matrix.mode_row	implemented
 matrix.mult	implemented
 matrix.new	implemented
 matrix.pinv	implemented
@@ -411,10 +438,13 @@ matrix.remove_col	implemented
 matrix.remove_row	implemented
 matrix.reshape	implemented
 matrix.reverse	implemented
+matrix.reverse_cols	implemented
+matrix.reverse_rows	implemented
 matrix.row	implemented
 matrix.rows	implemented
 matrix.set	implemented
 matrix.sort	implemented
+matrix.sort_indices	implemented
 matrix.stdev	implemented
 matrix.submatrix	implemented
 matrix.sum	implemented
@@ -427,7 +457,9 @@ matrix.trace	implemented
 matrix.transpose	implemented
 matrix.variance	implemented
 max	implemented
+max_bars_back	implemented
 max_loss_level	implemented
+mean_reversion_entry	implemented
 mean_reversion_score	implemented
 median	implemented
 mfi	implemented
@@ -438,10 +470,13 @@ mom	implemented
 momentum_divergence	implemented	interpreter-only (slice 33c); IR lowering pending
 momentum_filter	implemented
 month	implemented
+multi_timeframe_signal	implemented
 na	implemented
 nvi	implemented
 nz	implemented
 obv	implemented
+offset	implemented
+optimal_entry_zone	implemented
 order_flow_imbalance	implemented
 parkinson	implemented	interpreter-only (slice 32b); IR lowering pending
 percentile_linear_interpolation	implemented
@@ -465,6 +500,7 @@ plot.style_linebr	implemented
 plot.style_stepline	implemented
 plot.style_stepline_diamond	implemented
 plot.style_steplinebr	implemented
+plotarrow	implemented
 plotbar	implemented
 plotcandle	implemented
 plotchar	implemented
@@ -485,6 +521,7 @@ polyline.set_line_width	implemented
 polyline.set_points	implemented
 polyline.set_xloc	implemented
 position_sizing	implemented
+position_sizing_score	implemented
 pow	implemented
 probability_of_movement	implemented
 profit_lock_level	implemented
@@ -494,6 +531,7 @@ pvt	implemented
 r_squared	implemented	interpreter-only (slice 32b); IR lowering pending
 random	implemented
 rci	implemented
+regime_adaptive_signal	implemented
 renko	implemented
 request.currency_rate	implemented
 request.dividends	implemented
@@ -515,12 +553,14 @@ round	implemented
 round_to_mintick	implemented
 rsi	implemented
 rsi_divergence	implemented	interpreter-only (slice 33c); IR lowering pending
+rsi_oversold_overbought	implemented
 runtime.error	implemented
 sar	implemented
 second	implemented
 security	implemented
 security_lower_tf	implemented
 sign	implemented
+signal_confluence	implemented
 sin	implemented
 skewness	implemented	interpreter-only (slice 32b); IR lowering pending
 sma	implemented
@@ -671,14 +711,18 @@ ta.bb	implemented
 ta.bb_pct	implemented
 ta.bbw	implemented
 ta.beta	implemented
+ta.bid_ask_imbalance	implemented
 ta.breakeven_level	implemented
+ta.breakout_detection	implemented
 ta.cci	implemented
 ta.change	implemented
 ta.cmf	implemented
 ta.cmo	implemented
 ta.cog	implemented
 ta.comovement	implemented
+ta.contrarian_signal	implemented
 ta.correlation	implemented
+ta.correlation_filter	implemented
 ta.cross	implemented
 ta.crossover	implemented
 ta.crossunder	implemented
@@ -687,13 +731,16 @@ ta.cum	implemented
 ta.cumulative_delta	implemented
 ta.dema	implemented
 ta.dev	implemented
+ta.divergence_detector	implemented
 ta.dmi	implemented
 ta.donchian	implemented
 ta.double_top_bottom	implemented
 ta.dpo	implemented
 ta.drawdown_recovery_level	implemented
+ta.economic_impact_score	implemented
 ta.ema	implemented
 ta.ema_cross_signal	implemented
+ta.employment_cycle_indicator	implemented
 ta.emv	implemented
 ta.engulfing	implemented
 ta.expected_value	implemented
@@ -703,13 +750,16 @@ ta.fractal	implemented
 ta.gamma_levels	implemented
 ta.gap_detector	implemented
 ta.garman_klass	implemented
+ta.gdp_growth_proxy	implemented
 ta.hammer	implemented
 ta.highest	implemented
 ta.highestbars	implemented
 ta.hma	implemented
 ta.ichimoku	implemented
 ta.iii	implemented
+ta.inflation_proxy_indicator	implemented
 ta.inside_bar_pattern	implemented
+ta.intelligent_strategy_synthesizer	implemented
 ta.kama	implemented
 ta.kc	implemented
 ta.kcw	implemented
@@ -735,7 +785,9 @@ ta.mfi	implemented
 ta.min	implemented
 ta.mode	implemented
 ta.mom	implemented
+ta.momentum_divergence	implemented
 ta.momentum_filter	implemented
+ta.multi_timeframe_signal	implemented
 ta.nvi	implemented
 ta.obv	implemented
 ta.optimal_entry_zone	implemented
@@ -767,10 +819,12 @@ ta.rsi	implemented
 ta.rsi_divergence	implemented
 ta.rsi_oversold_overbought	implemented
 ta.sar	implemented
+ta.signal_confluence	implemented
 ta.skewness	implemented
 ta.sma	implemented
 ta.sma_weighted	implemented
 ta.smart_money_flow	implemented
+ta.spread_analysis	implemented
 ta.stdev	implemented
 ta.stoch	implemented
 ta.stoch_smooth	implemented
@@ -792,7 +846,10 @@ ta.voi	implemented
 ta.volatility_regime	implemented
 ta.volatility_regime_score	implemented
 ta.volume_momentum	implemented
+ta.volume_profile_high	implemented
+ta.volume_profile_low	implemented
 ta.volume_thrust	implemented
+ta.volume_weighted_momentum	implemented
 ta.vpt	implemented
 ta.vwap	implemented
 ta.vwma	implemented
@@ -832,10 +889,14 @@ table.set_position	implemented
 tan	implemented
 tema	implemented
 ticker.heikinashi	implemented
+ticker.inherit	implemented
 ticker.kagi	implemented
 ticker.linebreak	implemented
+ticker.modify	implemented
+ticker.new	implemented
 ticker.pointfigure	implemented
 ticker.renko	implemented
+ticker.standard	implemented
 tickerid	implemented
 time	implemented
 time_close	implemented
@@ -868,6 +929,7 @@ valuewhen	implemented
 variance	implemented
 voi	implemented
 volatility_regime	implemented
+volatility_regime_score	implemented
 volume_momentum	implemented
 volume_profile_high	implemented
 volume_profile_low	implemented
