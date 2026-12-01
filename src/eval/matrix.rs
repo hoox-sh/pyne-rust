@@ -41,10 +41,20 @@
 //! Python's NaN. `variance`/`stdev` are the sample (n-1) forms and return `na`
 //! below two numeric cells, matching `statistics.variance`/`stdev`.
 //!
-//! `matrix.eigenvalues`/`eigenvectors` stay in the parity manifest: PYNE takes
-//! numpy's eigenvalues, which are complex for non-symmetric input, so a
-//! faithful port needs a complex QR iteration rather than a symmetric-only
-//! Jacobi solver (a silent divergence would be worse than the gap).
+//! Slice 39c adds the remaining P3 helpers (`avg_*`, `copy_*`, `fill_*`,
+//! `min_*`, `max_*`, `mode_*`, `reverse_*`, `sort_indices`) and the eigen
+//! kernels.
+//!
+//! Eigen convention (documented divergence): PYNE calls numpy
+//! (`np.linalg.eigvals`/`eig`) and keeps `.real`, so a complex conjugate pair
+//! collapses to two equal real parts, and the real parts of a conjugate
+//! eigenvector pair are identical. This port reproduces that behaviour with a
+//! hand-rolled complex QR iteration (Hessenberg reduction + Wilkinson shift)
+//! and a complex null-space solve; only the real part is returned. The
+//! eigenvalues come back in deflation order, not numpy's LAPACK order, and a
+//! repeated eigenvalue yields one valid eigenvector per occurrence rather than
+//! an orthonormal basis — both are divergence-only, the values are still
+//! eigenpairs.
 //!
 //! Linear-algebra convention: no external dependency (Cargo.toml is owned by
 //! the maintainer), so the kernels are hand-rolled f64:
@@ -124,6 +134,26 @@ pub(crate) const MEMBERS: &[(&str, &str)] = &[
     ("sum_col", "matrix.sum_col"),
     ("variance", "matrix.variance"),
     ("stdev", "matrix.stdev"),
+    // ── slice 39c: remaining P3 helpers and eigen kernels ──────────────
+    ("avg_col", "matrix.avg_col"),
+    ("avg_row", "matrix.avg_row"),
+    ("copy_col", "matrix.copy_col"),
+    ("copy_row", "matrix.copy_row"),
+    ("fill_col", "matrix.fill_col"),
+    ("fill_diagonal", "matrix.fill_diagonal"),
+    ("fill_row", "matrix.fill_row"),
+    ("max_col", "matrix.max_col"),
+    ("max_row", "matrix.max_row"),
+    ("min_col", "matrix.min_col"),
+    ("min_row", "matrix.min_row"),
+    ("mode_all", "matrix.mode_all"),
+    ("mode_col", "matrix.mode_col"),
+    ("mode_row", "matrix.mode_row"),
+    ("reverse_cols", "matrix.reverse_cols"),
+    ("reverse_rows", "matrix.reverse_rows"),
+    ("sort_indices", "matrix.sort_indices"),
+    ("eigenvalues", "matrix.eigenvalues"),
+    ("eigenvectors", "matrix.eigenvectors"),
 ];
 
 /// Resolve a receiver member (`m.get`) to its builtin tag (`matrix.get`).
@@ -593,20 +623,17 @@ impl Matrix {
 
     /// Most common cell, first-seen winning ties (PYNE `Counter.most_common`).
     fn mode(&self) -> Value {
-        let mut counts: Vec<(Value, usize)> = Vec::new();
-        for cell in self.cells() {
-            match counts.iter_mut().find(|(v, _)| cell_eq(v, cell)) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((cell.clone(), 1)),
-            }
-        }
-        let mut best: Option<&(Value, usize)> = None;
-        for entry in &counts {
-            if best.is_none_or(|b| entry.1 > b.1) {
-                best = Some(entry);
-            }
-        }
-        best.map(|(v, _)| v.clone()).unwrap_or(Value::Na)
+        mode_values(self.cells())
+    }
+
+    /// Most common cell in one row (PYNE `mode_row`).
+    fn mode_row(&self, index: usize) -> Value {
+        mode_values((0..self.cols).map(|c| self.get(index, c)))
+    }
+
+    /// Most common cell in one column (PYNE `mode_col`).
+    fn mode_col(&self, index: usize) -> Value {
+        mode_values((0..self.rows).map(|r| self.get(r, index)))
     }
 
     fn trace(&self) -> f64 {
@@ -673,6 +700,136 @@ impl Matrix {
         (0..self.rows)
             .filter_map(|r| cell_f64(self.get(r, index)))
             .sum()
+    }
+
+    // ── row / column copies and per-line aggregates (slice 39c) ─────────
+
+    /// Copy one row as an owned vector (PYNE `copy_row`).
+    fn copy_row(&self, index: usize) -> Vec<Value> {
+        (0..self.cols).map(|c| self.get(index, c).clone()).collect()
+    }
+
+    /// Copy one column as an owned vector (PYNE `copy_col`).
+    fn copy_col(&self, index: usize) -> Vec<Value> {
+        (0..self.rows).map(|r| self.get(r, index).clone()).collect()
+    }
+
+    /// Mean of the numeric cells in one row; `0.0` when there is none
+    /// (PYNE `avg_row`).
+    fn avg_row(&self, index: usize) -> f64 {
+        let (sum, count) = (0..self.cols)
+            .filter_map(|c| cell_f64(self.get(index, c)))
+            .fold((0.0, 0usize), |(s, n), x| (s + x, n + 1));
+        if count == 0 {
+            0.0
+        } else {
+            sum / count as f64
+        }
+    }
+
+    /// Mean of the numeric cells in one column; `0.0` when there is none
+    /// (PYNE `avg_col`).
+    fn avg_col(&self, index: usize) -> f64 {
+        let (sum, count) = (0..self.rows)
+            .filter_map(|r| cell_f64(self.get(r, index)))
+            .fold((0.0, 0usize), |(s, n), x| (s + x, n + 1));
+        if count == 0 {
+            0.0
+        } else {
+            sum / count as f64
+        }
+    }
+
+    /// Smallest numeric cell in one row; `None` when there is none
+    /// (PYNE `min_row`).
+    fn min_row(&self, index: usize) -> Option<f64> {
+        (0..self.cols)
+            .filter_map(|c| cell_f64(self.get(index, c)))
+            .reduce(f64::min)
+    }
+
+    /// Smallest numeric cell in one column; `None` when there is none
+    /// (PYNE `min_col`).
+    fn min_col(&self, index: usize) -> Option<f64> {
+        (0..self.rows)
+            .filter_map(|r| cell_f64(self.get(r, index)))
+            .reduce(f64::min)
+    }
+
+    /// Largest numeric cell in one row; `None` when there is none
+    /// (PYNE `max_row`).
+    fn max_row(&self, index: usize) -> Option<f64> {
+        (0..self.cols)
+            .filter_map(|c| cell_f64(self.get(index, c)))
+            .reduce(f64::max)
+    }
+
+    /// Largest numeric cell in one column; `None` when there is none
+    /// (PYNE `max_col`).
+    fn max_col(&self, index: usize) -> Option<f64> {
+        (0..self.rows)
+            .filter_map(|r| cell_f64(self.get(r, index)))
+            .reduce(f64::max)
+    }
+
+    /// Overwrite one row in place (PYNE `fill_row`).
+    fn fill_row(&mut self, index: usize, value: Value) {
+        for c in 0..self.cols {
+            self.set(index, c, value.clone());
+        }
+    }
+
+    /// Overwrite one column in place (PYNE `fill_col`).
+    fn fill_col(&mut self, index: usize, value: Value) {
+        for r in 0..self.rows {
+            self.set(r, index, value.clone());
+        }
+    }
+
+    /// Overwrite the main diagonal in place (PYNE `fill_diagonal`).
+    fn fill_diagonal(&mut self, value: Value) {
+        for i in 0..self.rows.min(self.cols) {
+            self.set(i, i, value.clone());
+        }
+    }
+
+    /// Reverse row order in place (PYNE `reverse_rows`).
+    fn reverse_rows(&mut self) {
+        for r in 0..self.rows / 2 {
+            let (a, b) = (r * self.cols, (self.rows - 1 - r) * self.cols);
+            for c in 0..self.cols {
+                self.data.swap(a + c, b + c);
+            }
+        }
+    }
+
+    /// Reverse each row's element order in place (PYNE `reverse_cols`).
+    fn reverse_cols(&mut self) {
+        if self.cols == 0 {
+            return;
+        }
+        for r in 0..self.rows {
+            let start = r * self.cols;
+            self.data[start..start + self.cols].reverse();
+        }
+    }
+
+    /// Row indices in the order `matrix.sort` would put the rows; `na` rows
+    /// last and stable (PYNE `sort_indices`).
+    fn sort_indices(&self, column: usize, reverse: bool, field: Option<&Value>) -> Vec<i64> {
+        if self.rows == 0 || self.cols == 0 {
+            return Vec::new();
+        }
+        let mut idx: Vec<i64> = (0..self.rows as i64).collect();
+        idx.sort_by(|&a, &b| {
+            super::builtins::array_sort_cmp(
+                self.get(a as usize, column),
+                self.get(b as usize, column),
+                field,
+                reverse,
+            )
+        });
+        idx
     }
 }
 
@@ -904,6 +1061,28 @@ fn cell_eq(a: &Value, b: &Value) -> bool {
         (None, None) => a == b,
         _ => false,
     }
+}
+
+/// Most common cell over an arbitrary cell iterator, first-seen winning ties
+/// (PYNE `Counter.most_common(1)`); `na` when the iterator is empty.
+fn mode_values<'a, I>(cells: I) -> Value
+where
+    I: IntoIterator<Item = &'a Value>,
+{
+    let mut counts: Vec<(Value, usize)> = Vec::new();
+    for cell in cells {
+        match counts.iter_mut().find(|(v, _)| cell_eq(v, cell)) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((cell.clone(), 1)),
+        }
+    }
+    let mut best: Option<&(Value, usize)> = None;
+    for entry in &counts {
+        if best.is_none_or(|b| entry.1 > b.1) {
+            best = Some(entry);
+        }
+    }
+    best.map(|(v, _)| v.clone()).unwrap_or(Value::Na)
 }
 
 // ── linear-algebra kernels (slice 35a) ─────────────────────────────────
@@ -1193,6 +1372,361 @@ fn kron_grid(a: &Matrix, b: &Matrix) -> Matrix {
         }
     }
     out
+}
+
+// ── eigenvalues / eigenvectors (slice 39c) ─────────────────────────────
+//
+// PYNE defers to numpy and keeps `.real`; a faithful port therefore needs a
+// complex eigensolver. Everything below is hand-rolled f64 complex arithmetic
+// (no external dependency): Hessenberg reduction, complex Givens QR with a
+// Wilkinson shift, and a null-space solve for the vectors. Only the real part
+// reaches Pine.
+
+#[derive(Clone, Copy, Debug)]
+struct Cpx {
+    re: f64,
+    im: f64,
+}
+
+impl Cpx {
+    const ZERO: Self = Self { re: 0.0, im: 0.0 };
+    const ONE: Self = Self { re: 1.0, im: 0.0 };
+
+    fn new(re: f64, im: f64) -> Self {
+        Self { re, im }
+    }
+
+    fn add(self, o: Self) -> Self {
+        Self::new(self.re + o.re, self.im + o.im)
+    }
+
+    fn sub(self, o: Self) -> Self {
+        Self::new(self.re - o.re, self.im - o.im)
+    }
+
+    fn mul(self, o: Self) -> Self {
+        Self::new(
+            self.re * o.re - self.im * o.im,
+            self.re * o.im + self.im * o.re,
+        )
+    }
+
+    fn scale(self, k: f64) -> Self {
+        Self::new(self.re * k, self.im * k)
+    }
+
+    fn conj(self) -> Self {
+        Self::new(self.re, -self.im)
+    }
+
+    fn abs2(self) -> f64 {
+        self.re * self.re + self.im * self.im
+    }
+
+    fn abs(self) -> f64 {
+        self.abs2().sqrt()
+    }
+
+    fn div(self, o: Self) -> Self {
+        let d = o.abs2();
+        if d == 0.0 {
+            return Self::ZERO;
+        }
+        Self::new(
+            (self.re * o.re + self.im * o.im) / d,
+            (self.im * o.re - self.re * o.im) / d,
+        )
+    }
+
+    fn sqrt(self) -> Self {
+        if self.im == 0.0 {
+            return if self.re >= 0.0 {
+                Self::new(self.re.sqrt(), 0.0)
+            } else {
+                Self::new(0.0, (-self.re).sqrt())
+            };
+        }
+        let r = self.abs();
+        let re = ((r + self.re) / 2.0).sqrt();
+        let im = ((r - self.re) / 2.0).sqrt().copysign(self.im);
+        Self::new(re, im)
+    }
+}
+
+fn cpx_identity(n: usize) -> Vec<Vec<Cpx>> {
+    (0..n)
+        .map(|r| {
+            (0..n)
+                .map(|c| if r == c { Cpx::ONE } else { Cpx::ZERO })
+                .collect()
+        })
+        .collect()
+}
+
+/// Complex Givens rotation zeroing `b`: `G = [[c, s], [-conj(s), c]]` with
+/// `c` real, so `G [a, b]^T = [r, 0]^T`.
+fn givens(a: Cpx, b: Cpx) -> (f64, Cpx) {
+    if b.abs2() == 0.0 {
+        return (1.0, Cpx::ZERO);
+    }
+    if a.abs2() == 0.0 {
+        return (0.0, Cpx::ONE);
+    }
+    let t = (a.abs2() + b.abs2()).sqrt();
+    let c = a.abs() / t;
+    let s = a.mul(b.conj()).scale(1.0 / (a.abs() * t));
+    (c, s)
+}
+
+/// Left-multiply rows `i-1, i` by `G` over `[from, to)`.
+#[allow(clippy::needless_range_loop)] // the rotation reads both rows at once
+fn apply_left(m: &mut [Vec<Cpx>], i: usize, c: f64, s: Cpx, from: usize, to: usize) {
+    for k in from..to {
+        let a = m[i - 1][k];
+        let b = m[i][k];
+        m[i - 1][k] = a.scale(c).add(s.mul(b));
+        m[i][k] = a.mul(s.conj()).scale(-1.0).add(b.scale(c));
+    }
+}
+
+/// Right-multiply columns `i-1, i` by `G^H` over `[from, to)`.
+#[allow(clippy::needless_range_loop)] // the rotation reads both columns at once
+fn apply_right(m: &mut [Vec<Cpx>], i: usize, c: f64, s: Cpx, from: usize, to: usize) {
+    for k in from..to {
+        let a = m[k][i - 1];
+        let b = m[k][i];
+        m[k][i - 1] = a.scale(c).add(s.conj().mul(b));
+        m[k][i] = a.mul(s).scale(-1.0).add(b.scale(c));
+    }
+}
+
+/// Similarity-reduce to upper Hessenberg (`A = G A G^H` per rotation).
+fn to_hessenberg(h: &mut [Vec<Cpx>], n: usize) {
+    for j in 0..n {
+        for i in (j + 2..n).rev() {
+            let (c, s) = givens(h[i - 1][j], h[i][j]);
+            if s.abs2() == 0.0 {
+                continue;
+            }
+            apply_left(h, i, c, s, j, n);
+            apply_right(h, i, c, s, 0, n);
+        }
+    }
+}
+
+/// One shifted complex QR step on the leading `n x n` block:
+/// `H <- R Q + shift * I` where `Q R = H - shift * I`.
+fn qr_step(h: &mut [Vec<Cpx>], n: usize, shift: Cpx) {
+    let mut r = vec![vec![Cpx::ZERO; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            r[i][j] = h[i][j];
+        }
+        r[i][i] = r[i][i].sub(shift);
+    }
+    let mut q = cpx_identity(n);
+    for j in 0..n {
+        for i in (j + 1..n).rev() {
+            let (c, s) = givens(r[i - 1][j], r[i][j]);
+            if s.abs2() == 0.0 {
+                continue;
+            }
+            apply_left(&mut r, i, c, s, j, n);
+            apply_right(&mut q, i, c, s, 0, n);
+        }
+    }
+    for i in 0..n {
+        for j in 0..n {
+            let mut sum = Cpx::ZERO;
+            for k in 0..n {
+                sum = sum.add(r[i][k].mul(q[k][j]));
+            }
+            h[i][j] = sum;
+        }
+        h[i][i] = h[i][i].add(shift);
+    }
+}
+
+/// Eigenvalues of the trailing 2x2 block of an `m x m` Hessenberg matrix.
+fn trailing_pair(h: &[Vec<Cpx>], m: usize) -> (Cpx, Cpx) {
+    let a = h[m - 2][m - 2];
+    let b = h[m - 2][m - 1];
+    let c = h[m - 1][m - 2];
+    let d = h[m - 1][m - 1];
+    let tr = a.add(d);
+    let det = a.mul(d).sub(b.mul(c));
+    let disc = tr.mul(tr).sub(det.scale(4.0)).sqrt();
+    (tr.add(disc).scale(0.5), tr.sub(disc).scale(0.5))
+}
+
+/// Wilkinson shift: the trailing-2x2 eigenvalue closer to the bottom-right
+/// entry.
+fn wilkinson_shift(h: &[Vec<Cpx>], m: usize) -> Cpx {
+    let (l1, l2) = trailing_pair(h, m);
+    let d = h[m - 1][m - 1];
+    if l1.sub(d).abs() <= l2.sub(d).abs() {
+        l1
+    } else {
+        l2
+    }
+}
+
+fn eigenvalues_cpx(a: &[Vec<f64>]) -> Vec<Cpx> {
+    let n = a.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut h: Vec<Vec<Cpx>> = a
+        .iter()
+        .map(|row| row.iter().map(|&x| Cpx::new(x, 0.0)).collect())
+        .collect();
+    to_hessenberg(&mut h, n);
+    let mut eig = vec![Cpx::ZERO; n];
+    let mut m = n;
+    let mut iter = 0usize;
+    let max_iter = 2000 + 200 * n;
+    while m > 1 {
+        let scale = h[m - 2][m - 2].abs() + h[m - 1][m - 1].abs();
+        let tol = 1e-14 * scale.max(1e-300);
+        if h[m - 1][m - 2].abs() <= tol {
+            eig[m - 1] = h[m - 1][m - 1];
+            m -= 1;
+            iter = 0;
+            continue;
+        }
+        if iter >= max_iter {
+            // Non-convergence fallback: keep the trailing 2x2 eigenpairs.
+            let (l1, l2) = trailing_pair(&h, m);
+            eig[m - 1] = l1;
+            eig[m - 2] = l2;
+            m -= 2;
+            iter = 0;
+            continue;
+        }
+        let shift = wilkinson_shift(&h, m);
+        qr_step(&mut h, m, shift);
+        iter += 1;
+    }
+    if m == 1 {
+        eig[0] = h[0][0];
+    }
+    eig
+}
+
+/// A unit eigenvector for `lambda`, found by row-reducing `A - lambda I`.
+/// The free variable is set to one and back-substituted; the result is then
+/// unit-normalised with its largest component made real (LAPACK's phase
+/// convention, which keeps conjugate pairs' real parts aligned).
+#[allow(clippy::needless_range_loop)] // pivot search/elimination are index-driven
+fn eigenvector_cpx(a: &[Vec<f64>], lambda: Cpx) -> Vec<Cpx> {
+    let n = a.len();
+    let mut m: Vec<Vec<Cpx>> = a
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            row.iter()
+                .enumerate()
+                .map(|(j, &x)| {
+                    let v = Cpx::new(x, 0.0);
+                    if i == j {
+                        v.sub(lambda)
+                    } else {
+                        v
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let max_abs = m.iter().flatten().fold(0.0f64, |acc, x| acc.max(x.abs()));
+    let tol = 1e-12 * max_abs.max(1.0);
+    let mut pivot_cols = Vec::new();
+    let mut row = 0usize;
+    for col in 0..n {
+        let mut piv = row;
+        let mut best = 0.0;
+        for r in row..n {
+            let v = m[r][col].abs();
+            if v > best {
+                best = v;
+                piv = r;
+            }
+        }
+        if best <= tol {
+            continue;
+        }
+        m.swap(row, piv);
+        let lead = m[row][col];
+        for r in row + 1..n {
+            let factor = m[r][col].div(lead);
+            if factor.abs2() != 0.0 {
+                for k in col..n {
+                    m[r][k] = m[r][k].sub(factor.mul(m[row][k]));
+                }
+            }
+        }
+        pivot_cols.push(col);
+        row += 1;
+        if row == n {
+            break;
+        }
+    }
+
+    let mut is_pivot = vec![false; n];
+    for &c in &pivot_cols {
+        is_pivot[c] = true;
+    }
+    let mut v = vec![Cpx::ZERO; n];
+    let free = match (0..n).find(|&c| !is_pivot[c]) {
+        Some(f) => f,
+        None => return v,
+    };
+    v[free] = Cpx::ONE;
+    for (r, &col) in pivot_cols.iter().enumerate().rev() {
+        let mut sum = Cpx::ZERO;
+        for k in 0..n {
+            if k != col {
+                sum = sum.add(m[r][k].mul(v[k]));
+            }
+        }
+        v[col] = Cpx::ZERO.sub(sum).div(m[r][col]);
+    }
+
+    let norm = v.iter().map(|x| x.abs2()).sum::<f64>().sqrt();
+    if norm > 0.0 {
+        for x in &mut v {
+            *x = x.scale(1.0 / norm);
+        }
+        let big_abs = v.iter().fold(0.0f64, |acc, x| acc.max(x.abs()));
+        if big_abs > 0.0 {
+            // LAPACK makes the largest component real; on a near-tie keep the
+            // first component so conjugate pairs stay aligned (a 1-ulp
+            // magnitude difference must not flip the phase).
+            let threshold = big_abs * (1.0 - 1e-12);
+            let big = v.iter().position(|x| x.abs() >= threshold).unwrap_or(0);
+            let phase = v[big].conj().scale(1.0 / v[big].abs());
+            for x in &mut v {
+                *x = x.mul(phase);
+            }
+        }
+    }
+    v
+}
+
+/// Eigenvectors as columns of an `n x n` real grid (PYNE `np.real(vecs)`).
+fn eigenvectors_grid(a: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let n = a.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let eig = eigenvalues_cpx(a);
+    let mut grid = vec![vec![0.0; n]; n];
+    for (j, &lambda) in eig.iter().enumerate() {
+        let v = eigenvector_cpx(a, lambda);
+        for (i, x) in v.iter().enumerate() {
+            grid[i][j] = x.re;
+        }
+    }
+    grid
 }
 
 /// Integer argument that PYNE's `_expect_int` rejects `na` for (indices in
@@ -1503,6 +2037,105 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
             };
             Ok(Value::Float(total))
         }
+        // ── slice 39c: row / column helpers ────────────────────────────
+        "copy_row" | "copy_col" | "avg_row" | "avg_col" | "min_row" | "min_col" | "max_row"
+        | "max_col" | "mode_row" | "mode_col" => {
+            let what = format!("matrix.{member}");
+            arity(&what, args, 2, 2, span)?;
+            let m = expect_matrix(&args[0], &what, span)?;
+            let index = required_int(&args[1], &format!("{what} index"), span)?;
+            let m = m.borrow();
+            let (len, label) = if member.ends_with("_row") {
+                (m.rows(), "row")
+            } else {
+                (m.cols(), "column")
+            };
+            if index < 0 || index as usize >= len {
+                return Err(EvalError::at(
+                    span,
+                    format!("{what}: {label} index {index} out of range ({label}s {len})"),
+                ));
+            }
+            let i = index as usize;
+            Ok(match member {
+                "copy_row" => Value::Array(Rc::new(RefCell::new(m.copy_row(i)))),
+                "copy_col" => Value::Array(Rc::new(RefCell::new(m.copy_col(i)))),
+                "avg_row" => Value::Float(m.avg_row(i)),
+                "avg_col" => Value::Float(m.avg_col(i)),
+                "min_row" => m.min_row(i).map_or(Value::Na, Value::Float),
+                "min_col" => m.min_col(i).map_or(Value::Na, Value::Float),
+                "max_row" => m.max_row(i).map_or(Value::Na, Value::Float),
+                "max_col" => m.max_col(i).map_or(Value::Na, Value::Float),
+                "mode_row" => m.mode_row(i),
+                _ => m.mode_col(i),
+            })
+        }
+        "fill_row" | "fill_col" => {
+            let what = format!("matrix.{member}");
+            arity(&what, args, 3, 3, span)?;
+            let m = expect_matrix(&args[0], &what, span)?;
+            let index = required_int(&args[1], &format!("{what} index"), span)?;
+            let value = args[2].clone();
+            let mut m = m.borrow_mut();
+            let (len, label) = if member == "fill_row" {
+                (m.rows(), "row")
+            } else {
+                (m.cols(), "column")
+            };
+            if index < 0 || index as usize >= len {
+                return Err(EvalError::at(
+                    span,
+                    format!("{what}: {label} index {index} out of range ({label}s {len})"),
+                ));
+            }
+            if member == "fill_row" {
+                m.fill_row(index as usize, value);
+            } else {
+                m.fill_col(index as usize, value);
+            }
+            Ok(Value::Na)
+        }
+        "fill_diagonal" => {
+            arity("matrix.fill_diagonal", args, 2, 2, span)?;
+            let m = expect_matrix(&args[0], "matrix.fill_diagonal", span)?;
+            let value = args[1].clone();
+            m.borrow_mut().fill_diagonal(value);
+            Ok(Value::Na)
+        }
+        "reverse_rows" | "reverse_cols" => {
+            let what = format!("matrix.{member}");
+            arity(&what, args, 1, 1, span)?;
+            let m = expect_matrix(&args[0], &what, span)?;
+            let mut m = m.borrow_mut();
+            if member == "reverse_rows" {
+                m.reverse_rows();
+            } else {
+                m.reverse_cols();
+            }
+            Ok(Value::Na)
+        }
+        "sort_indices" => {
+            arity("matrix.sort_indices", args, 1, 4, span)?;
+            let m = expect_matrix(&args[0], "matrix.sort_indices", span)?;
+            let column = optional_int(args.get(1), 0, "matrix.sort_indices column", span)?;
+            let reverse = args
+                .get(2)
+                .is_some_and(super::builtins::array_is_descending);
+            let field = args.get(3).cloned();
+            let m = m.borrow();
+            if m.rows() > 0 && (column < 0 || column as usize >= m.cols()) {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "matrix.sort_indices: column index {column} out of range (columns {})",
+                        m.cols()
+                    ),
+                ));
+            }
+            let idx = m.sort_indices(column.max(0) as usize, reverse, field.as_ref());
+            let out: Vec<Value> = idx.into_iter().map(Value::Int).collect();
+            Ok(Value::Array(Rc::new(RefCell::new(out))))
+        }
         // ── slice 36a: predicates and reductions ────────────────────────
         "is_zero" | "is_identity" | "is_square" | "is_diagonal" | "is_antidiagonal"
         | "is_symmetric" | "is_antisymmetric" | "is_triangular" | "is_binary" | "is_stochastic" => {
@@ -1760,9 +2393,10 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
                 None => Value::Na,
             })
         }
-        "mode" => {
-            arity("matrix.mode", args, 1, 1, span)?;
-            let m = expect_matrix(&args[0], "matrix.mode", span)?;
+        "mode" | "mode_all" => {
+            let what = format!("matrix.{member}");
+            arity(&what, args, 1, 1, span)?;
+            let m = expect_matrix(&args[0], &what, span)?;
             Ok(m.borrow().mode())
         }
         "trace" => {
@@ -1837,6 +2471,36 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
             }
             let out = pow_grid(&float_grid(&m), n as u64);
             Ok(Value::Matrix(Rc::new(RefCell::new(from_grid(out)))))
+        }
+        // ── slice 39c: eigen kernels ────────────────────────────────────
+        "eigenvalues" => {
+            arity("matrix.eigenvalues", args, 1, 1, span)?;
+            let m = expect_matrix(&args[0], "matrix.eigenvalues", span)?;
+            let m = m.borrow();
+            if !m.is_square() {
+                return Err(EvalError::at(
+                    span,
+                    "matrix.eigenvalues requires a square matrix",
+                ));
+            }
+            let out: Vec<Value> = eigenvalues_cpx(&float_grid(&m))
+                .into_iter()
+                .map(|z| Value::Float(z.re))
+                .collect();
+            Ok(Value::Array(Rc::new(RefCell::new(out))))
+        }
+        "eigenvectors" => {
+            arity("matrix.eigenvectors", args, 1, 1, span)?;
+            let m = expect_matrix(&args[0], "matrix.eigenvectors", span)?;
+            let m = m.borrow();
+            if !m.is_square() {
+                return Err(EvalError::at(
+                    span,
+                    "matrix.eigenvectors requires a square matrix",
+                ));
+            }
+            let grid = eigenvectors_grid(&float_grid(&m));
+            Ok(Value::Matrix(Rc::new(RefCell::new(from_grid(grid)))))
         }
         other => Err(EvalError::at(
             span,

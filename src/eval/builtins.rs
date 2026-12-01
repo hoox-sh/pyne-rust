@@ -855,6 +855,83 @@ fn ticker_int_str(v: &Value) -> Option<String> {
     Some((f as i64).to_string())
 }
 
+/// A `ticker.*` symbol argument. PYNE stores a `TickerInfo` whose `str()` is
+/// the symbol; this engine keeps only that string, so session/adjustment
+/// metadata collapses away. `na` reads as an omitted (`None`) argument.
+fn ticker_symbol_arg(v: &Value) -> String {
+    match v {
+        Value::Na => String::new(),
+        other => str_of_value(other),
+    }
+}
+
+/// PYNE `ticker.new` / `ticker.modify` / `ticker.inherit` /
+/// `ticker.standard`: symbol-string builders. Session and adjustment are
+/// accepted (and ignored) because the engine has no metadata carrier.
+fn ticker_meta(tag: &str, args: &[Value], span: Span) -> Result<Value, EvalError> {
+    let name = tag.strip_prefix("ticker.").unwrap_or(tag);
+    let out = match name {
+        // ticker.new(prefix, ticker[, session[, adjustment]])
+        // One argument is the full-symbol shorthand.
+        "new" => {
+            arity("ticker.new", args, 0, 4, span)?;
+            let prefix = args
+                .first()
+                .map(ticker_symbol_arg)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let ticker = args
+                .get(1)
+                .map(ticker_symbol_arg)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if !prefix.is_empty() && !ticker.is_empty() {
+                format!("{prefix}:{ticker}")
+            } else if !ticker.is_empty() {
+                ticker
+            } else {
+                prefix
+            }
+        }
+        // ticker.modify(tickerid, symbol?, session?, adjustment?): a `na`
+        // replacement keeps the original symbol.
+        "modify" => {
+            arity("ticker.modify", args, 1, 4, span)?;
+            let base = ticker_symbol_arg(&args[0]);
+            match args.get(1) {
+                Some(v) if !matches!(v, Value::Na) => ticker_symbol_arg(v),
+                _ => base,
+            }
+        }
+        // ticker.inherit(symbol) | ticker.inherit(from, symbol). With two
+        // arguments the second wins unless it is `na`/empty.
+        "inherit" => {
+            arity("ticker.inherit", args, 0, 2, span)?;
+            match args.get(1) {
+                Some(v) => {
+                    let target = ticker_symbol_arg(v);
+                    if target.is_empty() {
+                        args.first().map(ticker_symbol_arg).unwrap_or_default()
+                    } else {
+                        target
+                    }
+                }
+                None => args.first().map(ticker_symbol_arg).unwrap_or_default(),
+            }
+        }
+        // ticker.standard(symbol?): zero args means "the chart symbol", which
+        // the host fills; the engine's placeholder is the empty string.
+        "standard" => {
+            arity("ticker.standard", args, 0, 1, span)?;
+            args.first().map(ticker_symbol_arg).unwrap_or_default()
+        }
+        _ => unreachable!("ticker_meta called with {tag}"),
+    };
+    Ok(Value::Str(std::rc::Rc::from(out)))
+}
+
 // ── interned `ns.member` builtin tags ──────────────────────────────────────
 // `Value::Builtin` carries a `&'static str`. Build the table once per
 // namespace instead of leaking a fresh string per call (this used to be one
@@ -1235,14 +1312,18 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         "ticker" => {
             return match member {
                 "heikinashi" => Ok(Value::Builtin("ticker.heikinashi")),
+                "inherit" => Ok(Value::Builtin("ticker.inherit")),
                 "kagi" => Ok(Value::Builtin("ticker.kagi")),
                 "linebreak" => Ok(Value::Builtin("ticker.linebreak")),
+                "modify" => Ok(Value::Builtin("ticker.modify")),
+                "new" => Ok(Value::Builtin("ticker.new")),
                 "pointfigure" => Ok(Value::Builtin("ticker.pointfigure")),
                 "renko" => Ok(Value::Builtin("ticker.renko")),
+                "standard" => Ok(Value::Builtin("ticker.standard")),
                 _ => Err(EvalError::at(
                     span,
                     format!(
-                        "unknown member `ticker.{member}` (supported: heikinashi, kagi, linebreak, pointfigure, renko)"
+                        "unknown member `ticker.{member}` (supported: heikinashi, inherit, kagi, linebreak, modify, new, pointfigure, renko, standard)"
                     ),
                 )),
             };
@@ -4000,6 +4081,11 @@ pub fn call_builtin(
         // Pine v6 ticker constructors: pure symbol-string builders.
         "ticker.heikinashi" | "ticker.kagi" | "ticker.linebreak" | "ticker.pointfigure"
         | "ticker.renko" => ticker_constructor(tag, args, span),
+        // `ticker.new`/`modify`/`inherit`/`standard`: symbol builders with
+        // optional metadata (the engine keeps only the symbol string).
+        "ticker.new" | "ticker.modify" | "ticker.inherit" | "ticker.standard" => {
+            ticker_meta(tag, args, span)
+        }
         // Named args for input.* are merged by `call_input`; a bare
         // positional-only call reaches here with args == positional.
         _ if tag.starts_with("input.") => input_typed(tag, args, span),
