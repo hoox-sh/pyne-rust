@@ -5,13 +5,21 @@ Companion data: `parity/bare-aliases.tsv` (one row per name, sorted by bucket th
 
 Read-only survey. Nothing was implemented, renamed, or committed.
 
+> **2026-12-01 re-adjudication** (see `undefined-bare-names.md`): `stoch_smooth`,
+> `rsi_divergence` and `momentum_divergence` moved `undefined` → `legacy` (all three are
+> documented, implementable formulas — slow stochastic; RSI/price divergence; momentum/price
+> divergence — PYNE's handlers are wrong for all three). `fear_greed_index` and `gamma_levels`
+> stay `undefined` but are flagged **host_dependent** (real concepts; need data outside chart
+> scope — CNN/alternative.me feeds and options-chain OI respectively). The other 42 undefined
+> names remain `undefined` (drop). Counts below reflect the re-adjudication.
+
 ## Counts
 
 | bucket | count |
 | --- | --- |
 | `alias` | 100 |
-| `legacy` | 48 |
-| `undefined` | 47 |
+| `legacy` | 51 |
+| `undefined` | 44 |
 | **total** | **195** |
 
 ## Method
@@ -109,10 +117,16 @@ engine already ships `ta.dema`/`ta.tema`.
   `ta.willr`, which is also not a Pine v6 name. The v6 spelling is `ta.wpr`.
 - `sum` -> `math.sum`: `ta.sum` does not exist; the v6 name is `math.sum`.
 
-## Legacy (48)
+## Legacy (51)
 
 Every row has a PYNE handler that computes a real formula. None has a confirmed v6
 `<ns>.<name>`, so each needs an implementation decision rather than a rename.
+
+Re-adjudicated on 2026-12-01 (from the undefined bucket, full evidence in
+`undefined-bare-names.md`): `stoch_smooth` (Lane's slow stochastic — SMA-slowed %K/%D,
+PYNE wrongly used EMA), `rsi_divergence` (ChartSchool RSI divergence definition; PYNE's
+min-max rescale is not a divergence detector), `momentum_divergence` (same pivot-compare
+engine on a momentum source).
 
 The bare-call counts confirm this is where the real v4 surface lives: `donchian()` 638,
 `adx()` 421, `fixnan()` 1205, `plotarrow()` 284. Those four alone are 2,548 call sites in the
@@ -179,11 +193,15 @@ does not list.
 **Removed v4 function**: `tickerid(prefix, ticker)` — replaced by `syminfo.tickerid` /
 `ticker.new`.
 
-## Undefined (47)
+## Undefined (44)
 
-Grouped by reason. None should be implemented as a `ta.*` builtin.
+Grouped by reason. Full per-name evidence and per-name recommendations: `undefined-bare-names.md`
+(2026-12-01). None should be implemented as a `ta.*` builtin without a data-source decision.
+`fear_greed_index` and `gamma_levels` are flagged **host_dependent** there: real concepts,
+but they need data outside chart scope (CNN/alternative.me-style feeds; options-chain
+open interest for gamma levels) — do not implement from OHLCV.
 
-### Heuristic score / classifier — hardcoded weights or thresholds, no standard formula (32)
+### Heuristic score / classifier — hardcoded weights or thresholds, no standard formula (30)
 
 - `acceleration_factor` — PYNE AdvancedIndicators._builtin_ta_acceleration_factor normalises a momentum-list slope to [-2,2]; not the Bill Williams AC (AO - sma(AO,5)); no Pine/TA reference; not in v6-surface fixture (pynescript/tests/data/set06/indicators/2502,3664)
 - `advanced_breakout_detector` — PYNE AdvancedIndicators._builtin_ta_advanced_breakout_detector returns {breakout_detected, breakout_type, pullback_probability} from hardcoded thresholds (0.5 level/volume defaults); no Pine/TA reference
@@ -204,11 +222,9 @@ Grouped by reason. None should be implemented as a `ta.*` builtin.
 - `market_structure_pivot` — PYNE AdvancedIndicators._builtin_ta_market_structure_pivot: fractal/swing/block dict detector with hardcoded labels; no Pine reference
 - `max_loss_level` — PYNE AdvancedIndicators._builtin_ta_max_loss_level: stop = entry - account*maxLossPct/100, mixing account currency with price units; not an established indicator
 - `mean_reversion_score` — PYNE AdvancedIndicators._builtin_ta_mean_reversion_score: score = min(100, |close-sma|/sd * 20) with arbitrary scaling; no Pine reference
-- `momentum_divergence` — PYNE AdvancedIndicators._builtin_ta_momentum_divergence: multi-timeframe divergence dict; no formula, no Pine reference
 - `multi_timeframe_signal` — PYNE AdvancedIndicators._builtin_ta_multi_timeframe_signal: alignment dict over short/mid/long signals; no Pine reference
 - `probability_of_movement` — PYNE AdvancedIndicators._builtin_ta_probability_of_movement: min(1, d/(atr*sqrt(period)))*0.8+0.1; invented formula
 - `regime_adaptive_signal` — PYNE StrategiesIndicators._builtin_ta_regime_adaptive_signal: strength rescaled by a regime-fit multiplier -> dict with confidence; no Pine reference
-- `rsi_divergence` — PYNE OscillatorIndicators._builtin_ta_rsi_divergence: min-max scales RSI into [-1,1]; it does not detect divergence at all; misleading name
 - `signal_confluence` — PYNE AdvancedIndicators._builtin_ta_signal_confluence: counts bullish vs bearish flags -> {signal_count, confluence_level, primary_signal}; no Pine reference
 - `smart_money_flow` — PYNE AdvancedIndicators._builtin_ta_smart_money_flow: price-change/time-since-extreme heuristic in [-1,1]; not a money-flow formula
 - `strategy_score` — PYNE AdvancedIndicators._builtin_ta_strategy_score: arbitrary blend of rsi/macd/ema-cross/trend into [-100,100]; no Pine reference
@@ -238,11 +254,10 @@ Grouped by reason. None should be implemented as a `ta.*` builtin.
 - `voi` — PYNE VolumeIndicators._builtin_ta_voi: (buyVol - sellVol)/(buyVol + sellVol); trivial normalised delta, duplicates bid_ask_imbalance intent; 'Volume of Imbalance' is not an established name
 - `volume_momentum` — PYNE AdvancedIndicators._builtin_ta_volume_momentum: percent rate of change of volume, i.e. ta.roc(volume, n); no distinct builtin semantics
 
-### Generic composition with no established definition (4)
+### Generic composition with no established definition (3)
 
 - `comovement` — PYNE VolatilityIndicators._builtin_ta_comovement: percent of bars where both series move the same direction; 'Comovement Index' is not an established indicator; no Pine reference
 - `momentum_filter` — PYNE AdvancedIndicators._builtin_ta_momentum_filter: volume-weighted average of a momentum series; generic weighting, not a named indicator
-- `stoch_smooth` — PYNE OscillatorIndicators._builtin_ta_stoch_smooth: raw stoch then EMA(EMA), which is not the standard slow stochastic (SMA of %K); Pine v6 ta.stoch has no smoothing params
 - `volume_weighted_momentum` — PYNE VolumeIndicators._builtin_ta_volume_weighted_momentum: volume-weighted average momentum; generic composition, not a named indicator
 
 The strongest single piece of evidence in this bucket is in
@@ -258,7 +273,9 @@ High confidence, no caveat:
 - the 59-function `ta` set and the 8 `ta` variables from the v6 fixture,
 - `ticker.heikinashi|kagi|linebreak|pointfigure|renko` (corpus-confirmed),
 - `adx` as *not* a v6 function (two independent local citations),
-- every `undefined` row (handler inspection is decisive).
+- every `undefined` row (handler inspection is decisive; see `undefined-bare-names.md` for
+  the 2026-12-01 per-name adjudication — 42 `drop`, 2 `host_dependent`, 3 re-bucketed to
+  `legacy`).
 
 Verify against TradingView's v6 reference before implementing, because the local fixture is
 known-incomplete and my only support is "absent from the fixture and unused by 25.5k scripts":
@@ -274,4 +291,6 @@ target already recorded in the row.
 - `parity/bare-aliases.tsv` — 195 rows, `name<TAB>bucket<TAB>target_or_reference<TAB>evidence`,
   sorted by bucket then name (ASCII order).
 - `parity/bare-aliases-summary.md` — this file.
+- `parity/undefined-bare-names.md` — 2026-12-01 per-name evidence and disposition for the 47
+  names formerly bucketed `undefined` (counts, formulas, drop reasons, host-dependent flags).
 
