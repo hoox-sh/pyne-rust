@@ -80,6 +80,14 @@ fn bars_mom() -> Vec<Bar> {
         .collect()
 }
 
+fn bars_from_closes(closes: &[f64]) -> Vec<Bar> {
+    closes
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| Bar::new(c, c + 0.5, c - 0.5, c, 1000.0, (i as i64 + 1) * 1000))
+        .collect()
+}
+
 fn bars_engulf() -> Vec<Bar> {
     make(
         &[
@@ -354,6 +362,37 @@ fn momentum_divergence_bearish_highs() {
         &[
             "na", "na", "0.0", "0.0", "0.0", "0.0", "0.0", "0.0", "0.0", "-1.0", "0.0", "0.0",
             "0.0",
+        ],
+    );
+}
+
+#[test]
+fn rsi_divergence_bullish_and_bearish() {
+    // Lower price low with a higher RSI low -> bullish (+1); the next pivot
+    // high makes a higher high with a lower RSI high -> bearish (-1).
+    let bars = bars_from_closes(&[
+        6.0, 9.0, 6.0, 14.0, 19.0, 8.0, 10.0, 12.0, 8.0, 14.0, 7.0, 15.0, 10.0, 14.0,
+    ]);
+    assert_series(
+        &run_bars("rsi_divergence(close, 2, 1)\n", &bars),
+        &[
+            "na", "na", "0.0", "0.0", "0.0", "0.0", "0.0", "0.0", "0.0", "0.0", "0.0", "1.0",
+            "-1.0", "0.0",
+        ],
+    );
+}
+
+#[test]
+fn momentum_divergence_bullish_lows() {
+    // A lower swing low with a higher momentum low -> bullish (+1) at the
+    // confirming bar.
+    let bars = bars_from_closes(&[
+        6.0, 19.0, 15.0, 7.0, 9.0, 16.0, 16.0, 15.0, 6.0, 15.0, 15.0, 12.0,
+    ]);
+    assert_series(
+        &run_bars("momentum_divergence(close, 2, 1)\n", &bars),
+        &[
+            "na", "na", "0.0", "0.0", "0.0", "0.0", "0.0", "0.0", "0.0", "1.0", "0.0", "0.0",
         ],
     );
 }
