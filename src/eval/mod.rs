@@ -54,6 +54,7 @@ pub use request::{
 };
 pub use rng::DEFAULT_RANDOM_SEED;
 mod alerts;
+mod boxes;
 mod labels;
 pub(crate) mod legacy;
 mod lines;
@@ -70,6 +71,7 @@ pub(crate) mod timeframe;
 mod timestamp;
 
 pub use alerts::AlertConditionRecord;
+pub use boxes::BoxRecord;
 pub use labels::LabelRecord;
 pub use lines::LineRecord;
 pub use plots::{ExportKind, ExportRecord, LibraryInfo, PlotKind, PlotRecord};
@@ -274,6 +276,10 @@ pub enum Value {
     /// A Pine map: reference semantics (aliased on clone), insertion-ordered,
     /// mutable. `map.put`/`map.remove`/`map.clear` mutate the shared store.
     Map(std::rc::Rc<std::cell::RefCell<map::Map>>),
+    /// A `box.*` drawing handle (per-run index into the run's box table).
+    /// Distinct from `Int` so `type_name`/display/errors identify drawings;
+    /// `set_*`/`delete` mutate the record in place.
+    Box(usize),
     /// A bar series (OHLCV in this slice). Scalar contexts coerce to `current`.
     Series(std::rc::Rc<Series>),
     /// A builtin namespace (`math`, `str`, `input`).
@@ -318,6 +324,9 @@ impl PartialEq for Value {
             // identity; clones share the `Rc`, distinct objects never match.
             (Value::Matrix(a), Value::Matrix(b)) => std::rc::Rc::ptr_eq(a, b),
             (Value::Map(a), Value::Map(b)) => std::rc::Rc::ptr_eq(a, b),
+            // Drawing handles compare by their per-run id (like line handles,
+            // which are plain `Int`s).
+            (Value::Box(a), Value::Box(b)) => a == b,
             (Value::Series(a), Value::Series(b)) => a.current() == b.current(),
             (Value::Series(a), other) | (other, Value::Series(a)) => {
                 compare_eq(&Value::Float(a.current()), other)
@@ -338,6 +347,7 @@ impl PartialEq for Value {
             (Value::Array(_), _) | (_, Value::Array(_)) => false,
             (Value::Matrix(_), _) | (_, Value::Matrix(_)) => false,
             (Value::Map(_), _) | (_, Value::Map(_)) => false,
+            (Value::Box(_), _) | (_, Value::Box(_)) => false,
             (Value::Namespace(_), _) | (_, Value::Namespace(_)) => false,
             (Value::Builtin(_), _) | (_, Value::Builtin(_)) => false,
             (Value::BoundBuiltin(_), _) | (_, Value::BoundBuiltin(_)) => false,
@@ -411,6 +421,7 @@ impl fmt::Display for Value {
             }
             // PYNE `Map.__repr__` → `map(size)`.
             Value::Map(m) => write!(f, "map({})", m.borrow().size()),
+            Value::Box(h) => write!(f, "<box {h}>"),
             Value::Na => write!(f, "na"),
         }
     }
@@ -442,8 +453,8 @@ impl Value {
             | Value::Library(_)
             | Value::LibraryFn(_) => true,
             Value::Array(a) => !a.borrow().is_empty(),
-            // A matrix/map object is truthy even when empty (Python object).
-            Value::Matrix(_) | Value::Map(_) => true,
+            // A matrix/map/box object is truthy even when empty (Python object).
+            Value::Matrix(_) | Value::Map(_) | Value::Box(_) => true,
         }
     }
     fn is_str_like(&self) -> bool {
@@ -710,6 +721,9 @@ pub(crate) struct BarSession {
     /// mutated in place by `set_*`/`cell`/`clear`/`delete`). See
     /// [`tables::TableRecord`].
     pub(crate) tables: Vec<tables::TableRecord>,
+    /// Recorded `box.*` drawing objects (one record per `box.new`, mutated
+    /// in place by `set_*`/`delete`). See [`boxes::BoxRecord`].
+    pub(crate) boxes: Vec<boxes::BoxRecord>,
     /// Flat state tables for the IR path (the interpreter never touches
     /// them). Created lazily on first IR use, sized to the site slots.
     site_tables: SiteTables,
@@ -748,6 +762,7 @@ impl Default for BarSession {
             lines: Vec::new(),
             labels: Vec::new(),
             tables: Vec::new(),
+            boxes: Vec::new(),
             site_tables: SiteTables::default(),
             strategy: strategy::StrategyState::default(),
             rng: rng::SplitMix64::default(),
@@ -905,6 +920,7 @@ impl Env {
         global.insert("line".to_string(), Value::Namespace("line"));
         global.insert("label".to_string(), Value::Namespace("label"));
         global.insert("table".to_string(), Value::Namespace("table"));
+        global.insert("box".to_string(), Value::Namespace("box"));
         global.insert("position".to_string(), Value::Namespace("position"));
         global.insert("yloc".to_string(), Value::Namespace("yloc"));
         global.insert("time".to_string(), Value::Int(0));
@@ -1497,6 +1513,7 @@ fn soft_str(v: &Value) -> String {
             format!("matrix({}x{})", m.rows(), m.cols())
         }
         Value::Map(m) => format!("map({})", m.borrow().size()),
+        Value::Box(h) => format!("<box {h}>"),
     }
 }
 
@@ -2236,6 +2253,10 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         let v = tables::call(tag, positional, named, call.span, env)?;
                         return Ok(Flow::Value(Some(v)));
                     }
+                    if boxes::is_box_tag(tag) {
+                        let v = boxes::call(tag, positional, named, call.span, env)?;
+                        return Ok(Flow::Value(Some(v)));
+                    }
                     // Builtins accept positional args; input.* merges named
                     // args (UI parameters are inert headless) and the
                     // `array.*` family maps them onto parameter slots via its
@@ -2696,6 +2717,7 @@ pub(crate) fn type_name(v: &Value) -> String {
         Value::Array(_) => "array".into(),
         Value::Matrix(_) => "matrix".into(),
         Value::Map(_) => "map".into(),
+        Value::Box(_) => "box".into(),
         Value::Series(_) => "series".into(),
         Value::Namespace(_) => "namespace".into(),
         Value::Builtin(_) | Value::BoundBuiltin(..) => "builtin".into(),
@@ -4151,6 +4173,7 @@ pub(crate) fn finish_session(
         lines: sess.lines,
         labels: sess.labels,
         tables: sess.tables,
+        boxes: sess.boxes,
         strategy,
     }
 }
@@ -4169,7 +4192,9 @@ pub(crate) fn finish_session(
 /// in place by `set_*`/`delete` — see [`crate::eval::LabelRecord`]), and the
 /// recorded `table.*` drawing objects (`tables`, one record per `table.new`,
 /// mutated in place by `set_*`/`cell`/`clear`/`delete` — see
-/// [`crate::eval::TableRecord`]).
+/// [`crate::eval::TableRecord`]), and the recorded `box.*` drawing objects
+/// (`boxes`, one record per `box.new`, mutated in place by `set_*`/`delete` —
+/// see [`crate::eval::BoxRecord`]).
 #[derive(Debug)]
 pub struct EvalOutput {
     pub values: Vec<Value>,
@@ -4190,6 +4215,10 @@ pub struct EvalOutput {
     /// `cell_set_*`/`clear`/`delete` mutate it in place, so a deleted table
     /// stays in the vector with `deleted = true`.
     pub tables: Vec<tables::TableRecord>,
+    /// Recorded `box.*` drawing objects (one record per `box.new`), in
+    /// execution order. `set_*`/`delete` mutate a record in place, so a
+    /// deleted box stays in the vector with `deleted = true`.
+    pub boxes: Vec<boxes::BoxRecord>,
     /// Strategy ledger for the run — present iff the script declared
     /// `strategy(...)`. See [`StrategyResult`].
     pub strategy: Option<StrategyResult>,
@@ -4557,11 +4586,13 @@ pub fn eval_bars_full_with_timeframe_and_options(
         lines: sess.lines,
         labels: sess.labels,
         tables: sess.tables,
+        boxes: sess.boxes,
         strategy,
     })
 }
 
 pub(crate) use alerts::call as alerts_call;
+pub(crate) use boxes::{call as boxes_call, is_box_tag};
 pub(crate) use labels::{call as labels_call, is_label_tag};
 pub(crate) use lines::{call as lines_call, is_line_tag};
 pub(crate) use plots::{call as plots_call, plot_tag, tag_is_plot};

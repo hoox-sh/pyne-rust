@@ -59,6 +59,7 @@ pub(crate) const GLOBAL_SEEDS: &[(&str, Value)] = &[
     ("line", Value::Namespace("line")),
     ("label", Value::Namespace("label")),
     ("table", Value::Namespace("table")),
+    ("box", Value::Namespace("box")),
     ("position", Value::Namespace("position")),
     ("yloc", Value::Namespace("yloc")),
     ("runtime", Value::Namespace("runtime")),

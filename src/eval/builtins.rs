@@ -387,6 +387,7 @@ fn str_of_value(v: &Value) -> String {
             format!("matrix({}x{})", m.rows(), m.cols())
         }
         Value::Map(m) => format!("map({})", m.borrow().size()),
+        Value::Box(h) => format!("<box {h}>"),
         Value::Series(sr) => crate::ast::py_repr_float(sr.current()),
         Value::Namespace(ns) => format!("<namespace {ns}>"),
         Value::Builtin(tag) => format!("<builtin {tag}>"),
@@ -914,6 +915,24 @@ const TABLE_FNS: &[&str] = &[
     "set_border_width",
     "set_frame_color",
     "set_frame_width",
+];
+/// The `box.*` surface implemented by [`super::boxes`] (first batch).
+const BOX_FNS: &[&str] = &[
+    "new",
+    "delete",
+    "copy",
+    "get_left",
+    "get_top",
+    "get_right",
+    "get_bottom",
+    "set_left",
+    "set_top",
+    "set_right",
+    "set_bottom",
+    "set_bgcolor",
+    "set_border_color",
+    "set_border_width",
+    "set_extend",
 ];
 
 /// `"{ns}.{member}"` as `&'static str`, interned once per member. `members`
@@ -1551,6 +1570,23 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             return Err(EvalError::at(
                 span,
                 format!("unknown member `table.{member}` (supported: {supported})"),
+            ));
+        }
+        // Slice 35c: `box.*` drawing objects. No box-specific constants in
+        // Pine v6; every member is a builtin tag dispatched to `boxes::call`.
+        "box" => {
+            static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+            if let Some(tag) = interned_tag("box", BOX_FNS, &TAGS, member) {
+                return Ok(Value::Builtin(tag));
+            }
+            let supported = BOX_FNS
+                .iter()
+                .map(|m| format!("box.{m}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(EvalError::at(
+                span,
+                format!("unknown member `box.{member}` (supported: {supported})"),
             ));
         }
         // Pine `runtime.error(msg)`: aborts the script with the message.

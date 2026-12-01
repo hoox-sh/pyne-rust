@@ -137,6 +137,7 @@ fn show(v: &Value) -> String {
         Value::BoundMethod(..) => "method".to_string(),
         Value::BoundBuiltin(..) => "bound-builtin".to_string(),
         Value::Series(_) => "series".to_string(),
+        Value::Box(h) => format!("box:{h}"),
         Value::Library(m) => format!("library:{}", m.id()),
         Value::LibraryFn(f) => format!("library-fn:{}", f.name),
     }

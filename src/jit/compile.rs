@@ -1124,6 +1124,7 @@ fn empty_output() -> EvalOutput {
         lines: Vec::new(),
         labels: Vec::new(),
         tables: Vec::new(),
+        boxes: Vec::new(),
         strategy: None,
     }
 }
