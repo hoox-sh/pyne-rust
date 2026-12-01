@@ -3,11 +3,11 @@
  "pyne_version": "0.7.6",
  "registry": "parity/pyne-builtins-0.7.6.txt",
  "totals": {
-  "implemented": 483,
+  "implemented": 562,
   "stub": 0,
   "host_dependent": 25,
-  "out_of_scope": 85,
-  "missing": 349,
+  "out_of_scope": 73,
+  "missing": 282,
   "total": 942
  },
  "builtins": [
@@ -884,12 +884,12 @@
   {
    "name": "atr_normalized",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 32b); IR lowering pending"
   },
   {
    "name": "atr_stop",
@@ -964,12 +964,12 @@
   {
    "name": "beta",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P1",
    "corpus_files": 456,
    "corpus_occurrences": 1360,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 32b); IR lowering pending"
   },
   {
    "name": "bgcolor",
@@ -1424,12 +1424,12 @@
   {
    "name": "cmf",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P2",
    "corpus_files": 28,
    "corpus_occurrences": 112,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 32b); IR lowering pending"
   },
   {
    "name": "cmo",
@@ -1894,12 +1894,12 @@
   {
    "name": "donchian",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P1",
    "corpus_files": 203,
    "corpus_occurrences": 746,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 32b); IR lowering pending"
   },
   {
    "name": "double_top_bottom",
@@ -2004,12 +2004,12 @@
   {
    "name": "expected_value",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 3,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 32b); IR lowering pending"
   },
   {
    "name": "falling",
@@ -2194,12 +2194,12 @@
   {
    "name": "garman_klass",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 32b); IR lowering pending"
   },
   {
    "name": "gdp_growth_proxy",
@@ -2284,12 +2284,12 @@
   {
    "name": "ichimoku",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P2",
    "corpus_files": 29,
    "corpus_occurrences": 69,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 32b); IR lowering pending"
   },
   {
    "name": "iff",
@@ -2574,12 +2574,12 @@
   {
    "name": "kurtosis",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P2",
    "corpus_files": 6,
    "corpus_occurrences": 17,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 32b); IR lowering pending"
   },
   {
    "name": "label",
@@ -4674,12 +4674,12 @@
   {
    "name": "parkinson",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 32b); IR lowering pending"
   },
   {
    "name": "percentile_linear_interpolation",
@@ -5174,12 +5174,12 @@
   {
    "name": "r_squared",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 32b); IR lowering pending"
   },
   {
    "name": "random",
@@ -5514,12 +5514,12 @@
   {
    "name": "skewness",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P2",
    "corpus_files": 7,
    "corpus_occurrences": 21,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 32b); IR lowering pending"
   },
   {
    "name": "sma",
@@ -5534,12 +5534,12 @@
   {
    "name": "sma_weighted",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 32b); IR lowering pending"
   },
   {
    "name": "smart_money_flow",
@@ -5824,8 +5824,8 @@
   {
    "name": "strategy.avg_losing_trade",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 6,
@@ -5834,8 +5834,8 @@
   {
    "name": "strategy.avg_losing_trade_percent",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 2,
    "corpus_occurrences": 2,
@@ -5874,8 +5874,8 @@
   {
    "name": "strategy.avg_trade",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 2,
    "corpus_occurrences": 2,
@@ -5884,8 +5884,8 @@
   {
    "name": "strategy.avg_trade_percent",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 2,
    "corpus_occurrences": 2,
@@ -5894,8 +5894,8 @@
   {
    "name": "strategy.avg_winning_trade",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 6,
@@ -5904,8 +5904,8 @@
   {
    "name": "strategy.avg_winning_trade_percent",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 2,
    "corpus_occurrences": 2,
@@ -5974,8 +5974,8 @@
   {
    "name": "strategy.closedtrades.commission",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 10,
    "corpus_occurrences": 12,
@@ -5984,8 +5984,8 @@
   {
    "name": "strategy.closedtrades.entry_bar_index",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 15,
    "corpus_occurrences": 20,
@@ -5994,8 +5994,8 @@
   {
    "name": "strategy.closedtrades.entry_comment",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 7,
    "corpus_occurrences": 9,
@@ -6004,8 +6004,8 @@
   {
    "name": "strategy.closedtrades.entry_id",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 11,
    "corpus_occurrences": 16,
@@ -6014,8 +6014,8 @@
   {
    "name": "strategy.closedtrades.entry_price",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 37,
    "corpus_occurrences": 59,
@@ -6024,8 +6024,8 @@
   {
    "name": "strategy.closedtrades.entry_time",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 30,
    "corpus_occurrences": 63,
@@ -6034,8 +6034,8 @@
   {
    "name": "strategy.closedtrades.exit_bar_index",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 29,
    "corpus_occurrences": 38,
@@ -6044,8 +6044,8 @@
   {
    "name": "strategy.closedtrades.exit_comment",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 11,
    "corpus_occurrences": 14,
@@ -6054,8 +6054,8 @@
   {
    "name": "strategy.closedtrades.exit_id",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 10,
    "corpus_occurrences": 15,
@@ -6064,8 +6064,8 @@
   {
    "name": "strategy.closedtrades.exit_price",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 40,
    "corpus_occurrences": 60,
@@ -6074,8 +6074,8 @@
   {
    "name": "strategy.closedtrades.exit_time",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 16,
    "corpus_occurrences": 23,
@@ -6084,8 +6084,8 @@
   {
    "name": "strategy.closedtrades.first_index",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 4,
    "corpus_occurrences": 5,
@@ -6094,8 +6094,8 @@
   {
    "name": "strategy.closedtrades.max_drawdown",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 11,
    "corpus_occurrences": 13,
@@ -6104,8 +6104,8 @@
   {
    "name": "strategy.closedtrades.max_runup",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 10,
    "corpus_occurrences": 12,
@@ -6114,8 +6114,8 @@
   {
    "name": "strategy.closedtrades.profit",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 44,
    "corpus_occurrences": 62,
@@ -6124,8 +6124,8 @@
   {
    "name": "strategy.closedtrades.size",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 30,
    "corpus_occurrences": 57,
@@ -6244,8 +6244,8 @@
   {
    "name": "strategy.eventrades",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 21,
    "corpus_occurrences": 76,
@@ -6274,8 +6274,8 @@
   {
    "name": "strategy.grossloss",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 46,
    "corpus_occurrences": 80,
@@ -6284,8 +6284,8 @@
   {
    "name": "strategy.grossloss_percent",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 4,
    "corpus_occurrences": 4,
@@ -6294,8 +6294,8 @@
   {
    "name": "strategy.grossprofit",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 47,
    "corpus_occurrences": 73,
@@ -6304,8 +6304,8 @@
   {
    "name": "strategy.grossprofit_percent",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 4,
    "corpus_occurrences": 4,
@@ -6324,8 +6324,8 @@
   {
    "name": "strategy.leverage",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -6354,8 +6354,8 @@
   {
    "name": "strategy.margin_liquidation_price",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 11,
    "corpus_occurrences": 20,
@@ -6364,8 +6364,8 @@
   {
    "name": "strategy.max_contracts_held_all",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 7,
    "corpus_occurrences": 12,
@@ -6374,8 +6374,8 @@
   {
    "name": "strategy.max_contracts_held_long",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 5,
@@ -6384,8 +6384,8 @@
   {
    "name": "strategy.max_contracts_held_short",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 5,
@@ -6394,8 +6394,8 @@
   {
    "name": "strategy.max_drawdown",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 13,
    "corpus_occurrences": 15,
@@ -6404,8 +6404,8 @@
   {
    "name": "strategy.max_drawdown_percent",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 3,
    "corpus_occurrences": 3,
@@ -6414,8 +6414,8 @@
   {
    "name": "strategy.max_runup",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 6,
    "corpus_occurrences": 6,
@@ -6424,8 +6424,8 @@
   {
    "name": "strategy.max_runup_percent",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 3,
    "corpus_occurrences": 3,
@@ -6444,8 +6444,8 @@
   {
    "name": "strategy.netprofit_percent",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 4,
    "corpus_occurrences": 4,
@@ -6494,8 +6494,8 @@
   {
    "name": "strategy.openprofit_percent",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 7,
@@ -6524,8 +6524,8 @@
   {
    "name": "strategy.opentrades.commission",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 9,
    "corpus_occurrences": 12,
@@ -6534,8 +6534,8 @@
   {
    "name": "strategy.opentrades.entry_bar_index",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 50,
    "corpus_occurrences": 74,
@@ -6544,8 +6544,8 @@
   {
    "name": "strategy.opentrades.entry_comment",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 7,
    "corpus_occurrences": 9,
@@ -6554,8 +6554,8 @@
   {
    "name": "strategy.opentrades.entry_id",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 20,
    "corpus_occurrences": 66,
@@ -6564,8 +6564,8 @@
   {
    "name": "strategy.opentrades.entry_price",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P1",
    "corpus_files": 126,
    "corpus_occurrences": 278,
@@ -6574,8 +6574,8 @@
   {
    "name": "strategy.opentrades.entry_time",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 30,
    "corpus_occurrences": 62,
@@ -6584,8 +6584,8 @@
   {
    "name": "strategy.opentrades.max_drawdown",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 11,
    "corpus_occurrences": 18,
@@ -6594,8 +6594,8 @@
   {
    "name": "strategy.opentrades.max_runup",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 12,
    "corpus_occurrences": 19,
@@ -6604,8 +6604,8 @@
   {
    "name": "strategy.opentrades.profit",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 25,
    "corpus_occurrences": 36,
@@ -6614,8 +6614,8 @@
   {
    "name": "strategy.opentrades.size",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 32,
    "corpus_occurrences": 95,
@@ -6654,8 +6654,8 @@
   {
    "name": "strategy.position_entry_name",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 4,
    "corpus_occurrences": 4,
@@ -6674,8 +6674,8 @@
   {
    "name": "strategy.risk.allow_entry_in",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P1",
    "corpus_files": 114,
    "corpus_occurrences": 122,
@@ -6684,8 +6684,8 @@
   {
    "name": "strategy.risk.max_cons_loss_days",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 14,
    "corpus_occurrences": 15,
@@ -6694,8 +6694,8 @@
   {
    "name": "strategy.risk.max_drawdown",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 47,
    "corpus_occurrences": 53,
@@ -6704,8 +6704,8 @@
   {
    "name": "strategy.risk.max_intraday_filled_orders",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 32,
    "corpus_occurrences": 38,
@@ -6714,8 +6714,8 @@
   {
    "name": "strategy.risk.max_intraday_loss",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 50,
    "corpus_occurrences": 60,
@@ -6724,8 +6724,8 @@
   {
    "name": "strategy.risk.max_position_size",
    "namespace": "strategy",
-   "status": "missing",
-   "phase": 3,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 15,
    "corpus_occurrences": 16,
@@ -6874,8 +6874,8 @@
   {
    "name": "ta.adx",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 6,
    "corpus_occurrences": 9,
@@ -6894,8 +6894,8 @@
   {
    "name": "ta.ao",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 1,
@@ -6914,8 +6914,8 @@
   {
    "name": "ta.aroon",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 1,
@@ -7054,8 +7054,8 @@
   {
    "name": "ta.cmf",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -7244,8 +7244,8 @@
   {
    "name": "ta.dpo",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -7544,8 +7544,8 @@
   {
    "name": "ta.kst",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -7654,8 +7654,8 @@
   {
    "name": "ta.max",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 24,
    "corpus_occurrences": 25,
@@ -7714,8 +7714,8 @@
   {
    "name": "ta.min",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 15,
    "corpus_occurrences": 18,
@@ -7964,8 +7964,8 @@
   {
    "name": "ta.range",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 28,
    "corpus_occurrences": 33,
@@ -8194,8 +8194,8 @@
   {
    "name": "ta.sum",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 16,
    "corpus_occurrences": 42,
@@ -8284,8 +8284,8 @@
   {
    "name": "ta.uo",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 1,
@@ -8394,8 +8394,8 @@
   {
    "name": "ta.vpt",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
