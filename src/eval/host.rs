@@ -91,6 +91,10 @@ fn alert_freq(v: Option<&Value>, span: Span) -> Result<String, EvalError> {
 }
 
 /// Record one `alert` call. Returns `Value::Na` (Pine's void).
+///
+/// PYNE's `_builtin_alert` treats zero-argument `alert()` as a soft no-op
+/// (a stray call in an otherwise-valid script must not abort the run), so
+/// this engine does the same: no record is emitted for the empty call.
 pub fn call_alert(args: &[Value], span: Span, env: &mut Env) -> Result<Value, EvalError> {
     if args.len() > 2 {
         return Err(EvalError::at(
@@ -102,12 +106,8 @@ pub fn call_alert(args: &[Value], span: Span, env: &mut Env) -> Result<Value, Ev
         ));
     }
     let message = match args.first() {
-        None => {
-            return Err(EvalError::at(
-                span,
-                "alert() requires a message argument".to_string(),
-            ))
-        }
+        // PYNE: zero-argument `alert()` is a soft no-op, not an error.
+        None => return Ok(Value::Na),
         Some(Value::Str(s)) => s.to_string(),
         Some(Value::Na) => String::new(),
         Some(other) => {

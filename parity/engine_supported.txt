@@ -14,8 +14,14 @@
 # parity/pyne-builtins-0.7.6.txt and parity/gaps.json.
 abs	implemented
 accdist	implemented
+acceleration_factor	implemented
 acos	implemented
 ad	implemented
+adx	implemented
+alert	implemented
+alert.freq_all	implemented
+alert.freq_once_per_bar	implemented
+alert.freq_once_per_bar_close	implemented
 alertcondition	implemented
 alma	implemented
 ao	implemented	interpreter-only (slice 31b); IR lowering pending
@@ -90,6 +96,7 @@ bbw	implemented
 beta	implemented	interpreter-only (slice 32b); IR lowering pending
 bgcolor	implemented
 bool	implemented
+box	implemented
 box.all	implemented
 box.copy	implemented
 box.delete	implemented
@@ -180,10 +187,22 @@ engulfing	implemented	interpreter-only (slice 33c); IR lowering pending
 exp	implemented
 expected_value	implemented	interpreter-only (slice 32b); IR lowering pending
 falling	implemented
+fear_greed_index	implemented
 fill	implemented
+fixnan	implemented
 float	implemented
 floor	implemented
+footprint.buy_volume	implemented
+footprint.delta	implemented
+footprint.get_row_by_price	implemented
+footprint.poc	implemented
+footprint.rows	implemented
+footprint.sell_volume	implemented
+footprint.total_volume	implemented
+footprint.vah	implemented
+footprint.val	implemented
 fractal	implemented	interpreter-only (slice 33c); IR lowering pending
+gamma_levels	implemented
 gap_detector	implemented	interpreter-only (slice 33c); IR lowering pending
 garman_klass	implemented	interpreter-only (slice 32b); IR lowering pending
 hammer	implemented	interpreter-only (slice 33c); IR lowering pending
@@ -217,6 +236,7 @@ kagi	implemented
 kama	implemented
 kc	implemented
 kcw	implemented
+kelly_criterion	implemented
 klinger	implemented	interpreter-only (slice 31d); IR lowering pending
 kst	implemented	interpreter-only (slice 31d); IR lowering pending
 kurtosis	implemented	interpreter-only (slice 32b); IR lowering pending
@@ -276,11 +296,16 @@ linefill.get_line2	implemented
 linefill.new	implemented
 linefill.set_color	implemented
 linreg	implemented
+liquidity_score	implemented
 log	implemented
+log.error	implemented
+log.info	implemented
+log.warning	implemented
 log10	implemented
 lowest	implemented
 lowestbars	implemented
 macd	implemented
+macd_signal	implemented
 map.clear	implemented
 map.contains	implemented
 map.copy	implemented
@@ -373,6 +398,7 @@ matrix.trace	implemented
 matrix.transpose	implemented
 matrix.variance	implemented
 max	implemented
+mean_reversion_score	implemented
 median	implemented
 mfi	implemented
 min	implemented
@@ -380,11 +406,13 @@ minute	implemented
 mode	implemented
 mom	implemented
 momentum_divergence	implemented	interpreter-only (slice 33c); IR lowering pending
+momentum_filter	implemented
 month	implemented
 na	implemented
 nvi	implemented
 nz	implemented
 obv	implemented
+order_flow_imbalance	implemented
 parkinson	implemented	interpreter-only (slice 32b); IR lowering pending
 percentile_linear_interpolation	implemented
 percentile_nearest_rank	implemented
@@ -426,7 +454,10 @@ polyline.set_line_style	implemented
 polyline.set_line_width	implemented
 polyline.set_points	implemented
 polyline.set_xloc	implemented
+position_sizing	implemented
 pow	implemented
+probability_of_movement	implemented
+profit_lock_level	implemented
 pvi	implemented
 pvt	implemented
 r_squared	implemented	interpreter-only (slice 32b); IR lowering pending
@@ -438,12 +469,14 @@ request.dividends	implemented
 request.earnings	implemented
 request.economic	implemented
 request.financial	implemented
+request.footprint	implemented
 request.quandl	implemented
 request.security	implemented
 request.security_lower_tf	implemented
 request.seed	implemented
 request.splits	implemented
 rising	implemented
+risk_reward_ratio	implemented
 rma	implemented
 roc	implemented
 round	implemented
@@ -587,6 +620,7 @@ swma	implemented
 syminfo.prefix	implemented
 syminfo.ticker	implemented
 ta.accdist	implemented
+ta.acceleration_factor	implemented
 ta.ad	implemented
 ta.adx	implemented
 ta.alma	implemented
@@ -606,10 +640,12 @@ ta.change	implemented
 ta.cmf	implemented
 ta.cmo	implemented
 ta.cog	implemented
+ta.comovement	implemented
 ta.correlation	implemented
 ta.cross	implemented
 ta.crossover	implemented
 ta.crossunder	implemented
+ta.crowd_sentiment	implemented
 ta.cum	implemented
 ta.cumulative_delta	implemented
 ta.dema	implemented
@@ -623,7 +659,9 @@ ta.emv	implemented
 ta.engulfing	implemented
 ta.expected_value	implemented
 ta.falling	implemented
+ta.fear_greed_index	implemented
 ta.fractal	implemented
+ta.gamma_levels	implemented
 ta.gap_detector	implemented
 ta.garman_klass	implemented
 ta.hammer	implemented
@@ -636,22 +674,29 @@ ta.inside_bar_pattern	implemented
 ta.kama	implemented
 ta.kc	implemented
 ta.kcw	implemented
+ta.kelly_criterion	implemented
 ta.klinger	implemented
 ta.kst	implemented
 ta.kurtosis	implemented
 ta.linreg	implemented
+ta.liquidity_score	implemented
 ta.lowest	implemented
 ta.lowestbars	implemented
 ta.macd	implemented
 ta.macd_signal	implemented
+ta.market_condition	implemented
 ta.max	implemented
+ta.max_loss_level	implemented
+ta.mean_reversion_score	implemented
 ta.median	implemented
 ta.mfi	implemented
 ta.min	implemented
 ta.mode	implemented
 ta.mom	implemented
+ta.momentum_filter	implemented
 ta.nvi	implemented
 ta.obv	implemented
+ta.order_flow_imbalance	implemented
 ta.parkinson	implemented
 ta.percentile_linear_interpolation	implemented
 ta.percentile_nearest_rank	implemented
@@ -659,19 +704,24 @@ ta.percentrank	implemented
 ta.pivot_point_levels	implemented
 ta.pivothigh	implemented
 ta.pivotlow	implemented
+ta.position_sizing	implemented
+ta.profit_lock_level	implemented
 ta.pvi	implemented
 ta.pvt	implemented
 ta.r_squared	implemented
 ta.range	implemented
 ta.rci	implemented
 ta.rising	implemented
+ta.risk_reward_ratio	implemented
 ta.rma	implemented
 ta.roc	implemented
 ta.rsi	implemented
+ta.rsi_divergence	implemented
 ta.sar	implemented
 ta.skewness	implemented
 ta.sma	implemented
 ta.sma_weighted	implemented
+ta.smart_money_flow	implemented
 ta.stdev	implemented
 ta.stoch	implemented
 ta.stoch_smooth	implemented
@@ -681,10 +731,13 @@ ta.supertrend	implemented
 ta.swma	implemented
 ta.tema	implemented
 ta.tr	implemented
+ta.trend_strength	implemented
 ta.tsi	implemented
 ta.uo	implemented
 ta.valuewhen	implemented
 ta.variance	implemented
+ta.voi	implemented
+ta.volatility_regime	implemented
 ta.volume_momentum	implemented
 ta.volume_thrust	implemented
 ta.vpt	implemented
@@ -728,6 +781,7 @@ ticker.kagi	implemented
 ticker.linebreak	implemented
 ticker.pointfigure	implemented
 ticker.renko	implemented
+tickerid	implemented
 time	implemented
 time_close	implemented
 time_tradingday	implemented
@@ -750,10 +804,20 @@ timenow	implemented
 timestamp	implemented
 tonumber	implemented
 tostring	implemented
+trend_strength	implemented
 tsi	implemented
 uo	implemented	interpreter-only (slice 31d); IR lowering pending
 valuewhen	implemented
 variance	implemented
+volume_momentum	implemented
+volume_row.buy_volume	implemented
+volume_row.delta	implemented
+volume_row.down_price	implemented
+volume_row.has_buy_imbalance	implemented
+volume_row.has_sell_imbalance	implemented
+volume_row.sell_volume	implemented
+volume_row.total_volume	implemented
+volume_row.up_price	implemented
 vpt	implemented
 vwap	implemented
 vwma	implemented
