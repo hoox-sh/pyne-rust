@@ -21,13 +21,16 @@ alma	implemented
 ao	implemented	interpreter-only (slice 31b); IR lowering pending
 apo	implemented	interpreter-only (slice 31b); IR lowering pending
 aroon	implemented	interpreter-only (slice 31b); IR lowering pending
+array.abs	implemented
 array.avg	implemented
 array.binary_search	implemented
 array.binary_search_leftmost	implemented
+array.binary_search_rightmost	implemented
 array.clear	implemented
 array.concat	implemented
 array.copy	implemented
 array.covariance	implemented
+array.every	implemented
 array.fill	implemented
 array.first	implemented
 array.from	implemented
@@ -54,6 +57,7 @@ array.newfloat	implemented
 array.newint	implemented
 array.newstring	implemented
 array.percentile_linear_interpolation	implemented
+array.percentile_nearest_rank	implemented
 array.percentrank	implemented
 array.pop	implemented
 array.push	implemented
@@ -64,8 +68,10 @@ array.set	implemented
 array.shift	implemented
 array.size	implemented
 array.slice	implemented
+array.some	implemented
 array.sort	implemented
 array.sort_indices	implemented
+array.standardize	implemented
 array.stdev	implemented
 array.sum	implemented
 array.unshift	implemented
@@ -258,6 +264,26 @@ math.sum	implemented
 math.tan	implemented
 math.todegrees	implemented
 math.toradians	implemented
+matrix.avg	implemented
+matrix.col	implemented
+matrix.columns	implemented
+matrix.copy	implemented
+matrix.diff	implemented
+matrix.elements_count	implemented
+matrix.fill	implemented
+matrix.get	implemented
+matrix.is_identity	implemented
+matrix.is_square	implemented
+matrix.is_zero	implemented
+matrix.max	implemented
+matrix.min	implemented
+matrix.mult	implemented
+matrix.new	implemented
+matrix.row	implemented
+matrix.rows	implemented
+matrix.set	implemented
+matrix.sum	implemented
+matrix.transpose	implemented
 max	implemented
 median	implemented
 mfi	implemented
@@ -392,6 +418,9 @@ strategy.closedtrades.size	implemented
 strategy.commission.cash_per_contract	implemented
 strategy.commission.cash_per_order	implemented
 strategy.commission.percent	implemented
+strategy.convert_to_account	implemented
+strategy.convert_to_symbol	implemented
+strategy.default_entry_qty	implemented
 strategy.direction.all	implemented
 strategy.direction.long	implemented
 strategy.direction.short	implemented
@@ -424,6 +453,7 @@ strategy.oca.reduce	implemented
 strategy.openprofit	implemented
 strategy.openprofit_percent	implemented
 strategy.opentrades	implemented
+strategy.opentrades.capital_held	implemented
 strategy.opentrades.commission	implemented
 strategy.opentrades.entry_bar_index	implemented
 strategy.opentrades.entry_comment	implemented
@@ -455,6 +485,7 @@ swma	implemented
 syminfo.prefix	implemented
 syminfo.ticker	implemented
 ta.accdist	implemented
+ta.ad	implemented
 ta.adx	implemented
 ta.alma	implemented
 ta.ao	implemented
@@ -462,6 +493,7 @@ ta.apo	implemented
 ta.aroon	implemented
 ta.atr	implemented
 ta.atr_normalized	implemented
+ta.atr_stop	implemented
 ta.barssince	implemented
 ta.bb	implemented
 ta.bb_pct	implemented
@@ -477,20 +509,28 @@ ta.cross	implemented
 ta.crossover	implemented
 ta.crossunder	implemented
 ta.cum	implemented
+ta.cumulative_delta	implemented
 ta.dema	implemented
 ta.dev	implemented
 ta.dmi	implemented
 ta.donchian	implemented
+ta.double_top_bottom	implemented
 ta.dpo	implemented
 ta.ema	implemented
 ta.emv	implemented
+ta.engulfing	implemented
+ta.expected_value	implemented
 ta.falling	implemented
+ta.fractal	implemented
+ta.gap_detector	implemented
 ta.garman_klass	implemented
+ta.hammer	implemented
 ta.highest	implemented
 ta.highestbars	implemented
 ta.hma	implemented
 ta.ichimoku	implemented
 ta.iii	implemented
+ta.inside_bar_pattern	implemented
 ta.kama	implemented
 ta.kc	implemented
 ta.kcw	implemented
@@ -501,6 +541,7 @@ ta.linreg	implemented
 ta.lowest	implemented
 ta.lowestbars	implemented
 ta.macd	implemented
+ta.macd_signal	implemented
 ta.max	implemented
 ta.median	implemented
 ta.mfi	implemented
@@ -531,6 +572,7 @@ ta.sma	implemented
 ta.sma_weighted	implemented
 ta.stdev	implemented
 ta.stoch	implemented
+ta.stoch_smooth	implemented
 ta.stochrsi	implemented
 ta.sum	implemented
 ta.supertrend	implemented
@@ -541,6 +583,8 @@ ta.tsi	implemented
 ta.uo	implemented
 ta.valuewhen	implemented
 ta.variance	implemented
+ta.volume_momentum	implemented
+ta.volume_thrust	implemented
 ta.vpt	implemented
 ta.vwap	implemented
 ta.vwma	implemented
@@ -549,6 +593,7 @@ ta.willr	implemented
 ta.wma	implemented
 ta.wpr	implemented
 ta.wvad	implemented
+ta.zigzag	implemented
 table	implemented
 table.cell	implemented
 table.cell_get_text	implemented
