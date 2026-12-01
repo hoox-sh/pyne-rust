@@ -24,7 +24,7 @@ update it when slices land.
 | `ta.*` builtins | 43 of 165 implemented (29a: `cum`, `roc`; 29i: `dema`, `tema`, `hma`, `cci`, `willr`; engine also ships `ta.stdev.p`, which PYNE does not register) |
 | `strategy.*` namespace | 35 of 94 implemented (`order`/`cancel`/`cancel_all` implemented in 30a; remaining = declaration constants + trade-state reads) |
 | `request.*` namespace | 10 of 11 implemented (only `request.footprint` stays host_dependent: no footprint object model) |
-| Test suite | default: **2110 passed / 0 failed / 0 ignored**; `--all-features`: **2181 passed / 0 failed / 3 ignored** (all three are opt-in timing gates) |
+| Test suite | default: **2154 passed / 0 failed / 0 ignored**; `--all-features`: **2225 passed / 0 failed / 3 ignored** (all three are opt-in timing gates) |
 | `./scripts/verify.sh all` | exit 0 (fmt, clippy `-D warnings`, okf, artifact goldens, `cargo test`) |
 | Golden builtin corpus | `tests/golden/eval/builtins.tsv` — 244 rows (PYNE-generated) |
 | Smoke corpus (`/tmp/pyne-libs`) | **NOT RUNNABLE in this environment** (directory absent); last recorded run **19/20** (2026-11-30, slice 28a) — see "Smoke corpus" |
@@ -35,8 +35,8 @@ update it when slices land.
 Run 2026-11-30 on this checkout:
 
 ```text
-cargo test                          → 2110 passed; 0 failed; 0 ignored   (log: default features)
-cargo test --all-features           → 2181 passed; 0 failed; 3 ignored   (all three ignored tests are #[ignore]d timing gates:
+cargo test                          → 2154 passed; 0 failed; 0 ignored   (log: default features)
+cargo test --all-features           → 2225 passed; 0 failed; 3 ignored   (all three ignored tests are #[ignore]d timing gates:
                                       sweep::parallel_scaling_100x10k, sweep_compiled phase7b/7c probes)
 ./scripts/verify.sh all             → exit 0 — fmt ✔ clippy ✔ okf ✔ artifact (license headers + lexer/ast/eval/builtin goldens) ✔ tests ✔
 cargo test --all-features --test jit_strategy_parity  → 5 passed (3 consecutive runs)
@@ -140,10 +140,10 @@ HTF expression re-evaluation is not implemented. Slices 29a–29b (2026-11-30) a
 - **Order flow**: `footprint.*` (9), `volume_row.*` (8) — absent.
 - **Tickers/symbols**: `ticker.*` (9: `heikinashi`, `kagi`, `linebreak`, `modify`, `pointfigure`, `renko`, `standard`) — absent; `syminfo.*` is static host defaults (`AAPL`), not a live symbol source.
 - **Logging/alerts**: `log.*` (incl. `log.error`), `alert()` and `alert.freq_*` — absent (host-dependent, Phase 6); `alertcondition` is recorded but never fires. `runtime.error` is implemented (raises a spanned `EvalError`).
-- **Bare v3/v4 aliases** — implemented for every namespaced builtin that exists (67 aliases in slice 31a: `sma`, `rsi`, `stdev`, `tostring`, `security`, …). The remaining 122 remain `out_of_scope` until their target namespaced builtin ships (e.g. `aroon`, `kama`, `percentrank`); 2 are `missing` (`offset`, `max_bars_back`) and 1 is `host_dependent` (`alert`).
+- **Bare v3/v4 aliases** — implemented for every namespaced builtin that exists (67 aliases in slice 31a: `sma`, `rsi`, `stdev`, `tostring`, `security`, …). The remaining 122 remain `out_of_scope` until their target namespaced builtin ships (e.g. `adx`, `kama`, `percentrank`); 2 are `missing` (`offset`, `max_bars_back`) and 1 is `host_dependent` (`alert`).
 - **Bare legacy indicators** (`ao`, `apo`, `aroon`, `bb_pct`, `cmo`, `dev`, slice 31b) — **interpreter-only**. The interpreter resolves them (`legacy.*` tags dispatched after `ta.*`) with full tests; the IR has no `legacy.*` lowering, so `ao(...)` in the IR is an unknown-function error, never a wrong value. IR lowering for `legacy.*` is pending (out of scope for slice 31b).
 - **`ta.*`** — 43 of 165 present: `sma ema rma stdev stdev.p highest lowest change mom crossover crossunder cross barssince valuewhen rising falling atr tr rsi highestbars lowestbars wma bb bbw macd stoch dmi supertrend kc kcw linreg vwma alma swma sar pivotlow pivothigh cum roc dema tema hma cci willr`.
-  Missing 122, including **standard technical indicators** (`adx`, `kama`, `mfi`, `obv`, `vwap`, `percentrank`, `variance`, `stdev`-adjacent `bb_pct`/`kcw`-adjacent…) and **a large PYNE-specific extension library** (`*_signal`, `*_score`, `smart_money_flow`, `fear_greed_index`, `gamma_levels`, …). Supporting the PYNE extension library is **not** committed scope; supporting the standard Pine v6 `ta.*` surface is the honest gap.
+  Missing 122, including **standard technical indicators** (`adx`, `kama`, `mfi`, `obv`, `vwap`, `percentrank`, `variance`, `ta.bb_pct` (the bare `bb_pct` is implemented as a legacy indicator), `kcw`…) and **a large PYNE-specific extension library** (`*_signal`, `*_score`, `smart_money_flow`, `fear_greed_index`, `gamma_levels`, …). Supporting the PYNE extension library is **not** committed scope; supporting the standard Pine v6 `ta.*` surface is the honest gap.
 - **`strategy.*`** — implemented: `entry`, `close`, `close_all`, `exit`, `order`, `cancel`, `cancel_all` (market orders), `position_size`, `position_avg_price`, `equity`, `netprofit`, `openprofit`, `closedtrades`, `opentrades`, `wintrades`, `losstrades`, `initial_capital`, `account_currency`, declaration constants (`long/short/cash/fixed/percent_of_equity/avg_price_*`, `oca.*`, `direction.*`, `commission.*`). Missing: all trade-detail accessors (`closedtrades.*`/`opentrades.*` ~35), aggregate diagnostics (`avg_trade*`, `grossprofit*`, `netprofit_percent`, `max_drawdown*`, `max_runup*`, `leverage`, `margin_liquidation_price`, `max_contracts_held_*`, `eventrades`), sizing/risk (`risk.*` 6 members, `default_entry_qty`), conversion (`convert_to_account/symbol`), `qty_percent`/`limit`/`stop` on `strategy.entry`, and `trail_*` on `strategy.exit` — all hard errors with spans, never silent misbehavior.
 - **`array.*`**: missing `abs`, `binary_search*`, `concat`, `every`, `fill`, `first`, `includes`, `indexof`/`lastindexof`, `last`, `percentile_*`, `percentrank`, `range`, `reverse`, `slice`, `sort(+indices)`, `some`, `standardize`, `variance`, object-typed constructors (`new_box/label/line/table/polyline/chart.point/*new*`).
 - **`input.*`**: missing `input.enum`, `input.price`, `input.session`, `input.symbol`, `input.text_area` (`src/eval/builtins.rs:2556`).
@@ -229,8 +229,8 @@ HTF expression re-evaluation is not implemented. Slices 29a–29b (2026-11-30) a
 
 | Command | Result |
 |---|---|
-| `cargo test` (default features) | **2110 passed, 0 failed, 0 ignored** |
-| `cargo test --all-features` | **2181 passed, 0 failed, 3 ignored** (all 3 are `#[ignore]` timing gates: `parallel_scaling_100x10k`, `phase7b_probe_3x3_10k_bars`, `phase7c_probe_3x3_10k_bars`) |
+| `cargo test` (default features) | **2154 passed, 0 failed, 0 ignored** |
+| `cargo test --all-features` | **2225 passed, 0 failed, 3 ignored** (all 3 are `#[ignore]` timing gates: `parallel_scaling_100x10k`, `phase7b_probe_3x3_10k_bars`, `phase7c_probe_3x3_10k_bars`) |
 | `cargo test --all-features --test jit_strategy_parity` (×3 after fix) | 5 passed each |
 | `./scripts/verify.sh all` | exit 0 — 5 steps passed, 1 skipped (no typecheck command configured) |
 

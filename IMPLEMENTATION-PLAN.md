@@ -22,7 +22,7 @@ Non-goals: bit-exact reproduction of PYNE internals (e.g. its Python object mode
 | Host-dependent | 25 (`footprint.*` 9, `volume_row.*` 8, `log.*` 3, `alert`/`alert.freq_*` 4, `request.footprint` 1) |
 | Out of scope | 122 (v3/v4-era bare aliases whose namespaced target is not implemented yet; 67 landed in slice 31a; slice 31b added the 6 bare legacy indicators as implemented) |
 | Check: 416 + 0 + 379 + 25 + 122 = 942 | machine-checked by `parity_manifest.py --check` |
-| Test suite | `cargo test` 2110 passed/0 failed; `--all-features` 2181/0/3 ignored (timing gates) |
+| Test suite | `cargo test` 2154 passed/0 failed; `--all-features` 2225/0/3 ignored (timing gates) |
 | Smoke corpus | not runnable here (`/tmp/pyne-libs` absent); last recorded 19/20 |
 
 Verification gates that must stay green on every slice:
@@ -63,7 +63,7 @@ Slices: 29a (delivered), 29b (delivered: the 14 bare time intrinsics), **29c (de
 ### Phase 2 — `ta.*` (123 missing after slice 29i delivered `dema`/`tema`/`hma`/`cci`/`willr`)
 Wave 2a (standard v6, corpus-backed): `vwap`, `hma`, `cci`, `mfi`, `obv`, `ad`/`accdist`, `dema`, `tema`, `kama` (`ta.cum` and `ta.roc` landed in 29a).
 Wave 2b (statistics): `percentrank`, `variance`, `kurtosis`, `skewness`, `correlation`, `r_squared`, `percentile_linear_interpolation`, `percentile_nearest_rank`, `cum` variants, `cog`.
-Wave 2c (oscillators/trend): `adx`, `aroon`, `cmo`, `donchian`, `dpo`, `keltner`(done: `kc`), `klinger`, `uo`, `tsi`, `willr`, `wpr`, `stoch_smooth`, `stochrsi`, `atr_stop`, `atr_normalized`, `stoch` ✔(present), `macd` ✔, `sar` ✔.
+Wave 2c (oscillators/trend): `adx`, `donchian`, `dpo`, `keltner`(done: `kc`), `klinger`, `uo`, `tsi`, `willr`, `wpr`, `stoch_smooth`, `stochrsi`, `atr_stop`, `atr_normalized`, `stoch` ✔(present), `macd` ✔, `sar` ✔. (`aroon` and `cmo` exist as bare legacy indicators from slice 31b — interpreter-only; the `ta.*` forms are still missing.)
 Wave 2d (patterns/pivots/misc standard): `pivot_point_levels`, `pivotlow/high` ✔, `inside_bar_pattern`, `double_top_bottom`, `engulfing`, `gap_detector`, `zigzag`, `supertrend` ✔, `vwma` ✔, `alma` ✔.
 Wave 2e — **PYNE extension library, deprioritized** (`*_signal`, `*_score`, `smart_money_flow`, `fear_greed_index`, `gamma_levels`, `market_*`, `volatility_*`, `trend_*`, …, ≈60 names): not part of the Pine v6 reference; implement only if the product explicitly wants PYNE superset parity. Until then they stay `missing` with notes.
 Per-slice acceptance: names resolve error-free in both engines; na/edge semantics pinned by tests derived from `builtins.tsv` conventions; IR via shared `CallDyn`; `ta.*` windowed functions must carry `TaState` and pass the 195-case IR parity battery; fuzz arm coverage where cheap. Estimated 8–10 slices.
@@ -128,7 +128,7 @@ Acceptance: record-model parity with line/label/table discipline (records in `Ev
 |---|---|---|---|
 | 1 | **29a (delivered 2026-11-30)** | math.tan/isfinite/round_to_mintick; str.trim/repeat/pos/join/format_time/match*; color.r/g/b/t/from_gradient; runtime.error; ta.cum, ta.roc (*literal-only match) | both engines green; goldens 204→244 rows; 301/942 implemented |
 | 2 | **29b (delivered 2026-11-30)** | bare time intrinsics: `timenow`, `time_close`, `time_tradingday`, `year`, `month`, `weekofyear`, `dayofyear`, `dayofmonth`, `dayofweek`, `hour`, `minute`, `second`, `last_bar_index`, `last_bar_time` | both engines; bar-time semantics tests; 315/942 implemented |
-| 3 | **29c (delivered 2026-11-30, worktree `7c97e3d`)** | `input.session`, `input.symbol`, `input.text_area`, `input.price`, `input.enum`; `plot.linestyle_dashed/dotted/solid`; bare `iff`, bare `string` | both engines; 2110/2181 tests green |
+| 3 | **29c (delivered 2026-11-30, worktree `7c97e3d`)** | `input.session`, `input.symbol`, `input.text_area`, `input.price`, `input.enum`; `plot.linestyle_dashed/dotted/solid`; bare `iff`, bare `string` | both engines; 2154/2225 tests green |
 | 4 | 29d | `ta.vwap` (anchored), `ta.cum` follow-ups, `ta.obv`, `ta.accdist`/`ad` | both engines; IR battery |
 | 5 | **29i (delivered 2026-11-30, worktree `f90072b`)** | `ta.hma`, `ta.dema`, `ta.tema`, `ta.cci`, `ta.willr` | both engines |
 | 6 | 29f | `ta.cci`, `ta.mfi`, `ta.roc` follow-ups: `ta.percentrank`, `ta.variance`, `ta.correlation` | both engines; corpus ranking |
