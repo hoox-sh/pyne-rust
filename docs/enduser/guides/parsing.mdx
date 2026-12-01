@@ -80,9 +80,10 @@ statement and expression form, `for … to|in … (by …)`, `while`, `switch`,
 declarations, type specifications, typed declarations, annotations, imports,
 and `export`.
 
-Parsing a construct is not the same as evaluating it. The parser can accept a
-`map<...>` annotation while the evaluator treats the collection annotation as a
-no-op; see [Known divergences and limits](/pyne-rust/docs/reference/missing-features).
+Parsing a construct is not the same as evaluating it. `map.*` and `matrix.*`
+are implemented; a collection type annotation such as `map<...>` parses and is
+carried, but the annotation is not checked or monomorphized. See
+[Known divergences and limits](/pyne-rust/docs/reference/missing-features).
 
 ## Worked example
 

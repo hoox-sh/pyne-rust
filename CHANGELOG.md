@@ -51,8 +51,9 @@ All notable changes to pyne-rust are documented here.
 - **Strategy** — market `strategy.entry`, `strategy.close`, and
   `strategy.close_all`; `strategy.exit` stop/limit and tick-based loss/profit
   brackets with OCA-cancel; next-bar open fills; per-bar equity curve; trade
-  records and aggregates. Commission, slippage, margin, and trailing stops are
-  not modelled.
+  records and aggregates. Commission (percent / cash-per-order /
+  cash-per-contract), slippage, leverage/margin, and trailing stops are modeled
+  (`tests/eval_strategy_40b`).
 - **Drawings** — `line.*`, `label.*`, and `table.*` records with handles,
   mutation in place, deletion flags, and validated options. Rendering is a host
   concern.
