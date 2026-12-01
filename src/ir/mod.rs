@@ -98,9 +98,20 @@ pub enum Op {
     /// Indexing semantics mirror the interpreter (`index_value` + wrap,
     /// pad-with-na on growth, 100k cap, negative-beyond-start no-op).
     ArraySet,
-    /// Pop a value; push a snapshot (`Vec::clone`) of it as an array, push
-    /// `Na` unchanged, or trap on any other type. Used by `for … in`.
-    ForInSnapshot,
+    /// Pop a value; push a snapshot of it for `for … in`: an array is cloned,
+    /// a map is cloned with its insertion-ordered entries, and `Na` passes
+    /// through. `a` is the loop target shape: 0 = single name, 1 = `[k, v]`.
+    /// A single-name target over a map traps (maps require the pair form);
+    /// any other type traps.
+    ForInSnapshot(u8),
+    /// Pop an array/map snapshot; push its length (`Na` for `na`). Used by the
+    /// `for … in` loop header in place of [`Op::ArrayLen`].
+    ForInLen,
+    /// Pop (index, snapshot); push one loop binding selected by `a`:
+    /// 0 = single-name value (array element; a map traps), 1 = pair first
+    /// (array index / map key), 2 = pair second (array element / map value).
+    /// `na` or an out-of-range index yields `na`.
+    ForInBind(u8),
     /// Push `Value::Function` for function `a` (a fresh Rc clone of the stored proto).
     FunctionValue(u32),
     /// Push `Value::Type` for declared type `a` (index into `Module.types`).
@@ -282,7 +293,9 @@ impl Op {
             Op::TrackBind => 0,
             Op::GetAttr(_) => 0,
             Op::ArraySet => -2,
-            Op::ForInSnapshot => 0,
+            Op::ForInSnapshot(_) => 0,
+            Op::ForInLen => 0,
+            Op::ForInBind(_) => -1,
             Op::MakeArray(n) => 1 - (*n as i32),
             Op::ArrayLen(_) => 0,
             Op::ArrayIdx => -1,

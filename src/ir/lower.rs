@@ -1881,9 +1881,36 @@ impl Lowerer {
         let idx = self.fresh_slot()?;
         let lastv = self.fresh_slot()?;
 
-        // iterable → snapshot (Na passes through; non-array traps in the op)
+        // Validate the target up front so the snapshot op knows the shape it
+        // must enforce: a map only iterates through `[key, value]`.
+        let pair_target = match &f.target {
+            Expr::Name(_) => false,
+            Expr::Tuple(t) if t.elts.len() == 2 => match (&t.elts[0], &t.elts[1]) {
+                (Expr::Name(_), Expr::Name(_)) => true,
+                _ => {
+                    return Err(IrError::new(
+                        Some(t.span),
+                        "for-in destructuring target must be [index, value] names",
+                    ))
+                }
+            },
+            Expr::Tuple(t) => {
+                return Err(IrError::new(
+                    Some(t.span),
+                    "for-in destructuring target must be [index, value] names",
+                ))
+            }
+            other => {
+                return Err(IrError::new(
+                    Some(other.span()),
+                    "for-in target must be a name or [index, value]",
+                ))
+            }
+        };
+
+        // iterable → snapshot (Na passes through; non-array/map traps in the op)
         self.expr(&f.iter)?;
-        self.emit(Op::ForInSnapshot, 0, span);
+        self.emit(Op::ForInSnapshot(if pair_target { 1 } else { 0 }), 0, span);
         self.emit(Op::Store(src), src as u32, span);
         let zero = self.intern_const(Value::Int(0))?;
         self.emit(Op::Const(zero), zero, span);
@@ -1899,7 +1926,7 @@ impl Lowerer {
         // idx < len(src)  (Na length → comparison false → exit; zero iterations on na)
         self.emit(Op::Load(idx), idx as u32, span);
         self.emit(Op::Load(src), src as u32, span);
-        self.emit(Op::ArrayLen(0), 0, span);
+        self.emit(Op::ForInLen, 0, span);
         self.emit(Op::Cmp(2), 2, span); // Lt
         let j_exit = self.emit(Op::JumpIfFalse, u32::MAX, span);
 
@@ -1909,42 +1936,28 @@ impl Lowerer {
                 let target = self.declare(&n.id)?;
                 self.emit(Op::Load(src), src as u32, span);
                 self.emit(Op::Load(idx), idx as u32, span);
-                self.emit(Op::ArrayIdx, 0, span);
+                self.emit(Op::ForInBind(0), 0, span);
                 self.emit_store(target, span);
             }
-            // PYNE `for [index, value] in array` is `enumerate`: the first
-            // name gets the loop index, the second the element.
+            // PYNE `for [index, value] in array` is `enumerate`; over a map it
+            // is `(key, value)` in insertion order.
             Expr::Tuple(t) if t.elts.len() == 2 => {
                 let (a, b) = match (&t.elts[0], &t.elts[1]) {
                     (Expr::Name(a), Expr::Name(b)) => (a, b),
-                    _ => {
-                        return Err(IrError::new(
-                            Some(t.span),
-                            "for-in destructuring target must be [index, value] names",
-                        ))
-                    }
+                    _ => unreachable!("target shape validated above"),
                 };
                 let ia = self.declare(&a.id)?;
                 let ib = self.declare(&b.id)?;
+                self.emit(Op::Load(src), src as u32, span);
                 self.emit(Op::Load(idx), idx as u32, span);
+                self.emit(Op::ForInBind(1), 1, span);
                 self.emit_store(ia, span);
                 self.emit(Op::Load(src), src as u32, span);
                 self.emit(Op::Load(idx), idx as u32, span);
-                self.emit(Op::ArrayIdx, 0, span);
+                self.emit(Op::ForInBind(2), 2, span);
                 self.emit_store(ib, span);
             }
-            Expr::Tuple(t) => {
-                return Err(IrError::new(
-                    Some(t.span),
-                    "for-in destructuring target must be [index, value] names",
-                ))
-            }
-            other => {
-                return Err(IrError::new(
-                    Some(other.span()),
-                    "for-in target must be a name or [index, value]",
-                ))
-            }
+            _ => unreachable!("target shape validated above"),
         }
 
         for (i, s) in f.body.iter().enumerate() {

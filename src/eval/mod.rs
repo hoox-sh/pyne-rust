@@ -3548,29 +3548,57 @@ fn for_in_body(f: &ForIn, env: &mut Env) -> Result<Flow, EvalError> {
         Flow::Value(None) => Value::Na,
         other => return Ok(other),
     };
-    // Snapshot at entry (PYNE): pushing onto the array inside the body does
-    // not extend the iteration.
-    let items: Vec<Value> = match iter {
-        Value::Na => Vec::new(),
-        Value::Array(a) => a.borrow().clone(),
+    // Snapshot at entry (PYNE): pushing onto the array — or mutating the map —
+    // inside the body does not extend the iteration.
+    //
+    // A map yields `(key, value)` pairs in insertion order, so it requires the
+    // `[key, value]` target. PYNE would bind a Python tuple to a single name;
+    // this engine has no tuple value, so that form is an explicit hard error
+    // (checked before the loop, so even an empty map rejects it).
+    enum Iterable {
+        Array(Vec<Value>),
+        Map(Vec<(Value, Value)>),
+    }
+    let items = match iter {
+        Value::Na => Iterable::Array(Vec::new()),
+        Value::Array(a) => Iterable::Array(a.borrow().clone()),
+        Value::Map(m) => {
+            if matches!(&target, Target::Name(_)) {
+                return Err(EvalError::at(
+                    span,
+                    "for-in over a map requires [key, value] destructuring",
+                ));
+            }
+            Iterable::Map(m.borrow().entries())
+        }
         other => {
             return Err(EvalError::at(
                 span,
                 format!(
-                    "for-in over {} is not supported (expected an array)",
+                    "for-in over {} is not supported (expected an array or map)",
                     type_name(&other)
                 ),
             ))
         }
     };
+    let len = match &items {
+        Iterable::Array(v) => v.len(),
+        Iterable::Map(v) => v.len(),
+    };
     let mut last: Option<Value> = None;
-    for (i, item) in items.into_iter().enumerate() {
-        match &target {
-            Target::Name(name) => env.define(name, item),
-            Target::IndexValue(index, value) => {
+    for i in 0..len {
+        match (&target, &items) {
+            (Target::Name(name), Iterable::Array(items)) => env.define(name, items[i].clone()),
+            (Target::IndexValue(index, value), Iterable::Array(items)) => {
                 env.define(index, Value::Int(i as i64));
-                env.define(value, item);
+                env.define(value, items[i].clone());
             }
+            (Target::IndexValue(key, value), Iterable::Map(entries)) => {
+                env.define(key, entries[i].0.clone());
+                env.define(value, entries[i].1.clone());
+            }
+            // Rejected above before the snapshot is taken.
+            (Target::Name(_), Iterable::Map(_)) => unreachable!(),
         }
         env.push_scope();
         let body = eval_body(&f.body, env);

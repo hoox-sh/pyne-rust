@@ -1572,7 +1572,7 @@ impl<'m> Vm<'m> {
                     // Statement value is the assigned value (PYNE).
                     stack.push(v);
                 }
-                Op::ForInSnapshot => {
+                Op::ForInSnapshot(kind) => {
                     let v = pop!(ins);
                     match v {
                         Value::Array(a) => {
@@ -1581,17 +1581,71 @@ impl<'m> Vm<'m> {
                                 snap,
                             ))));
                         }
+                        Value::Map(m) => {
+                            if kind == 0 {
+                                return Err(EvalError {
+                                    message:
+                                        "for-in over a map requires [key, value] destructuring"
+                                            .into(),
+                                    span: Some(span),
+                                });
+                            }
+                            // Snapshot the insertion-ordered entries at entry,
+                            // exactly like the interpreter.
+                            let snap = m.borrow().clone();
+                            stack.push(Value::Map(std::rc::Rc::new(std::cell::RefCell::new(snap))));
+                        }
                         Value::Na => stack.push(Value::Na),
                         other => {
                             return Err(EvalError {
                                 message: format!(
-                                    "for-in over {} is not supported (expected an array)",
+                                    "for-in over {} is not supported (expected an array or map)",
                                     crate::eval::type_name(&other)
                                 ),
                                 span: Some(span),
                             })
                         }
                     }
+                }
+                Op::ForInLen => {
+                    let v = pop!(ins);
+                    stack.push(match v {
+                        Value::Array(a) => Value::Int(a.borrow().len() as i64),
+                        Value::Map(m) => Value::Int(m.borrow().size() as i64),
+                        _ => Value::Na,
+                    });
+                }
+                Op::ForInBind(kind) => {
+                    let idx_v = pop!(ins);
+                    let src = pop!(ins);
+                    let i = crate::eval::index_value(&idx_v, "for-in", span)?
+                        .filter(|i| *i >= 0)
+                        .map(|i| i as usize);
+                    let out = match (i, &src) {
+                        (Some(i), Value::Array(a)) => match kind {
+                            0 | 2 => a.borrow().get(i).cloned().unwrap_or(Value::Na),
+                            1 => Value::Int(i as i64),
+                            _ => Value::Na,
+                        },
+                        (Some(i), Value::Map(m)) => {
+                            if kind == 0 {
+                                return Err(EvalError {
+                                    message:
+                                        "for-in over a map requires [key, value] destructuring"
+                                            .into(),
+                                    span: Some(span),
+                                });
+                            }
+                            let m = m.borrow();
+                            match m.entry(i) {
+                                Some((k, _)) if kind == 1 => k.clone(),
+                                Some((_, v)) => v.clone(),
+                                None => Value::Na,
+                            }
+                        }
+                        _ => Value::Na,
+                    };
+                    stack.push(out);
                 }
                 Op::GetAttr(attr_idx) => {
                     let attr = module.strings[attr_idx as usize].as_str();

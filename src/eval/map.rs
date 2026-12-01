@@ -92,6 +92,19 @@ impl Map {
         self.entries.iter().any(|(k, _)| key_eq(k, key))
     }
 
+    /// Snapshot of the `(key, value)` pairs in insertion order. `for … in`
+    /// iterates this clone so mutating the map inside the body does not
+    /// extend or reorder the loop (PYNE snapshots `list(items)` at entry).
+    pub fn entries(&self) -> Vec<(Value, Value)> {
+        self.entries.clone()
+    }
+
+    /// Key/value pair at `i` in insertion order (for the IR `for … in`
+    /// snapshot, which keeps the map representation).
+    pub fn entry(&self, i: usize) -> Option<(&Value, &Value)> {
+        self.entries.get(i).map(|(k, v)| (k, v))
+    }
+
     /// Keys in insertion order (original key values, not canonicalized).
     pub fn keys(&self) -> Vec<Value> {
         self.entries.iter().map(|(k, _)| k.clone()).collect()
