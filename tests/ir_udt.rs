@@ -416,12 +416,17 @@ fn type_value_display() {
 }
 
 #[test]
-fn export_type_is_an_error_in_ir() {
-    let err = assert_err(
-        "export type T\n    float x\n",
-        "`export type` is not supported by the IR",
-    );
-    assert!(err.span.is_some());
+fn export_type_records_in_ir() {
+    // Interpreter parity: the export is recorded and the type still binds.
+    use pyne::eval::{eval_bars_full, Bar, ExportKind};
+    let script = parse("export type T\n    float x\n").unwrap();
+    let bars = [Bar::new(1.0, 1.0, 1.0, 1.0, 1.0, 1)];
+    let ir = pyne::ir::eval_bars_ir(&script, &bars).unwrap();
+    let interp = eval_bars_full(&script, &bars).unwrap();
+    assert_eq!(ir.exports, interp.exports);
+    assert_eq!(ir.exports.len(), 1);
+    assert_eq!(ir.exports[0].name, "T");
+    assert_eq!(ir.exports[0].kind, ExportKind::Type);
 }
 
 // ─────────────────────────── copy semantics

@@ -349,6 +349,17 @@ impl<'m> Vm<'m> {
                         },
                     ))));
                 }
+                Op::MakeEnum(e) => {
+                    let info = &module.enums[e as usize];
+                    let n = info.members.len();
+                    let mut values: Vec<Value> = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        values.push(pop!(ins));
+                    }
+                    values.reverse();
+                    let fields = info.members.iter().cloned().zip(values).collect();
+                    stack.push(crate::eval::make_enum_value(&info.name, fields));
+                }
                 Op::SetField(attr_idx) => {
                     let attr = module.strings[attr_idx as usize].as_str();
                     // Stack is [value, receiver] with the receiver on top

@@ -2842,6 +2842,26 @@ impl UdtInstance {
     }
 }
 
+/// Build the value bound by an `enum` declaration. PYNE binds the enum name to
+/// a dict of members; the engine reuses the UDT instance representation so
+/// `Enum.Member` resolves through the ordinary attribute path. Duplicate
+/// member names keep the first position and the last value (Python dict
+/// update order).
+pub(crate) fn make_enum_value(name: &str, members: Vec<(String, Value)>) -> Value {
+    let mut fields: Vec<(String, Value)> = Vec::with_capacity(members.len());
+    for (member, value) in members {
+        if let Some(slot) = fields.iter_mut().find(|(k, _)| *k == member) {
+            slot.1 = value;
+        } else {
+            fields.push((member, value));
+        }
+    }
+    Value::Object(std::rc::Rc::new(std::cell::RefCell::new(UdtInstance {
+        type_name: name.to_string(),
+        fields,
+    })))
+}
+
 /// Built-in variable names legal as a UDT field default (Pine: a default
 /// "cannot be the result of a function call or any other expression; only a
 /// literal value or a compatible built-in variable is allowed").
@@ -3494,12 +3514,32 @@ fn eval_for_in(f: &ForIn, env: &mut Env) -> Result<Flow, EvalError> {
 
 fn for_in_body(f: &ForIn, env: &mut Env) -> Result<Flow, EvalError> {
     let span = f.span;
-    let name = match &f.target {
-        Expr::Name(n) => n.id.clone(),
-        _ => {
+    enum Target {
+        Name(String),
+        /// `for [index, value] in array` (PYNE enumerate).
+        IndexValue(String, String),
+    }
+    let target = match &f.target {
+        Expr::Name(n) => Target::Name(n.id.clone()),
+        Expr::Tuple(t) if t.elts.len() == 2 => match (&t.elts[0], &t.elts[1]) {
+            (Expr::Name(a), Expr::Name(b)) => Target::IndexValue(a.id.clone(), b.id.clone()),
+            _ => {
+                return Err(EvalError::at(
+                    t.span,
+                    "for-in destructuring target must be [index, value] names",
+                ))
+            }
+        },
+        Expr::Tuple(t) => {
             return Err(EvalError::at(
-                span,
-                "for-in target must be a simple name (destructuring is not supported)",
+                t.span,
+                "for-in destructuring target must be [index, value] names",
+            ))
+        }
+        other => {
+            return Err(EvalError::at(
+                other.span(),
+                "for-in target must be a name or [index, value]",
             ))
         }
     };
@@ -3524,8 +3564,14 @@ fn for_in_body(f: &ForIn, env: &mut Env) -> Result<Flow, EvalError> {
         }
     };
     let mut last: Option<Value> = None;
-    for item in items {
-        env.define(&name, item);
+    for (i, item) in items.into_iter().enumerate() {
+        match &target {
+            Target::Name(name) => env.define(name, item),
+            Target::IndexValue(index, value) => {
+                env.define(index, Value::Int(i as i64));
+                env.define(value, item);
+            }
+        }
         env.push_scope();
         let body = eval_body(&f.body, env);
         env.pop_scope().expect("for-in body scope underflow");
@@ -4153,10 +4199,48 @@ fn eval_stmt_flow(stmt: &Stmt, env: &mut Env) -> Result<Flow, EvalError> {
             env.define(&t.name, Value::Type(td.clone()));
             Ok(Flow::Value(Some(Value::Type(td))))
         }
-        Stmt::EnumDef(e) => Err(EvalError::at(
-            e.span,
-            "enum declarations are out of scope (slice 4c)",
-        )),
+        Stmt::EnumDef(e) => {
+            // PYNE binds the enum name to a dict of members: a member with no
+            // value is the symbolic string `Enum.Member`; otherwise the member
+            // expression is evaluated at declaration time.
+            if e.export == 1 {
+                record_export(env, e.name.clone(), plots::ExportKind::Type);
+            }
+            let mut members: Vec<(String, Value)> = Vec::with_capacity(e.body.len());
+            for m in &e.body {
+                let (name, value) = match m {
+                    Stmt::Assign(a) => match &a.target {
+                        Expr::Name(n) => (n.id.clone(), a.value.as_ref()),
+                        _ => {
+                            return Err(EvalError::at(a.span, "enum member must be a simple name"))
+                        }
+                    },
+                    Stmt::Expr(es) => match &es.value {
+                        Expr::Name(n) => (n.id.clone(), None),
+                        _ => {
+                            return Err(EvalError::at(
+                                es.span,
+                                "enum body allows only member declarations",
+                            ))
+                        }
+                    },
+                    other => {
+                        return Err(EvalError::at(
+                            other.span(),
+                            "enum body allows only member declarations",
+                        ))
+                    }
+                };
+                let value = match value {
+                    Some(v) => eval_expr(v, env)?,
+                    None => Value::Str(std::rc::Rc::from(format!("{}.{}", e.name, name))),
+                };
+                members.push((name, value));
+            }
+            let value = make_enum_value(&e.name, members);
+            env.define(&e.name, value.clone());
+            Ok(Flow::Value(Some(value)))
+        }
     }
 }
 

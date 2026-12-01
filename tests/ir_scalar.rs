@@ -460,12 +460,12 @@ fn export_statement_records_export() {
 }
 
 #[test]
-fn export_type_is_unsupported_in_scalar_compiler() {
-    // `export type` remains rejected (no export machinery for types in the IR).
+fn export_type_is_supported_in_scalar_compiler() {
+    // `export type` records the export and still binds the type (interpreter parity).
     let src = "export type T\n    float x\n";
     let script = parse(src).unwrap();
-    let err = pyne::ir::eval_script_ir(&script).unwrap_err();
-    assert!(err.message.contains("export type"), "{err}");
+    let v = pyne::ir::eval_script_ir(&script).unwrap();
+    assert!(matches!(v, Value::Type(_)), "{v:?}");
 }
 
 // ──────────────────────── undefined names
@@ -504,6 +504,7 @@ fn module(code: Vec<Instr>, n_slots: u16) -> Module {
         code,
         functions: vec![],
         types: vec![],
+        enums: vec![],
         methods: vec![],
         call_sites: vec![],
         globals: vec![],

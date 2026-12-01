@@ -6,7 +6,6 @@
 //!
 //! Case sources are extracted verbatim from the reference suites (see
 //! each section header). Intentionally excluded:
-//!   - `export type T` (IR: explicit error by design; interpreter: records)
 //!   - `import foo/bar/1` (IR: `import` unsupported; messages differ)
 
 use pyne::eval::{eval_bars_full, Bar, EvalOutput, Value};
@@ -787,16 +786,12 @@ fn eval_plots_battery() {
 
 #[test]
 fn intentional_divergences_documented() {
-    // `export type` — IR rejects with a span'd error (5f review ruling);
-    // the interpreter records the export. Intentional.
+    // `export type` now matches: both backends record the export.
     let src = "export type T\n    float x\n";
     let script = parse(src).unwrap();
-    let ir = pyne::ir::eval_bars_ir(&script, &bars2()).unwrap_err();
-    assert!(ir.message.contains("export type"), "{ir}");
-    assert!(
-        eval_bars_full(&script, &bars2()).is_ok(),
-        "interpreter must accept export type"
-    );
+    let interp = eval_bars_full(&script, &bars2()).unwrap();
+    let ir = pyne::ir::eval_bars_ir(&script, &bars2()).unwrap();
+    assert_eq!(ir.exports, interp.exports);
     // `import` — both backends reject; messages intentionally differ for now.
     let src = "import foo/bar/1\n";
     let script = parse(src).unwrap();

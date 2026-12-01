@@ -480,8 +480,8 @@ fn for_in_over_function_result() {
 }
 
 #[test]
-fn for_in_destructuring_target_errors() {
-    assert_err("for [a, b] in array.from(1, 2)\n    a\n", "simple name");
+fn for_in_destructuring_binds_index_and_value() {
+    assert_int("for [a, b] in array.from(10, 20)\n    a * 10 + b\n", 30);
 }
 
 #[test]

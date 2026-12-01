@@ -377,6 +377,7 @@ pub(crate) fn audit(op: &Op) -> Audit {
         Op::FunctionValue(_) => Audit::Bail("function values are not in tier 1"),
         Op::TypeValue(_) => Audit::Bail("type values are not in tier 1"),
         Op::MakeObject(_) => Audit::Bail("UDT construction is not in tier 1"),
+        Op::MakeEnum(_) => Audit::Bail("enum construction is not in tier 1"),
         Op::SetField(_) => Audit::Bail("field stores are not in tier 1"),
         Op::PersistDefine => Audit::Bail("var/varip persistence is not in tier 1"),
         Op::PersistCheck(_) => Audit::Bail("var/varip persistence is not in tier 1"),

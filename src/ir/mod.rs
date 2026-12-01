@@ -108,6 +108,11 @@ pub enum Op {
     /// Pop N field values (declaration order), build the `UdtInstance` for
     /// type `a` (index into `Module.types`), push it.
     MakeObject(u32),
+    /// Pop N member values (declaration order), build the enum value for
+    /// enum `a` (index into `Module.enums`), push it. Enum values share the
+    /// UDT instance representation (name + ordered fields) so `Enum.Member`
+    /// resolves through the ordinary attribute path.
+    MakeEnum(u32),
     /// Pop (value, receiver); set field `a` (string index) on the receiver.
     /// Non-UDT receiver / missing field are runtime errors. Pushes the value
     /// back (statement value).
@@ -264,6 +269,7 @@ impl Op {
             Op::StoreGlobal(_) => -1,
             Op::FunctionValue(_) | Op::LoadBuiltin(_) | Op::TypeValue(_) => 1,
             Op::MakeObject(_) => 1, // provisional; verifier adjusts by field count
+            Op::MakeEnum(_) => 1,   // provisional; verifier adjusts by member count
             Op::SetField(_) => -1,
             Op::PersistDefine => 0,
             Op::PersistCheck(_) | Op::PersistTake(_) => 1,
@@ -345,6 +351,14 @@ pub struct TypeInfo {
     pub td: std::rc::Rc<crate::ast::TypeDef>,
 }
 
+/// A declared enum: its name and member names in declaration order. The VM
+/// builds a `Value::Object` from the member values; no constructor exists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnumInfo {
+    pub name: String,
+    pub members: Vec<String>,
+}
+
 /// Compiled script: constants, span table, code, tables of functions/globals.
 /// Instruction indices (jump targets, const/slot/span indices) are all u32;
 /// nothing points outside these vectors.
@@ -374,6 +388,8 @@ pub struct Module {
     pub functions: Vec<Function>,
     /// Declared UDTs (registration order).
     pub types: Vec<TypeInfo>,
+    /// Declared enums (registration order).
+    pub enums: Vec<EnumInfo>,
     /// Top-level method definitions (registered at script scope only).
     pub methods: Vec<std::rc::Rc<crate::ast::FunctionDef>>,
     /// One entry per `CallDyn` instruction: the argument descriptors in
@@ -589,6 +605,12 @@ fn verify_fragment(
                     format!("type index {t} out of range (have {})", m.types.len()),
                 ));
             }
+            Op::MakeEnum(t) if t as usize >= m.enums.len() => {
+                return Err(IrError::new(
+                    Some(span),
+                    format!("enum index {t} out of range (have {})", m.enums.len()),
+                ));
+            }
             Op::FunctionValue(i) if i as usize >= m.functions.len() => {
                 return Err(IrError::new(
                     Some(span),
@@ -665,6 +687,19 @@ fn verify_fragment(
                         )
                     })?;
                 1 - fields as i64
+            }
+            Op::MakeEnum(t) => {
+                let members = m
+                    .enums
+                    .get(t as usize)
+                    .map(|e| e.members.len())
+                    .ok_or_else(|| {
+                        IrError::new(
+                            Some(span),
+                            format!("enum index {t} out of range (have {})", m.enums.len()),
+                        )
+                    })?;
+                1 - members as i64
             }
             _ => ins.op.stack_delta() as i64,
         };

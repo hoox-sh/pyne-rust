@@ -198,6 +198,7 @@ fn lower_impl(script: &Script, bar_seeds: bool) -> Result<Module, IrError> {
         code: lx.code,
         functions: lx.functions,
         types: lx.types,
+        enums: lx.enums,
         methods: lx.methods,
         call_sites: lx.call_sites,
         n_globals: globals.len() as u16,
@@ -270,6 +271,7 @@ struct Lowerer {
     continue_jumps: Vec<Vec<usize>>,
     functions: Vec<crate::ir::Function>,
     types: Vec<crate::ir::TypeInfo>,
+    enums: Vec<crate::ir::EnumInfo>,
     methods: Vec<std::rc::Rc<crate::ast::FunctionDef>>,
     call_sites: Vec<Vec<crate::ir::ArgBinding>>,
     imports: Vec<crate::ir::ImportSpec>,
@@ -759,10 +761,10 @@ impl Lowerer {
                 // Field bodies are Assign statements to simple names only.
                 let mut fields: Vec<(String, Option<Expr>)> = Vec::with_capacity(t.body.len());
                 if t.export != 0 {
-                    return Err(IrError::new(
-                        Some(t.span),
-                        "`export type` is not supported by the IR (no export machinery yet)",
-                    ));
+                    let name_idx = self.intern_string(&t.name);
+                    self.emit(Op::RecordExport(1, name_idx), 1, t.span);
+                    let last = self.code.last_mut().expect("record export just emitted");
+                    last.b = name_idx;
                 }
                 for f in &t.body {
                     match f {
@@ -814,10 +816,69 @@ impl Lowerer {
                 }
                 Ok(())
             }
-            Stmt::EnumDef(e) => Err(IrError::new(
-                Some(e.span),
-                "enum declarations are not supported by the scalar IR (slice 5d)",
-            )),
+            Stmt::EnumDef(e) => {
+                // PYNE binds the enum name to a dict of members: a member with
+                // no value is the symbolic string `Enum.Member`, otherwise the
+                // member expression is evaluated at declaration time. The IR
+                // represents that dict as a UDT-style object (name + ordered
+                // fields), which is exactly what `Enum.Member` resolves.
+                if e.export != 0 {
+                    let name_idx = self.intern_string(&e.name);
+                    self.emit(Op::RecordExport(1, name_idx), 1, e.span);
+                    let last = self.code.last_mut().expect("record export just emitted");
+                    last.b = name_idx;
+                }
+                let mut members: Vec<String> = Vec::with_capacity(e.body.len());
+                for m in &e.body {
+                    let (name, value) = match m {
+                        Stmt::Assign(a) => match &a.target {
+                            Expr::Name(n) => (n.id.clone(), a.value.as_ref()),
+                            _ => {
+                                return Err(IrError::new(
+                                    Some(a.span),
+                                    "enum member must be a simple name",
+                                ))
+                            }
+                        },
+                        Stmt::Expr(es) => match &es.value {
+                            Expr::Name(n) => (n.id.clone(), None),
+                            _ => {
+                                return Err(IrError::new(
+                                    Some(es.span),
+                                    "enum body allows only member declarations",
+                                ))
+                            }
+                        },
+                        other => {
+                            return Err(IrError::new(
+                                Some(other.span()),
+                                "enum body allows only member declarations",
+                            ))
+                        }
+                    };
+                    match value {
+                        Some(v) => self.expr(v)?,
+                        None => {
+                            let symbolic = format!("{}.{}", e.name, name);
+                            self.emit_const(Value::Str(std::rc::Rc::from(symbolic)), m.span())?;
+                        }
+                    }
+                    members.push(name);
+                }
+                let eidx = self.enums.len() as u32;
+                self.enums.push(crate::ir::EnumInfo {
+                    name: e.name.clone(),
+                    members,
+                });
+                self.emit(Op::MakeEnum(eidx), eidx, e.span);
+                let bound = self.declare(&e.name)?;
+                self.emit_store(bound, e.span);
+                self.emit_load(bound, e.span);
+                if !is_last {
+                    self.emit(Op::Pop, 0, e.span);
+                }
+                Ok(())
+            }
         }
     }
 
@@ -1843,19 +1904,48 @@ impl Lowerer {
         let j_exit = self.emit(Op::JumpIfFalse, u32::MAX, span);
 
         self.push_scope();
-        let target = match &f.target {
-            Expr::Name(n) => self.declare(&n.id)?,
-            _ => {
+        match &f.target {
+            Expr::Name(n) => {
+                let target = self.declare(&n.id)?;
+                self.emit(Op::Load(src), src as u32, span);
+                self.emit(Op::Load(idx), idx as u32, span);
+                self.emit(Op::ArrayIdx, 0, span);
+                self.emit_store(target, span);
+            }
+            // PYNE `for [index, value] in array` is `enumerate`: the first
+            // name gets the loop index, the second the element.
+            Expr::Tuple(t) if t.elts.len() == 2 => {
+                let (a, b) = match (&t.elts[0], &t.elts[1]) {
+                    (Expr::Name(a), Expr::Name(b)) => (a, b),
+                    _ => {
+                        return Err(IrError::new(
+                            Some(t.span),
+                            "for-in destructuring target must be [index, value] names",
+                        ))
+                    }
+                };
+                let ia = self.declare(&a.id)?;
+                let ib = self.declare(&b.id)?;
+                self.emit(Op::Load(idx), idx as u32, span);
+                self.emit_store(ia, span);
+                self.emit(Op::Load(src), src as u32, span);
+                self.emit(Op::Load(idx), idx as u32, span);
+                self.emit(Op::ArrayIdx, 0, span);
+                self.emit_store(ib, span);
+            }
+            Expr::Tuple(t) => {
                 return Err(IrError::new(
-                    Some(span),
-                    "for-in target must be a simple name (destructuring is not supported)",
+                    Some(t.span),
+                    "for-in destructuring target must be [index, value] names",
                 ))
             }
-        };
-        self.emit(Op::Load(src), src as u32, span);
-        self.emit(Op::Load(idx), idx as u32, span);
-        self.emit(Op::ArrayIdx, 0, span);
-        self.emit_store(target, span);
+            other => {
+                return Err(IrError::new(
+                    Some(other.span()),
+                    "for-in target must be a name or [index, value]",
+                ))
+            }
+        }
 
         for (i, s) in f.body.iter().enumerate() {
             self.stmt(s, i == f.body.len() - 1)?;

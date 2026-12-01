@@ -649,9 +649,11 @@ fn for_in_loop_variable_scoped() {
 }
 
 #[test]
-fn for_in_tuple_destructure_target_errors() {
-    let err = run_err("for [a, b] in array.from(1, 2)\n    a\n");
-    assert!(err.message.contains("simple name"), "{err}");
+fn for_in_tuple_destructure_binds_index_and_value() {
+    assert_eq!(
+        run("for [a, b] in array.from(10, 20)\n    a * 10 + b\n"),
+        Value::Int(30)
+    );
 }
 
 #[test]
