@@ -36,15 +36,15 @@ audit plus `src/`, `docs/port/PLAN.md`, and `okf/log.md`.
 
 ## Live parity snapshot
 
-Against PYNE 0.7.6's **942** registered builtins, **343** are implemented,
+Against PYNE 0.7.6's **942** registered builtins, **416** are implemented,
 **0** are registered-but-stubbed, **379** are missing, **25** are
-host-dependent, and **195** are out of scope. The full 379-name list lives in
+host-dependent, and **122** are out of scope. The full 379-name list lives in
 [`PARITY.md`](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md); this
 table is the per-namespace headline.
 
 | Namespace | Supported / PYNE | Missing |
 | --- | ---: | ---: |
-| `<bare>` | 42 / 240 | 198 |
+| `<bare>` | 115 / 240 | 125 |
 | `ta` | 43 / 165 | 122 |
 | `strategy` | 35 / 94 (0 stubs) | 59 |
 | `input` | 13 / 13 | 0 |
@@ -80,6 +80,7 @@ supported-list message, never return a silently wrong value.
 | Charts / rendering | Any renderer or backend | Records only: plots, lines, labels, tables |
 | Package registry | Remote library resolution | Local `library_paths` only; no network |
 | `request.*` | Bundled data feed/network | `request.security` is implemented against a host `RequestProvider`; the default no-op provider returns an `na` series. `footprint` is host-dependent |
+| Legacy bare indicators | IR lowering for `ao`, `apo`, `aroon`, `bb_pct`, `cmo`, `dev` | Implemented in the interpreter; IR calls return a clear error because there is no `legacy.*` lowering |
 | Maps / matrices | `map.*`, `matrix.*` runtime | Collection annotations parse and are accepted as no-ops |
 | `strategy.entry` limit/stop | Resting entry orders | Market orders only; `limit`/`stop`/`qty_percent` error |
 | `strategy.exit` trailing | `trail_price`, `trail_points`, `trail_offset` | Clear `not implemented` error |
@@ -87,6 +88,8 @@ supported-list message, never return a silently wrong value.
 | Strategy risk rules | `strategy.risk.*` | Not present |
 | Drawing copy/all | `line.copy`, `line.all`, `label.copy`, `label.all`, `table.all`, `table.merge_cells` | Unknown-member error |
 | Chart points | `chart.point.*`, `line.set_first_point`, `label.set_point` | Not present |
+| Drawing GC | `max_lines_count`, `max_labels_count`, `max_boxes_count` | Records are kept for the run; no cap |
+| Enum evaluation | `enum` declarations | Parser accepot present |
 | Drawing GC | `max_lines_count`, `max_labels_count`, `max_boxes_count` | Records are kept for the run; no cap |
 | Enum evaluation | `enum` declarations | Parser accepts; evaluator reports `enum declarations are out of scope` |
 | `export type` in IR | IR export machinery for types | IR reports `export type is not supported by the IR` |

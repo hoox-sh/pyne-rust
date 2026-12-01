@@ -60,11 +60,11 @@ the union, not a third engine.
 
 | Build | Tests | Command |
 | --- | --- | --- |
-| default | **2,110 passed / 0 failed / 0 ignored** | `cargo test` |
+| default | **2,154 passed / 0 failed / 0 ignored** | `cargo test` |
 | `jit` | grows with the compiled-backend parity suites | `cargo test --features jit` |
 | `parallel` | grows with `parallel`-gated sweep tests | `cargo test --features parallel` |
 | `jit,parallel` | grows with compiled parallel sweep tests | `cargo test --features jit,parallel` |
-| all features | **2,181 passed / 0 failed / 3 ignored** (opt-in timing gates) | `cargo test --all-features` |
+| all features | **2,225 passed / 0 failed / 3 ignored** (opt-in timing gates) | `cargo test --all-features` |
 
 The counts are from the 2026-11-30 working tree. They move as tests are added;
 run the command before quoting a number.

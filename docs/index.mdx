@@ -99,8 +99,8 @@ audit; the checked-in goldens and `okf/log.md` remain the per-construct record.
 | --- | --- |
 | Crate | `pyne` **0.1.0** |
 | MSRV / pinned toolchain | Rust **1.95.0** |
-| Builtin parity | **343 / 942** implemented · **0** stubs · **379** missing · **25** host-dependent · **195** out of scope |
-| Tests | **2,110** default · **2,181** `--all-features` (3 ignored timing gates) |
+| Builtin parity | **416 / 942** implemented · **0** stubs · **379** missing · **25** host-dependent · **122** out of scope |
+| Tests | **2,154** default · **2,225** `--all-features` (3 ignored timing gates) |
 | Lexer goldens | **14** fixtures, token stream compared with all channels and EOF |
 | AST goldens | **30** fixtures, PYNE `dump()` compared byte-for-byte |
 | Evaluator goldens | **169** scalar cases + **244** builtin cases |
@@ -115,6 +115,10 @@ audit; the checked-in goldens and `okf/log.md` remain the per-construct record.
   gap is enumerated in
   [PARITY.md](https://github.com/hoox-sh/pyne-rust/blob/main/PARITY.md).
 </Note>
+
+The six legacy bare indicators (`ao`, `apo`, `aroon`, `bb_pct`, `cmo`, `dev`)
+are interpreter-only. The IR has no `legacy.*` lowering, so IR calls return a
+clear error rather than a value.
 
 ## What this crate is not
 
