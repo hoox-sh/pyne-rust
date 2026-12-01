@@ -89,8 +89,6 @@ supported-list message, never return a silently wrong value.
 | Drawing copy/all | `line.copy`, `line.all`, `label.copy`, `label.all`, `table.all`, `table.merge_cells` | Unknown-member error |
 | Chart points | `chart.point.*`, `line.set_first_point`, `label.set_point` | Not present |
 | Drawing GC | `max_lines_count`, `max_labels_count`, `max_boxes_count` | Records are kept for the run; no cap |
-| Enum evaluation | `enum` declarations | Parser accepot present |
-| Drawing GC | `max_lines_count`, `max_labels_count`, `max_boxes_count` | Records are kept for the run; no cap |
 | Enum evaluation | `enum` declarations | Parser accepts; evaluator reports `enum declarations are out of scope` |
 | `export type` in IR | IR export machinery for types | IR reports `export type is not supported by the IR` |
 | Every Pine builtin | 379 of PYNE's 942 registered names | The supported sets are in `src/eval/builtins.rs` and `src/eval/ta.rs`; unknown members name the supported list. The full gap list is in `PARITY.md` |
