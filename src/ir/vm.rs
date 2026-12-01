@@ -1615,6 +1615,24 @@ impl<'m> Vm<'m> {
                                 }
                             }
                         }
+                        // `m.put(k, v)` → `map.put(m, k, v)` (Pine v6 method
+                        // form; same dispatch as the interpreter).
+                        Value::Map(m) => match crate::eval::map::member_tag(attr) {
+                            Some(tag) => stack.push(Value::BoundBuiltin(std::rc::Rc::new(
+                                crate::eval::BoundBuiltinDef {
+                                    receiver: Value::Map(m.clone()),
+                                    name: tag,
+                                },
+                            ))),
+                            None => {
+                                return Err(EvalError {
+                                    message: format!(
+                                        "no method or property `{attr}` on map (try map.* functions)"
+                                    ),
+                                    span: Some(span),
+                                })
+                            }
+                        },
                         Value::Int(_)
                         | Value::Float(_)
                         | Value::Bool(_)

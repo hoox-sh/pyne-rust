@@ -57,6 +57,7 @@ mod alerts;
 mod labels;
 pub(crate) mod legacy;
 mod lines;
+pub(crate) mod map;
 pub(crate) mod matrix;
 mod plots;
 pub mod request;
@@ -270,6 +271,9 @@ pub enum Value {
     /// A Pine matrix: reference semantics (aliased on clone), rectangular,
     /// mutable. `matrix.set`/`matrix.fill` mutate the shared grid.
     Matrix(std::rc::Rc<std::cell::RefCell<matrix::Matrix>>),
+    /// A Pine map: reference semantics (aliased on clone), insertion-ordered,
+    /// mutable. `map.put`/`map.remove`/`map.clear` mutate the shared store.
+    Map(std::rc::Rc<std::cell::RefCell<map::Map>>),
     /// A bar series (OHLCV in this slice). Scalar contexts coerce to `current`.
     Series(std::rc::Rc<Series>),
     /// A builtin namespace (`math`, `str`, `input`).
@@ -310,9 +314,10 @@ impl PartialEq for Value {
             (Value::Na, _) | (_, Value::Na) => false,
             (Value::Function(a), Value::Function(b)) => std::rc::Rc::ptr_eq(a, b),
             (Value::Array(a), Value::Array(b)) => a.borrow().as_slice() == b.borrow().as_slice(),
-            // PYNE `Matrix` defines no `__eq__`, so Python compares by
-            // identity; clones share the `Rc`, distinct matrices never match.
+            // PYNE `Matrix`/`Map` define no `__eq__`, so Python compares by
+            // identity; clones share the `Rc`, distinct objects never match.
             (Value::Matrix(a), Value::Matrix(b)) => std::rc::Rc::ptr_eq(a, b),
+            (Value::Map(a), Value::Map(b)) => std::rc::Rc::ptr_eq(a, b),
             (Value::Series(a), Value::Series(b)) => a.current() == b.current(),
             (Value::Series(a), other) | (other, Value::Series(a)) => {
                 compare_eq(&Value::Float(a.current()), other)
@@ -332,6 +337,7 @@ impl PartialEq for Value {
             (Value::Function(_), _) | (_, Value::Function(_)) => false,
             (Value::Array(_), _) | (_, Value::Array(_)) => false,
             (Value::Matrix(_), _) | (_, Value::Matrix(_)) => false,
+            (Value::Map(_), _) | (_, Value::Map(_)) => false,
             (Value::Namespace(_), _) | (_, Value::Namespace(_)) => false,
             (Value::Builtin(_), _) | (_, Value::Builtin(_)) => false,
             (Value::BoundBuiltin(_), _) | (_, Value::BoundBuiltin(_)) => false,
@@ -367,7 +373,7 @@ fn numeric_eq(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn int_f64_eq(i: i64, f: f64) -> bool {
+pub(crate) fn int_f64_eq(i: i64, f: f64) -> bool {
     if f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 {
         i == f as i64
     } else if f.is_infinite() {
@@ -403,6 +409,8 @@ impl fmt::Display for Value {
                 let m = m.borrow();
                 write!(f, "matrix({}x{})", m.rows(), m.cols())
             }
+            // PYNE `Map.__repr__` → `map(size)`.
+            Value::Map(m) => write!(f, "map({})", m.borrow().size()),
             Value::Na => write!(f, "na"),
         }
     }
@@ -434,8 +442,8 @@ impl Value {
             | Value::Library(_)
             | Value::LibraryFn(_) => true,
             Value::Array(a) => !a.borrow().is_empty(),
-            // A matrix object is truthy even when empty (Python object).
-            Value::Matrix(_) => true,
+            // A matrix/map object is truthy even when empty (Python object).
+            Value::Matrix(_) | Value::Map(_) => true,
         }
     }
     fn is_str_like(&self) -> bool {
@@ -872,6 +880,7 @@ impl Env {
         global.insert("str".to_string(), Value::Namespace("str"));
         global.insert("input".to_string(), Value::Namespace("input"));
         global.insert("array".to_string(), Value::Namespace("array"));
+        global.insert("map".to_string(), Value::Namespace("map"));
         global.insert("matrix".to_string(), Value::Namespace("matrix"));
         global.insert("barstate".to_string(), Value::Namespace("barstate"));
         global.insert("timeframe".to_string(), Value::Namespace("timeframe"));
@@ -1487,6 +1496,7 @@ fn soft_str(v: &Value) -> String {
             let m = m.borrow();
             format!("matrix({}x{})", m.rows(), m.cols())
         }
+        Value::Map(m) => format!("map({})", m.borrow().size()),
     }
 }
 
@@ -2397,6 +2407,24 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         ),
                     )),
                 },
+                // Pine v6 method-call form (`m.put(k, v)`) is the same builtin
+                // with the receiver prepended: PYNE exposes the `Map` methods
+                // directly, and its compiler rewrites the call to `map.put`.
+                Value::Map(m) => match map::member_tag(&a.attr) {
+                    Some(tag) => Ok(Flow::Value(Some(Value::BoundBuiltin(std::rc::Rc::new(
+                        BoundBuiltinDef {
+                            receiver: Value::Map(m),
+                            name: tag,
+                        },
+                    ))))),
+                    None => Err(EvalError::at(
+                        a.span,
+                        format!(
+                            "no method or property `{}` on map (try map.* functions)",
+                            a.attr
+                        ),
+                    )),
+                },
                 Value::Int(_)
                 | Value::Float(_)
                 | Value::Bool(_)
@@ -2667,6 +2695,7 @@ pub(crate) fn type_name(v: &Value) -> String {
         Value::Function(_) => "function".into(),
         Value::Array(_) => "array".into(),
         Value::Matrix(_) => "matrix".into(),
+        Value::Map(_) => "map".into(),
         Value::Series(_) => "series".into(),
         Value::Namespace(_) => "namespace".into(),
         Value::Builtin(_) | Value::BoundBuiltin(..) => "builtin".into(),

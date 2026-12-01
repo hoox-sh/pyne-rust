@@ -381,11 +381,12 @@ fn str_of_value(v: &Value) -> String {
             let inner: Vec<String> = items.borrow().iter().map(str_of_value).collect();
             format!("[{}]", inner.join(", "))
         }
-        // PYNE `Matrix.__repr__`.
+        // PYNE `Matrix.__repr__` / `Map.__repr__`.
         Value::Matrix(m) => {
             let m = m.borrow();
             format!("matrix({}x{})", m.rows(), m.cols())
         }
+        Value::Map(m) => format!("map({})", m.borrow().size()),
         Value::Series(sr) => crate::ast::py_repr_float(sr.current()),
         Value::Namespace(ns) => format!("<namespace {ns}>"),
         Value::Builtin(tag) => format!("<builtin {tag}>"),
@@ -1104,6 +1105,11 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         }
         "matrix" => {
             if let Some((_, tag)) = super::matrix::MEMBERS.iter().find(|(m, _)| *m == member) {
+                return Ok(Value::Builtin(tag));
+            }
+        }
+        "map" => {
+            if let Some((_, tag)) = super::map::MEMBERS.iter().find(|(m, _)| *m == member) {
                 return Ok(Value::Builtin(tag));
             }
         }
@@ -2234,6 +2240,11 @@ pub fn call_builtin(
     // hand out the `matrix.<member>` tags and the kernels are pure.
     if let Some(member) = tag.strip_prefix("matrix.") {
         return super::matrix::call(member, args, span);
+    }
+    // `map.*` likewise lives in its own module (same namespace/receiver
+    // tables hand out the tags; the kernels are pure).
+    if let Some(member) = tag.strip_prefix("map.") {
+        return super::map::call(member, args, span);
     }
     match tag {
         "na" => {

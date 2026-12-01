@@ -129,6 +129,7 @@ fn show(v: &Value) -> String {
             let m = m.borrow();
             format!("matrix:{}x{}", m.rows(), m.cols())
         }
+        Value::Map(m) => format!("map:{} items", m.borrow().size()),
         Value::Namespace(ns) => format!("namespace:{ns}"),
         Value::Builtin(tag) => format!("builtin:{tag}"),
         Value::Type(t) => format!("type:{}", t.name),
