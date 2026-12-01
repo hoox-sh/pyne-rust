@@ -5,24 +5,24 @@ Owner: `oo-rust`. This document names the work; cards live on the board.
 
 ## Objective and definition of done
 
-**Every PYNE 0.7.6 registered builtin is classified** as `implemented` / `stub` / `missing` / `host_dependent` / `out_of_scope` in `parity/gaps.json`, and the classification is *enforced* by `python3 scripts/parity_manifest.py --check` in `./scripts/verify.sh`. Zero unclassified names; zero un-owned `missing` rows without a phase.
+**Every PYNE 0.7.6 registered builtin is classified** as `implemented` / `stub` / `missing` in `parity/gaps.json` (owner ruling 2026-12-01: there is no `out_of_scope` and no `host_dependent` — every name is in scope; host-backed features get provider/record implementations, not stubs). The classification is *enforced* by `python3 scripts/parity_manifest.py --check` in `./scripts/verify.sh`. Zero unclassified names; zero un-owned `missing` rows without a phase.
 
 **Full behavioral parity is a multi-phase effort, not a single slice.** The release bar (see bottom) decides when the public 0.1.0 may be tagged. A name moving to `implemented` means: resolves in both engines (interpreter and IR/VM), error/`na` semantics match PYNE or are documented, tests exist in both engines, and `PARITY.md` + `parity/` counts are regenerated in the same change.
 
-Non-goals: bit-exact reproduction of PYNE internals (e.g. its Python object model), the LSP, charts/backends, the package registry (see `docs/port/PLAN.md`), and PYNE's proprietary extension-indicator library (the `*_signal`/`*_score` family — classified `missing`, deprioritized, see Phase 2).
+Non-goals: bit-exact reproduction of PYNE internals (e.g. its Python object model), the LSP, charts/backends, the package registry (see `docs/port/PLAN.md`), and PYNE's proprietary extension-indicator library (the `*_signal`/`*_score` family — in scope per the 2026-12-01 owner ruling; phased like everything else).
 
 ## Baseline (as of this audit, 2026-11-30)
 
 | Measure | Value |
 |---|---|
 | PYNE registered builtins (pynescript 0.7.6, `BuiltinEvaluator._build_builtin_map()`) | 942 |
-| Implemented | 697 (as of slices 35a/35b/35c; includes `time`, provided as a bar-seeded series global) |
+| Implemented | 753 (as of slices 36a/36b/36c; includes `time`, provided as a bar-seeded series global) |
 | Stub | 0 |
-| Missing (phased 1–7) | 104 |
-| Host-dependent | 25 (`footprint.*` 9, `volume_row.*` 8, `log.*` 3, `alert`/`alert.freq_*` 4, `request.footprint` 1) |
-| Out of scope | 116 (61 PYNE-extension bare names + 55 PYNE-extension `ta.*` names reclassified 2026-12-01: absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan) |
-| Check: 697 + 0 + 104 + 25 + 116 = 942 | machine-checked by `parity_manifest.py --check` |
-| Test suite | `cargo test` 2668 passed/0 failed; `--all-features` 2739/0/3 ignored (timing gates) |
+| Missing (phased 1–7) | 189 |
+| Host-dependent | 0 — provider/record implementations, not stubs (owner ruling 2026-12-01) |
+| Out of scope | 0 — owner ruling 2026-12-01: all 942 names are in scope; the 116 formerly-`out_of_scope` and 25 formerly-`host_dependent` names are plain `missing` and phased |
+| Check: 753 + 0 + 189 + 0 + 0 = 942 | machine-checked by `parity_manifest.py --check` |
+| Test suite | `cargo test` 2760 passed/0 failed; `--all-features` 2831/0/3 ignored (timing gates) |
 | Smoke corpus | not runnable here (`/tmp/pyne-libs` absent); last recorded 19/20 |
 
 Verification gates that must stay green on every slice:
@@ -106,7 +106,7 @@ Acceptance: record-model parity with line/label/table discipline (records in `Ev
 
 1. **`request.*` has no honest local implementation.** Decision needed: provider trait + a default "empty provider" (na series) that at least *records* the request, vs. keeping the stub. Until decided, Phase 6 request items stay `host_dependent` and out of 0.1.0's supported set.
 2. **PYNE extension library** (`*_signal`, `*_score`, ≈60 `ta.*` names): superset of Pine v6; not reference behavior. Decide explicitly whether we chase it; default: no.
-3. **Bare-alias layer** (~130 out_of_scope at the time of writing; down to 61 after slices 31c–33c; all 100 alias rows in `parity/bare-aliases.tsv` resolve): Pine v6 proper does not require them; PYNE accepts them because it runs v3/v4 scripts. Decision recorded as out_of_scope **until the target builtin ships** (the alias flips to `implemented`); fully reversing is a product call.
+3. **Bare-alias layer** (~130 out_of_scope at the time of writing; 61 after slices 31c–33c — all 100 alias rows in `parity/bare-aliases.tsv` resolve): Pine v6 proper does not require them, but as of the 2026-12-01 ruling nothing is out of scope; unresolved bare names are simply missing and in scope.
 4. **`math.random` already diverges deterministically** (seeded PRNG) — deliberate; do not "fix".
 5. **`matrix`** needs a numeric kernel; no new dependencies without owner's Cargo.toml decision; plan is a small hand-rolled module (jacobi eigenvalue for `eigen*`, Gaussian elimination for `inv`/`det`/`rank`), each with tests. Risk: numerical edge cases; mitigate with property tests vs known-answer matrices.
 6. **Smoke corpus absent** in this environment; all slice gates are unit/integration/golden based until the corpus is re-materialized (needs owner decision on fetching; see follow-up F11).
@@ -151,6 +151,9 @@ Acceptance: record-model parity with line/label/table discipline (records in `Ev
 | 22 | **35a (delivered 2026-12-01, cherry-picked `b91c656`)** | `matrix.*` remainder: `add_row`, `add_col`, `remove_row`, `remove_col`, `swap_rows`, `swap_columns`, `reshape`, `concat`, `submatrix`, `reverse`, `sort`, `median`, `mode`, `trace`, `det`, `inv`, `pinv`, `rank`, `kron`, `pow` — matrix now 40/74 | both engines + IR; `tests/eval_matrix_35a.rs` |
 | 23 | **35b (delivered 2026-12-01, cherry-picked `be4356a`)** | `map.*` value type + full namespace (11: `new`, `put`, `get`, `remove`, `clear`, `copy`, `contains`, `keys`, `values`, `size`, `put_all`) | both engines + IR; `tests/eval_map_35b.rs` |
 | 24 | **35c (delivered 2026-12-01, cherry-picked `3118d29`)** | `box.*` drawing-handle value type + 15 builtins (`new`, `get_top/right/bottom/left`, `set_top/right/bottom/left/bgcolor/border_color/border_width/extend`, `copy`, `delete`); text/positional members stay missing | both engines + IR; `tests/eval_box_35c.rs` |
+| 25 | **36a (delivered 2026-12-01, cherry-picked `bd2ddc3`)** | matrix reductions/predicates: `sum_all`, `avg_all`, `min_all`, `max_all`, `sum_row`, `sum_col`, `variance`, `stdev`; predicates `is_antidiagonal`, `is_antisymmetric`, `is_binary`, `is_diagonal`, `is_stochastic`, `is_symmetric`, `is_triangular` — matrix now 55/74 | both engines; `tests/eval_matrix_36a.rs` |
+| 26 | **36b (delivered 2026-12-01, cherry-picked `14c8d33`)** | `polyline.*` (14: `new`/`delete`/`copy`/`all`/`get_points`/`set_points`/`set_closed`/`set_curved`/`set_fill_color`/`set_force_overlay`/`set_line_color`/`set_line_style`/`set_line_width`/`set_xloc`) and `linefill.*` (6: `new`/`delete`/`set_color`/`get_line1`/`get_line2`/`all`) | both engines + IR; `tests/eval_polyline_36c.rs`, `tests/eval_linefill_36c.rs` |
+| 27 | **36c (delivered 2026-12-01, cherry-picked `c21699c`)** | `chart.point.*` (`new`/`now`/`from_index`/`from_time`/`copy`) and the remaining 16 `box.*` members — `box.*` complete (31/31) | both engines + IR; `tests/eval_chartpoint_36b.rs`, `tests/eval_box_35c.rs` |
 | 9 | 30b | strategy Wave 3b: `closedtrades.*`/`opentrades.*` accessors (~18 names) | both engines |
 | 10 | 30c | strategy Wave 3c: aggregates (`avg_trade*`, `grossprofit*`, `grossloss*`, `netprofit_percent`, `max_drawdown*`, `max_runup*`, `leverage`) | both engines |
 
@@ -160,6 +163,7 @@ Not met yet. Required: (1) Phases 1, 2, 4 complete, 3 complete or explicitly des
 
 ## Changelog
 
+- 2026-12-01: policy reset (owner ruling) — **no name is out of scope or host_dependent**; all 942 registered names are in scope; formerly out-of-scope/host-dependent names (incl. the 55 extension `ta.*` names and `footprint.*`/`volume_row.*`/`log.*`/`alert*`/`request.footprint`) are plain `missing`, to be built with provider/record interfaces where host-backed. 36a (`bd2ddc3`) delivered matrix reductions/predicates (55/74); 36b (`14c8d33`) delivered `polyline.*` + `linefill.*`; 36c (`c21699c`) delivered `chart.point.*` + the remaining `box.*` (box 31/31); the 36c cherry-pick conflicted with 36b and was resolved keeping both value types (`Value::Map`/`Value::Box`/`Value::Polyline`/`Value::Linefill`/`Value::ChartPoint` all coexist). Manifest: **753 implemented / 0 stubs / 189 missing / 0 host_dependent / 0 out_of_scope** (942 = 753+189). Tests: 2760 default / 2831 `--all-features` (3 ignored timing gates).
 - 2026-12-01: 35a (`b91c656`) delivered the matrix remainder (40/74); 35b (`be4356a`) delivered `map.*` complete (11/11); 35c (`3118d29`) delivered the `box.*` drawing type (15/31); plus manifest reclassification: the 55 PYNE-extension `ta.*` names (none in the v6-surface fixture) moved `missing` → `out_of_scope` (note: `PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan`). Manifest: **697 implemented / 0 stubs / 104 missing / 25 host_dependent / 116 out_of_scope** (+46 from `missing`: 20 matrix + 11 map + 15 box; 55 `ta.*` missing→out_of_scope). Tests: 2668 default / 2739 `--all-features` (3 ignored timing gates).
 - 2026-12-01: 34a (`5c82a4c`) delivered the `matrix.*` core (value type + 20 builtins, both engines + IR); 34b (`d4310c6`) delivered the remaining v6 `ta.*` names (v6 surface now complete, 110/165); 34c (`abf04bc`) delivered the numeric `array.*` tail (55/68) and completed `strategy.*` (94/94; `convert_to_account`/`convert_to_symbol` as PYNE-mock identities). Rescue: two diverge-divergence tests from the 33c worktree preserved via local branch `rescue/legacy-33c-uncommitted-tests` (`cf63be2`) — not pushed separately. Manifest: **651 implemented / 0 stubs / 205 missing / 25 host_dependent / 61 out_of_scope** (+20 `matrix.*`, +15 `ta.*`, +6 `array.*`, +4 `strategy.*`, all from `missing`). Tests: 2576 default / 2647 `--all-features` (3 ignored timing gates).
 - 2026-12-01: 33a (`6b7ad56`) delivered the remaining `ta.*` security/statistical names (`apo`/`bb_pct`/`donchian`/`emv`/`ichimoku`/`stochrsi`/`klinger`/`garman_klass`/`parkinson`/`atr_normalized`/`sma_weighted`/`beta`/`r_squared`/`kurtosis`/`skewness`); 33b (`eacf77c`) delivered the `array.*` sort/search/statistic surface (17 names); 33c (`95abe12`) delivered the last 12 bare legacy indicators (`stoch_smooth`, `rsi_divergence`, `momentum_divergence`, `fractal`, `zigzag`, `engulfing`, `hammer`, `inside_bar_pattern`, `double_top_bottom`, `gap_detector`, `cumulative_delta`, `atr_stop`; interpreter-only). Manifest: **606 implemented / 0 stubs / 250 missing / 25 host_dependent / 61 out_of_scope** (+15 `ta.*` + 17 `array.*` from `missing`; +12 legacy from `out_of_scope`). Tests: 2464 default / 2535 `--all-features` (3 ignored timing gates).

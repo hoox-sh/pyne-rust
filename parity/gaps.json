@@ -3,11 +3,11 @@
  "pyne_version": "0.7.6",
  "registry": "parity/pyne-builtins-0.7.6.txt",
  "totals": {
-  "implemented": 697,
+  "implemented": 753,
   "stub": 0,
-  "host_dependent": 25,
-  "out_of_scope": 116,
-  "missing": 104,
+  "host_dependent": 0,
+  "out_of_scope": 0,
+  "missing": 189,
   "total": 942
  },
  "builtins": [
@@ -34,12 +34,12 @@
   {
    "name": "acceleration_factor",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "acos",
@@ -64,62 +64,62 @@
   {
    "name": "advanced_breakout_detector",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "adx",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P1",
    "corpus_files": 436,
    "corpus_occurrences": 1561,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "alert",
    "namespace": "<bare>",
-   "status": "host_dependent",
-   "phase": 6,
+   "status": "missing",
+   "phase": 7,
    "priority": "P1",
    "corpus_files": 844,
    "corpus_occurrences": 2973,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "alert.freq_all",
    "namespace": "alert",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 22,
    "corpus_occurrences": 34,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "alert.freq_once_per_bar",
    "namespace": "alert",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P1",
    "corpus_files": 225,
    "corpus_occurrences": 609,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "alert.freq_once_per_bar_close",
    "namespace": "alert",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P1",
    "corpus_files": 257,
    "corpus_occurrences": 716,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "alertcondition",
@@ -984,12 +984,12 @@
   {
    "name": "bid_ask_imbalance",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "bool",
@@ -1004,18 +1004,18 @@
   {
    "name": "box",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P1",
    "corpus_files": 513,
    "corpus_occurrences": 2482,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "box.all",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 17,
    "corpus_occurrences": 23,
@@ -1114,8 +1114,8 @@
   {
    "name": "box.set_border_style",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 14,
    "corpus_occurrences": 16,
@@ -1144,8 +1144,8 @@
   {
    "name": "box.set_bottom_right_point",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 8,
    "corpus_occurrences": 14,
@@ -1154,8 +1154,8 @@
   {
    "name": "box.set_closed",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -1184,8 +1184,8 @@
   {
    "name": "box.set_lefttop",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 46,
    "corpus_occurrences": 76,
@@ -1204,8 +1204,8 @@
   {
    "name": "box.set_rightbottom",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 51,
    "corpus_occurrences": 85,
@@ -1214,8 +1214,8 @@
   {
    "name": "box.set_text",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 21,
    "corpus_occurrences": 73,
@@ -1224,8 +1224,8 @@
   {
    "name": "box.set_text_color",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 17,
    "corpus_occurrences": 29,
@@ -1234,8 +1234,8 @@
   {
    "name": "box.set_text_font_family",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 7,
    "corpus_occurrences": 7,
@@ -1244,8 +1244,8 @@
   {
    "name": "box.set_text_formatting",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 3,
    "corpus_occurrences": 3,
@@ -1254,8 +1254,8 @@
   {
    "name": "box.set_text_halign",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 12,
    "corpus_occurrences": 18,
@@ -1264,8 +1264,8 @@
   {
    "name": "box.set_text_size",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 12,
    "corpus_occurrences": 18,
@@ -1274,8 +1274,8 @@
   {
    "name": "box.set_text_valign",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 12,
    "corpus_occurrences": 18,
@@ -1284,8 +1284,8 @@
   {
    "name": "box.set_text_wrap",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 5,
@@ -1304,8 +1304,8 @@
   {
    "name": "box.set_top_left_point",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 7,
    "corpus_occurrences": 13,
@@ -1314,8 +1314,8 @@
   {
    "name": "box.set_xloc",
    "namespace": "box",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 9,
@@ -1324,22 +1324,22 @@
   {
    "name": "breakeven_level",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "breakout_detection",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "cci",
@@ -1374,8 +1374,8 @@
   {
    "name": "chart.point.copy",
    "namespace": "chart",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 7,
    "corpus_occurrences": 14,
@@ -1384,8 +1384,8 @@
   {
    "name": "chart.point.from_index",
    "namespace": "chart",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P1",
    "corpus_files": 107,
    "corpus_occurrences": 323,
@@ -1394,8 +1394,8 @@
   {
    "name": "chart.point.from_time",
    "namespace": "chart",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 33,
    "corpus_occurrences": 77,
@@ -1404,8 +1404,8 @@
   {
    "name": "chart.point.new",
    "namespace": "chart",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 31,
    "corpus_occurrences": 132,
@@ -1414,8 +1414,8 @@
   {
    "name": "chart.point.now",
    "namespace": "chart",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 79,
    "corpus_occurrences": 221,
@@ -1714,22 +1714,22 @@
   {
    "name": "comovement",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "contrarian_signal",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "correlation",
@@ -1744,12 +1744,12 @@
   {
    "name": "correlation_filter",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "cos",
@@ -1794,12 +1794,12 @@
   {
    "name": "crowd_sentiment",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "cum",
@@ -1874,12 +1874,12 @@
   {
    "name": "divergence_detector",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "dmi",
@@ -1924,22 +1924,22 @@
   {
    "name": "drawdown_recovery_level",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "economic_impact_score",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "ema",
@@ -1954,22 +1954,22 @@
   {
    "name": "ema_cross_signal",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "employment_cycle_indicator",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "emv",
@@ -2024,12 +2024,12 @@
   {
    "name": "fear_greed_index",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "fill",
@@ -2044,12 +2044,12 @@
   {
    "name": "fixnan",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P1",
    "corpus_files": 483,
    "corpus_occurrences": 1276,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "float",
@@ -2074,92 +2074,92 @@
   {
    "name": "footprint.buy_volume",
    "namespace": "footprint",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 3,
    "corpus_occurrences": 3,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "footprint.delta",
    "namespace": "footprint",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 3,
    "corpus_occurrences": 3,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "footprint.get_row_by_price",
    "namespace": "footprint",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 1,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "footprint.poc",
    "namespace": "footprint",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 3,
    "corpus_occurrences": 3,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "footprint.rows",
    "namespace": "footprint",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 2,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "footprint.sell_volume",
    "namespace": "footprint",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 3,
    "corpus_occurrences": 3,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "footprint.total_volume",
    "namespace": "footprint",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 2,
    "corpus_occurrences": 2,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "footprint.vah",
    "namespace": "footprint",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 1,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "footprint.val",
    "namespace": "footprint",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 1,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "fractal",
@@ -2174,12 +2174,12 @@
   {
    "name": "gamma_levels",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "gap_detector",
@@ -2204,12 +2204,12 @@
   {
    "name": "gdp_growth_proxy",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "hammer",
@@ -2324,12 +2324,12 @@
   {
    "name": "inflation_proxy_indicator",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "input",
@@ -2494,12 +2494,12 @@
   {
    "name": "intelligent_strategy_synthesizer",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "kagi",
@@ -2544,12 +2544,12 @@
   {
    "name": "kelly_criterion",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "klinger",
@@ -3154,8 +3154,8 @@
   {
    "name": "linefill.all",
    "namespace": "linefill",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 6,
@@ -3164,8 +3164,8 @@
   {
    "name": "linefill.delete",
    "namespace": "linefill",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 41,
    "corpus_occurrences": 69,
@@ -3174,8 +3174,8 @@
   {
    "name": "linefill.get_line1",
    "namespace": "linefill",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 6,
    "corpus_occurrences": 7,
@@ -3184,8 +3184,8 @@
   {
    "name": "linefill.get_line2",
    "namespace": "linefill",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 5,
@@ -3194,8 +3194,8 @@
   {
    "name": "linefill.new",
    "namespace": "linefill",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P1",
    "corpus_files": 134,
    "corpus_occurrences": 291,
@@ -3204,8 +3204,8 @@
   {
    "name": "linefill.set_color",
    "namespace": "linefill",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 10,
    "corpus_occurrences": 15,
@@ -3224,12 +3224,12 @@
   {
    "name": "liquidity_score",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 5,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "log",
@@ -3244,32 +3244,32 @@
   {
    "name": "log.error",
    "namespace": "log",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 35,
    "corpus_occurrences": 45,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "log.info",
    "namespace": "log",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P1",
    "corpus_files": 214,
    "corpus_occurrences": 614,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "log.warning",
    "namespace": "log",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 44,
    "corpus_occurrences": 52,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "log10",
@@ -3314,12 +3314,12 @@
   {
    "name": "macd_signal",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P2",
    "corpus_files": 56,
    "corpus_occurrences": 138,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "map.clear",
@@ -3434,32 +3434,32 @@
   {
    "name": "market_condition",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "market_structure_pivot",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "market_timing_index",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "math.abs",
@@ -3744,8 +3744,8 @@
   {
    "name": "matrix.avg_all",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -3944,8 +3944,8 @@
   {
    "name": "matrix.is_antidiagonal",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 7,
@@ -3954,8 +3954,8 @@
   {
    "name": "matrix.is_antisymmetric",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 7,
@@ -3964,8 +3964,8 @@
   {
    "name": "matrix.is_binary",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 7,
@@ -3974,8 +3974,8 @@
   {
    "name": "matrix.is_diagonal",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 7,
@@ -4004,8 +4004,8 @@
   {
    "name": "matrix.is_stochastic",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 8,
@@ -4014,8 +4014,8 @@
   {
    "name": "matrix.is_symmetric",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 6,
    "corpus_occurrences": 8,
@@ -4024,8 +4024,8 @@
   {
    "name": "matrix.is_triangular",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 5,
    "corpus_occurrences": 8,
@@ -4064,8 +4064,8 @@
   {
    "name": "matrix.max_all",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -4114,8 +4114,8 @@
   {
    "name": "matrix.min_all",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -4344,8 +4344,8 @@
   {
    "name": "matrix.stdev",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -4374,8 +4374,8 @@
   {
    "name": "matrix.sum_all",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -4384,8 +4384,8 @@
   {
    "name": "matrix.sum_col",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -4394,8 +4394,8 @@
   {
    "name": "matrix.sum_row",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -4444,8 +4444,8 @@
   {
    "name": "matrix.variance",
    "namespace": "matrix",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -4469,37 +4469,37 @@
    "priority": "P1",
    "corpus_files": 692,
    "corpus_occurrences": 818,
-   "note": "hint builtin; no runtime semantics; revisit at release"
+   "note": ""
   },
   {
    "name": "max_loss_level",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "mean_reversion_entry",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "mean_reversion_score",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "median",
@@ -4574,12 +4574,12 @@
   {
    "name": "momentum_filter",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 3,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "month",
@@ -4594,12 +4594,12 @@
   {
    "name": "multi_timeframe_signal",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "na",
@@ -4645,31 +4645,31 @@
    "name": "offset",
    "namespace": "<bare>",
    "status": "missing",
-   "phase": 2,
+   "phase": 7,
    "priority": "P0",
    "corpus_files": 1763,
    "corpus_occurrences": 8814,
-   "note": "series lookback helper; tracked with the ta.* work"
+   "note": ""
   },
   {
    "name": "optimal_entry_zone",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "order_flow_imbalance",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "parkinson",
@@ -4894,12 +4894,12 @@
   {
    "name": "plotarrow",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P1",
    "corpus_files": 141,
    "corpus_occurrences": 289,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "plotbar",
@@ -4954,8 +4954,8 @@
   {
    "name": "polyline.all",
    "namespace": "polyline",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 12,
    "corpus_occurrences": 12,
@@ -4964,8 +4964,8 @@
   {
    "name": "polyline.copy",
    "namespace": "polyline",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -4974,8 +4974,8 @@
   {
    "name": "polyline.delete",
    "namespace": "polyline",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 30,
    "corpus_occurrences": 51,
@@ -4984,8 +4984,8 @@
   {
    "name": "polyline.get_points",
    "namespace": "polyline",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -4994,8 +4994,8 @@
   {
    "name": "polyline.new",
    "namespace": "polyline",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 73,
    "corpus_occurrences": 130,
@@ -5004,8 +5004,8 @@
   {
    "name": "polyline.set_closed",
    "namespace": "polyline",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -5014,8 +5014,8 @@
   {
    "name": "polyline.set_curved",
    "namespace": "polyline",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -5024,8 +5024,8 @@
   {
    "name": "polyline.set_fill_color",
    "namespace": "polyline",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -5034,8 +5034,8 @@
   {
    "name": "polyline.set_force_overlay",
    "namespace": "polyline",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -5044,8 +5044,8 @@
   {
    "name": "polyline.set_line_color",
    "namespace": "polyline",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -5054,8 +5054,8 @@
   {
    "name": "polyline.set_line_style",
    "namespace": "polyline",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -5064,8 +5064,8 @@
   {
    "name": "polyline.set_line_width",
    "namespace": "polyline",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -5074,8 +5074,8 @@
   {
    "name": "polyline.set_points",
    "namespace": "polyline",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -5084,8 +5084,8 @@
   {
    "name": "polyline.set_xloc",
    "namespace": "polyline",
-   "status": "missing",
-   "phase": 5,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -5094,22 +5094,22 @@
   {
    "name": "position_sizing",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "position_sizing_score",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "pow",
@@ -5124,32 +5124,32 @@
   {
    "name": "probability_of_movement",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "profit_lock_level",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "pullback_bounce_level",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "pvi",
@@ -5204,12 +5204,12 @@
   {
    "name": "regime_adaptive_signal",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "renko",
@@ -5274,12 +5274,12 @@
   {
    "name": "request.footprint",
    "namespace": "request",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 24,
    "corpus_occurrences": 44,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "request.quandl",
@@ -5344,22 +5344,22 @@
   {
    "name": "risk_reward_asymmetry",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "risk_reward_ratio",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P2",
    "corpus_files": 21,
    "corpus_occurrences": 62,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "rma",
@@ -5424,12 +5424,12 @@
   {
    "name": "rsi_oversold_overbought",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "runtime.error",
@@ -5494,12 +5494,12 @@
   {
    "name": "signal_confluence",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "sin",
@@ -5544,22 +5544,22 @@
   {
    "name": "smart_money_flow",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "spread_analysis",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "sqrt",
@@ -6754,12 +6754,12 @@
   {
    "name": "strategy_score",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "string",
@@ -6844,12 +6844,12 @@
   {
    "name": "ta.acceleration_factor",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.ad",
@@ -6864,12 +6864,12 @@
   {
    "name": "ta.advanced_breakout_detector",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.adx",
@@ -7004,32 +7004,32 @@
   {
    "name": "ta.bid_ask_imbalance",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.breakeven_level",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.breakout_detection",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.cci",
@@ -7084,22 +7084,22 @@
   {
    "name": "ta.comovement",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.contrarian_signal",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.correlation",
@@ -7114,12 +7114,12 @@
   {
    "name": "ta.correlation_filter",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.cross",
@@ -7154,12 +7154,12 @@
   {
    "name": "ta.crowd_sentiment",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.cum",
@@ -7204,12 +7204,12 @@
   {
    "name": "ta.divergence_detector",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.dmi",
@@ -7254,22 +7254,22 @@
   {
    "name": "ta.drawdown_recovery_level",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.economic_impact_score",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.ema",
@@ -7284,22 +7284,22 @@
   {
    "name": "ta.ema_cross_signal",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.employment_cycle_indicator",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.emv",
@@ -7344,12 +7344,12 @@
   {
    "name": "ta.fear_greed_index",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.fractal",
@@ -7364,12 +7364,12 @@
   {
    "name": "ta.gamma_levels",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.gap_detector",
@@ -7394,12 +7394,12 @@
   {
    "name": "ta.gdp_growth_proxy",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.hammer",
@@ -7464,12 +7464,12 @@
   {
    "name": "ta.inflation_proxy_indicator",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.inside_bar_pattern",
@@ -7484,12 +7484,12 @@
   {
    "name": "ta.intelligent_strategy_synthesizer",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.kama",
@@ -7524,12 +7524,12 @@
   {
    "name": "ta.kelly_criterion",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.klinger",
@@ -7574,12 +7574,12 @@
   {
    "name": "ta.liquidity_score",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.lowest",
@@ -7624,32 +7624,32 @@
   {
    "name": "ta.market_condition",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.market_structure_pivot",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.market_timing_index",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.max",
@@ -7664,32 +7664,32 @@
   {
    "name": "ta.max_loss_level",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.mean_reversion_entry",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.mean_reversion_score",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.median",
@@ -7744,32 +7744,32 @@
   {
    "name": "ta.momentum_divergence",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.momentum_filter",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.multi_timeframe_signal",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.nvi",
@@ -7794,22 +7794,22 @@
   {
    "name": "ta.optimal_entry_zone",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.order_flow_imbalance",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.parkinson",
@@ -7884,52 +7884,52 @@
   {
    "name": "ta.position_sizing",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.position_sizing_score",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.probability_of_movement",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.profit_lock_level",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.pullback_bounce_level",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.pvi",
@@ -7984,12 +7984,12 @@
   {
    "name": "ta.regime_adaptive_signal",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.rising",
@@ -8004,22 +8004,22 @@
   {
    "name": "ta.risk_reward_asymmetry",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.risk_reward_ratio",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.rma",
@@ -8054,22 +8054,22 @@
   {
    "name": "ta.rsi_divergence",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.rsi_oversold_overbought",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.sar",
@@ -8084,12 +8084,12 @@
   {
    "name": "ta.signal_confluence",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.skewness",
@@ -8124,22 +8124,22 @@
   {
    "name": "ta.smart_money_flow",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.spread_analysis",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.stdev",
@@ -8184,12 +8184,12 @@
   {
    "name": "ta.strategy_score",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.sum",
@@ -8244,32 +8244,32 @@
   {
    "name": "ta.trailing_exit_level",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.trend_confirmation_score",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.trend_strength",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.tsi",
@@ -8314,32 +8314,32 @@
   {
    "name": "ta.voi",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.volatility_regime",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.volatility_regime_score",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.volume_momentum",
@@ -8354,22 +8354,22 @@
   {
    "name": "ta.volume_profile_high",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.volume_profile_low",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.volume_thrust",
@@ -8384,12 +8384,12 @@
   {
    "name": "ta.volume_weighted_momentum",
    "namespace": "ta",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 2,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "PYNE extension-library name; absent from Pine v6 surface fixture 2502/3664 and the v6 manual scan"
+   "note": ""
   },
   {
    "name": "ta.vpt",
@@ -8864,12 +8864,12 @@
   {
    "name": "tickerid",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P1",
    "corpus_files": 209,
    "corpus_occurrences": 717,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "time",
@@ -9094,32 +9094,32 @@
   {
    "name": "trailing_exit_level",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "trend_confirmation_score",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "trend_strength",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P2",
    "corpus_files": 28,
    "corpus_occurrences": 90,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "tsi",
@@ -9164,162 +9164,162 @@
   {
    "name": "voi",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "volatility_regime",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "volatility_regime_score",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "volume_momentum",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P2",
    "corpus_files": 2,
    "corpus_occurrences": 4,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "volume_profile_high",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "volume_profile_low",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "volume_row.buy_volume",
    "namespace": "volume_row",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 1,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "volume_row.delta",
    "namespace": "volume_row",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 2,
    "corpus_occurrences": 2,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "volume_row.down_price",
    "namespace": "volume_row",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 3,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "volume_row.has_buy_imbalance",
    "namespace": "volume_row",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 1,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "volume_row.has_sell_imbalance",
    "namespace": "volume_row",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 1,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "volume_row.sell_volume",
    "namespace": "volume_row",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 1,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "volume_row.total_volume",
    "namespace": "volume_row",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 1,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "volume_row.up_price",
    "namespace": "volume_row",
-   "status": "host_dependent",
+   "status": "missing",
    "phase": 6,
    "priority": "P2",
    "corpus_files": 2,
    "corpus_occurrences": 4,
-   "note": "needs an external data provider / host alert delivery; no chart data in scope"
+   "note": ""
   },
   {
    "name": "volume_thrust",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "volume_weighted_momentum",
    "namespace": "<bare>",
-   "status": "out_of_scope",
-   "phase": null,
-   "priority": "-",
+   "status": "missing",
+   "phase": 7,
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": ""
   },
   {
    "name": "vpt",
