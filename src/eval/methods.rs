@@ -213,6 +213,21 @@ pub(crate) fn resolve_builtin_receiver(
     receiver: Value,
     series_slot: Option<Slot>,
 ) -> BuiltinResolution {
+    // Strategy trade collections are numeric series that also expose the
+    // per-trade accessors: `strategy.closedtrades.entry_price(i)`. The tag
+    // carries the provenance so the count stays usable as a number.
+    if let Value::Series(sr) = &receiver {
+        if let Some(collection) = sr.strategy_tag() {
+            if let Some(tag) = crate::eval::strategy::trade_detail_tag(collection, attr) {
+                return BuiltinResolution::Bound(Value::Builtin(tag));
+            }
+            if collection == "closedtrades" && attr == "first_index" {
+                // Plain property: the list is never truncated, so the first
+                // available closed trade is always index 0.
+                return BuiltinResolution::Bound(Value::Int(0));
+            }
+        }
+    }
     match resolve_method(methods, Receiver::Builtin(rty), attr) {
         MethodResolution::Resolved(def) => {
             let pass = match (series_slot, first_param_is_scalar(&def)) {

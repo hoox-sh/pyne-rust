@@ -46,7 +46,8 @@ mod args;
 mod builtins;
 pub(crate) mod methods;
 pub(crate) use builtins::{
-    call_builtin, call_builtin_named, call_input, global_builtin, namespace_member,
+    call_builtin, call_builtin_named, call_input, global_builtin,
+    namespace_member as builtins_namespace_member,
 };
 pub use request::{
     FundamentalKind, FundamentalParams, NoopRequestProvider, RequestError, RequestProvider,
@@ -139,11 +140,36 @@ pub struct Series {
     /// `Slot::Na` up to the current bar at every bar boundary, so
     /// `len - 1` is always the current bar, even for views stored earlier.
     buf: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    /// Provenance tag for built-in series that expose members without being
+    /// objects (`strategy.closedtrades` / `strategy.opentrades`): the value
+    /// stays the numeric count, but `<tag>.<attr>(i)` dispatches to the
+    /// trade-detail accessors (see `eval::strategy::trade_detail_tag`).
+    strategy_tag: Option<&'static str>,
 }
 
 impl Series {
     pub(crate) fn from_buf(buf: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>) -> std::rc::Rc<Series> {
-        std::rc::Rc::new(Series { buf })
+        std::rc::Rc::new(Series {
+            buf,
+            strategy_tag: None,
+        })
+    }
+
+    /// A strategy-collection series (`closedtrades` / `opentrades`): numeric
+    /// count with member dispatch on the tag.
+    pub(crate) fn from_buf_tagged(
+        buf: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+        tag: &'static str,
+    ) -> std::rc::Rc<Series> {
+        std::rc::Rc::new(Series {
+            buf,
+            strategy_tag: Some(tag),
+        })
+    }
+
+    /// The `strategy.<collection>` tag, if this series is a trade collection.
+    pub(crate) fn strategy_tag(&self) -> Option<&'static str> {
+        self.strategy_tag
     }
     /// This bar's raw slot (`Slot::Na` if `na` or skipped this bar).
     pub(crate) fn current_slot(&self) -> Slot {
@@ -1758,6 +1784,21 @@ pub(crate) fn namespace_member_known(ns: &str, attr: &str) -> bool {
     }
 }
 
+/// Resolve `ns.member` against a built-in namespace, routing
+/// `strategy.<inner>.<member>` (e.g. `strategy.risk.max_drawdown`) through the
+/// strategy module before falling back to the builtin tables.
+///
+/// The VM's `GetAttr` calls this for every `Value::Namespace` receiver, so the
+/// nested strategy namespaces resolve identically in both engines.
+pub(crate) fn namespace_member(ns: &str, attr: &str, span: Span) -> Result<Value, EvalError> {
+    if let Some(inner) = ns.strip_prefix("strategy.") {
+        if let Some(res) = strategy::nested_member(inner, attr, span) {
+            return res;
+        }
+    }
+    builtins_namespace_member(ns, attr, span)
+}
+
 /// Resolve `ns.member` against the built-in namespace `ns`.
 /// Shared by the interpreter's normal attribute path (receiver is the
 /// `Value::Namespace`) and the qualified-path shortcut for shadowed bases.
@@ -1804,7 +1845,16 @@ fn resolve_namespace_member(
             // strategy.entry/close/close_all builtin handles.
             strategy::member(env, attr, span)
         }
-        _ => builtins::namespace_member(ns, attr, span),
+        other => {
+            // Nested strategy namespaces (`strategy.risk.*`); the VM reaches
+            // this same wrapper, so the two engines agree.
+            if let Some(inner) = other.strip_prefix("strategy.") {
+                if let Some(res) = strategy::nested_member(inner, attr, span) {
+                    return res;
+                }
+            }
+            builtins_namespace_member(ns, attr, span)
+        }
     }
 }
 

@@ -87,6 +87,47 @@
 //!
 //! [`strategy.position_avg_price`] reads `na` while flat. `position_size` is
 //! signed (+long / −short) and `0` while flat.
+//!
+//! ## Slice 32c: trade detail, performance percentages, risk gates
+//!
+//! - Trade detail: `strategy.closedtrades.<attr>(i)` and
+//!   `strategy.opentrades.<attr>(i)` for every PYNE attribute
+//!   (`entry_bar_index`, `entry_time`, `entry_price`, `entry_id`,
+//!   `entry_comment`, `exit_*`, `profit`, `size`, `commission`,
+//!   `max_drawdown`, `max_runup`). `closedtrades.first_index` is a plain
+//!   property (`0`: the list is never truncated). Out-of-range indices answer
+//!   `0` / `""` like PYNE.
+//!   The trade collections stay **numeric series** (`strategy.closedtrades`
+//!   is the count), so the member dispatch hangs off the tagged series
+//!   buffer ([`Series::strategy_tag`]) instead of shadowing the count.
+//! - Performance reads: `grossprofit(_percent)`, `grossloss(_percent)`,
+//!   `netprofit_percent`, `openprofit_percent`, `avg_trade(_percent)`,
+//!   `avg_winning_trade(_percent)`, `avg_losing_trade(_percent)`,
+//!   `eventrades`, `max_drawdown(_percent)`, `max_runup(_percent)`,
+//!   `max_contracts_held_{all,long,short}`, `leverage`,
+//!   `position_entry_name`, `margin_liquidation_price`. Percentages are of
+//!   **initial capital** (PYNE `_pct_of_initial`), never of current equity.
+//! - Drawdown/runup are measured on the equity curve with the starting
+//!   capital as the first sample (peak/trough baseline). PYNE seeds its
+//!   peak/trough at a hard-coded `1_000_000`; this engine seeds them at
+//!   `initial_capital`, so a custom capital reports the real drawdown.
+//! - Per-trade `max_drawdown`/`max_runup` are the max adverse / favorable
+//!   excursion observed while the leg was open, from each bar's high/low and
+//!   the leg's size at that moment (PYNE `update_open_trade_extremes`).
+//! - `strategy.risk.*` is implemented: `allow_entry_in`,
+//!   `max_position_size(percent)`, `max_drawdown(value, type)`,
+//!   `max_intraday_loss(value, type)`, `max_intraday_filled_orders(n)` and
+//!   `max_cons_loss_days(n)`. Gates run when an entry opens (PYNE
+//!   `_risk_allows_entry`); day-scoped state rolls on the UTC calendar day
+//!   of the bar time (PYNE reads `syminfo.timezone`, which this engine has
+//!   no per-symbol source for — documented divergence). PYNE never
+//!   increments its fill counter; this engine counts every fill.
+//! - `strategy.convert_to_account`, `strategy.convert_to_symbol`,
+//!   `strategy.default_entry_qty` and `strategy.opentrades.capital_held` are
+//!   deferred: the first three are PYNE mock stubs (identity / price≈100) and
+//!   the last is a property on a collection that is otherwise a numeric
+//!   series (the member hook has no environment to read the buffer), so it
+//!   answers `na` rather than a fake number.
 
 use std::rc::Rc;
 
@@ -121,6 +162,10 @@ pub struct StrategyTrade {
     pub entry_comment: Rc<str>,
     pub exit_comment: Rc<str>,
     pub commission: f64,
+    /// Max adverse excursion (currency) while the leg was open.
+    pub max_drawdown: f64,
+    /// Max favorable excursion (currency) while the leg was open.
+    pub max_runup: f64,
 }
 
 /// The per-run strategy ledger: trades, per-bar equity curve and final
@@ -145,6 +190,20 @@ pub struct StrategyResult {
     pub open_trades: usize,
     pub win_trades: usize,
     pub loss_trades: usize,
+    /// Trades closed at exactly zero profit (PYNE `eventrades`).
+    pub event_trades: usize,
+    /// Peak-to-trough equity drop over the run (currency).
+    pub max_drawdown: f64,
+    pub max_drawdown_percent: f64,
+    /// Trough-to-peak equity rise over the run (currency).
+    pub max_runup: f64,
+    pub max_runup_percent: f64,
+    /// `strategy(..., leverage=…)`, `1.0` when unset.
+    pub leverage: f64,
+    /// Largest position ever held (contracts), overall / long / short.
+    pub max_contracts_held_all: f64,
+    pub max_contracts_held_long: f64,
+    pub max_contracts_held_short: f64,
 }
 
 // ───────────────────────────────────────────────────────────── state pieces
@@ -189,6 +248,18 @@ struct OpenLeg {
     direction: Direction,
     size: f64,
     entry_comment: Rc<str>,
+    /// Max adverse excursion (currency) seen while open (PYNE MAE).
+    max_drawdown: f64,
+    /// Max favorable excursion (currency) seen while open (PYNE MFE).
+    max_runup: f64,
+}
+
+/// `strategy.risk.allow_entry_in` gate.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AllowEntry {
+    All,
+    Long,
+    Short,
 }
 
 /// What condition fills a pending order.
@@ -270,6 +341,43 @@ pub(crate) struct StrategyState {
     gross_loss: f64,
     win_trades: usize,
     loss_trades: usize,
+    /// Trades closed at exactly zero profit (PYNE `eventrades`).
+    event_trades: usize,
+    // ── equity extremes (max drawdown / runup) ──
+    equity_peak: f64,
+    equity_trough: f64,
+    max_drawdown: f64,
+    max_drawdown_percent: f64,
+    max_runup: f64,
+    max_runup_percent: f64,
+    // ── position bookkeeping ──
+    /// Id of the entry that opened the current position (PYNE
+    /// `position_entry_name`); empty while flat.
+    position_entry_name: Rc<str>,
+    max_contracts_held_all: f64,
+    max_contracts_held_long: f64,
+    max_contracts_held_short: f64,
+    /// `strategy(..., leverage=…)`, `1.0` when unset.
+    leverage: f64,
+    // ── strategy.risk.* configuration ──
+    risk_allow_entry_in: AllowEntry,
+    risk_max_position_size_pct: Option<f64>,
+    risk_max_intraday_filled_orders: Option<i64>,
+    risk_max_intraday_loss_pct: Option<f64>,
+    risk_max_intraday_loss_cash: Option<f64>,
+    risk_max_drawdown: Option<f64>,
+    risk_max_drawdown_pct: Option<f64>,
+    risk_max_cons_loss_days: Option<i64>,
+    /// Permanent halt (drawdown / consecutive loss days) or the day-scoped
+    /// intraday-loss halt, cleared on the next calendar day.
+    entries_blocked: bool,
+    // ── day-scoped risk state (UTC calendar day of the bar time) ──
+    calendar_day: Option<i64>,
+    fills_day: Option<i64>,
+    last_trade_day: Option<i64>,
+    day_pnl: f64,
+    day_filled_orders: i64,
+    consecutive_loss_days: i64,
     /// Set when `apply_declaration` changes `initial_capital` (possible only
     /// when a declaration re-applies). Lets `end_bar` skip its equity
     /// recompute when nothing that feeds it changed since `begin_bar`.
@@ -296,6 +404,28 @@ pub(crate) struct StrategyState {
     buf_opentrades: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
     buf_wintrades: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
     buf_losstrades: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_eventrades: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_netprofit_pct: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_openprofit_pct: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_grossprofit: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_grossprofit_pct: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_grossloss: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_grossloss_pct: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_avg_trade: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_avg_trade_pct: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_avg_winning: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_avg_winning_pct: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_avg_losing: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_avg_losing_pct: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_max_drawdown: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_max_drawdown_pct: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_max_runup: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_max_runup_pct: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_max_contracts_all: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_max_contracts_long: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_max_contracts_short: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_capital_held: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+    buf_liquidation: std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
     // ── equity curve (one point per bar) ──
     equity_curve: Vec<f64>,
     last_open_profit: f64,
@@ -326,6 +456,33 @@ impl StrategyState {
             gross_loss: 0.0,
             win_trades: 0,
             loss_trades: 0,
+            event_trades: 0,
+            equity_peak: f64::NAN,
+            equity_trough: f64::NAN,
+            max_drawdown: 0.0,
+            max_drawdown_percent: 0.0,
+            max_runup: 0.0,
+            max_runup_percent: 0.0,
+            position_entry_name: empty_rc_str(),
+            max_contracts_held_all: 0.0,
+            max_contracts_held_long: 0.0,
+            max_contracts_held_short: 0.0,
+            leverage: 1.0,
+            risk_allow_entry_in: AllowEntry::All,
+            risk_max_position_size_pct: None,
+            risk_max_intraday_filled_orders: None,
+            risk_max_intraday_loss_pct: None,
+            risk_max_intraday_loss_cash: None,
+            risk_max_drawdown: None,
+            risk_max_drawdown_pct: None,
+            risk_max_cons_loss_days: None,
+            entries_blocked: false,
+            calendar_day: None,
+            fills_day: None,
+            last_trade_day: None,
+            day_pnl: 0.0,
+            day_filled_orders: 0,
+            consecutive_loss_days: 0,
             decl_capital_dirty: false,
             series_live: true,
             buf_position_size: buf(),
@@ -337,6 +494,28 @@ impl StrategyState {
             buf_opentrades: buf(),
             buf_wintrades: buf(),
             buf_losstrades: buf(),
+            buf_eventrades: buf(),
+            buf_netprofit_pct: buf(),
+            buf_openprofit_pct: buf(),
+            buf_grossprofit: buf(),
+            buf_grossprofit_pct: buf(),
+            buf_grossloss: buf(),
+            buf_grossloss_pct: buf(),
+            buf_avg_trade: buf(),
+            buf_avg_trade_pct: buf(),
+            buf_avg_winning: buf(),
+            buf_avg_winning_pct: buf(),
+            buf_avg_losing: buf(),
+            buf_avg_losing_pct: buf(),
+            buf_max_drawdown: buf(),
+            buf_max_drawdown_pct: buf(),
+            buf_max_runup: buf(),
+            buf_max_runup_pct: buf(),
+            buf_max_contracts_all: buf(),
+            buf_max_contracts_long: buf(),
+            buf_max_contracts_short: buf(),
+            buf_capital_held: buf(),
+            buf_liquidation: buf(),
             equity_curve: Vec::new(),
             last_open_profit: 0.0,
             leg_scratch: Vec::new(),
@@ -360,6 +539,28 @@ impl StrategyState {
             &self.buf_opentrades,
             &self.buf_wintrades,
             &self.buf_losstrades,
+            &self.buf_eventrades,
+            &self.buf_netprofit_pct,
+            &self.buf_openprofit_pct,
+            &self.buf_grossprofit,
+            &self.buf_grossprofit_pct,
+            &self.buf_grossloss,
+            &self.buf_grossloss_pct,
+            &self.buf_avg_trade,
+            &self.buf_avg_trade_pct,
+            &self.buf_avg_winning,
+            &self.buf_avg_winning_pct,
+            &self.buf_avg_losing,
+            &self.buf_avg_losing_pct,
+            &self.buf_max_drawdown,
+            &self.buf_max_drawdown_pct,
+            &self.buf_max_runup,
+            &self.buf_max_runup_pct,
+            &self.buf_max_contracts_all,
+            &self.buf_max_contracts_long,
+            &self.buf_max_contracts_short,
+            &self.buf_capital_held,
+            &self.buf_liquidation,
         ] {
             buf.borrow_mut().reserve(bars);
         }
@@ -396,6 +597,311 @@ impl StrategyState {
             .sum()
     }
 
+    /// `strategy.opentrades.capital_held`: notional locked by open legs,
+    /// divided by leverage (PYNE `capital_held`).
+    fn capital_held(&self) -> f64 {
+        let notional: f64 = self
+            .legs
+            .iter()
+            .map(|l| (l.entry_price * l.size).abs())
+            .sum();
+        let lev = if self.leverage > 0.0 {
+            self.leverage
+        } else {
+            1.0
+        };
+        notional / lev
+    }
+
+    /// PYNE `margin_liquidation_price`: `na` while flat, `na` at 1x (cash
+    /// book), else `entry * (1 ∓ 1/leverage)` for long / short.
+    fn margin_liquidation_price(&self) -> f64 {
+        if self.legs.is_empty() || self.position_size() <= 0.0 {
+            return f64::NAN;
+        }
+        let lev = if self.leverage > 0.0 {
+            self.leverage
+        } else {
+            1.0
+        };
+        if lev <= 1.0 {
+            return f64::NAN;
+        }
+        let entry = self.entry_price_vwap;
+        if !entry.is_finite() || entry <= 0.0 {
+            return f64::NAN;
+        }
+        match self.direction {
+            Direction::Long => entry * (1.0 - 1.0 / lev),
+            Direction::Short => entry * (1.0 + 1.0 / lev),
+            Direction::Flat => f64::NAN,
+        }
+    }
+
+    /// PYNE `_pct_of_initial`: `100 * amount / initial_capital`, `0` when the
+    /// capital is zero (never a divide-by-zero).
+    fn pct_of_initial(&self, amount: f64) -> f64 {
+        if self.initial_capital == 0.0 {
+            0.0
+        } else {
+            100.0 * amount / self.initial_capital
+        }
+    }
+
+    fn avg_trade(&self) -> f64 {
+        let n = self.trades.len();
+        if n == 0 {
+            0.0
+        } else {
+            self.net_profit / n as f64
+        }
+    }
+
+    fn avg_winning_trade(&self) -> f64 {
+        if self.win_trades == 0 {
+            0.0
+        } else {
+            self.gross_profit / self.win_trades as f64
+        }
+    }
+
+    fn avg_losing_trade(&self) -> f64 {
+        if self.loss_trades == 0 {
+            0.0
+        } else {
+            self.gross_loss / self.loss_trades as f64
+        }
+    }
+
+    /// Fold one equity sample into the running peak/trough and the max
+    /// drawdown / runup (PYNE `_track_equity_curve`). The first sample seeds
+    /// both extremes (the starting capital is the baseline, not PYNE's
+    /// hard-coded 1e6).
+    fn track_extreme(&mut self, equity: f64) {
+        if !equity.is_finite() {
+            return;
+        }
+        if !self.equity_peak.is_finite() {
+            self.equity_peak = equity;
+            self.equity_trough = equity;
+            return;
+        }
+        if equity > self.equity_peak {
+            self.equity_peak = equity;
+        }
+        if equity < self.equity_trough {
+            self.equity_trough = equity;
+        }
+        let dd = self.equity_peak - equity;
+        if dd > self.max_drawdown {
+            self.max_drawdown = dd;
+            if self.equity_peak > 0.0 {
+                self.max_drawdown_percent = 100.0 * dd / self.equity_peak;
+            }
+        }
+        let ru = equity - self.equity_trough;
+        if ru > self.max_runup {
+            self.max_runup = ru;
+            if self.equity_trough > 0.0 {
+                self.max_runup_percent = 100.0 * ru / self.equity_trough;
+            }
+        }
+    }
+
+    /// Recompute the equity extremes from the curve. Called once when the
+    /// `strategy(...)` declaration changes `initial_capital` (bar 0), so the
+    /// baseline matches the declared capital.
+    fn recompute_extremes(&mut self) {
+        self.equity_peak = f64::NAN;
+        self.equity_trough = f64::NAN;
+        self.max_drawdown = 0.0;
+        self.max_drawdown_percent = 0.0;
+        self.max_runup = 0.0;
+        self.max_runup_percent = 0.0;
+        let base = self.initial_capital;
+        self.track_extreme(base);
+        let curve = std::mem::take(&mut self.equity_curve);
+        for &eq in &curve {
+            self.track_extreme(eq);
+        }
+        self.equity_curve = curve;
+    }
+
+    /// Update each open leg's MAE/MFE from this bar's high/low (PYNE
+    /// `update_open_trade_extremes`, using the leg's current size).
+    fn update_leg_extremes(&mut self, high: f64, low: f64) {
+        if self.legs.is_empty() || !high.is_finite() || !low.is_finite() {
+            return;
+        }
+        for leg in &mut self.legs {
+            let ep = leg.entry_price;
+            let sz = leg.size;
+            if !sz.is_finite() || sz <= 0.0 || !ep.is_finite() {
+                continue;
+            }
+            let (fav, adv) = match leg.direction {
+                Direction::Long => ((high - ep) * sz, (ep - low) * sz),
+                Direction::Short => ((ep - low) * sz, (high - ep) * sz),
+                Direction::Flat => continue,
+            };
+            if fav > leg.max_runup {
+                leg.max_runup = fav;
+            }
+            if adv > leg.max_drawdown {
+                leg.max_drawdown = adv;
+            }
+        }
+    }
+
+    /// PYNE `note_position_size`: track the largest position ever held.
+    fn note_position_size(&mut self) {
+        let size = self.position_size();
+        if size > self.max_contracts_held_all {
+            self.max_contracts_held_all = size;
+        }
+        match self.direction {
+            Direction::Long if size > self.max_contracts_held_long => {
+                self.max_contracts_held_long = size
+            }
+            Direction::Short if size > self.max_contracts_held_short => {
+                self.max_contracts_held_short = size
+            }
+            _ => {}
+        }
+    }
+
+    /// True when `strategy.risk.max_drawdown` / `max_cons_loss_days` forbids
+    /// entries for good (PYNE `_permanent_risk_halt`).
+    fn permanent_risk_halt(&self) -> bool {
+        if let Some(v) = self.risk_max_drawdown {
+            if self.max_drawdown >= v {
+                return true;
+            }
+        }
+        if let Some(v) = self.risk_max_drawdown_pct {
+            if self.max_drawdown_percent >= v {
+                return true;
+            }
+        }
+        if let Some(n) = self.risk_max_cons_loss_days {
+            if self.consecutive_loss_days >= n {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Day roll (UTC calendar day of the bar time): close out the previous
+    /// day's P&L into the consecutive-loss-day counter, reset the day-scoped
+    /// counters and clear every halt except the permanent ones (PYNE
+    /// `StrategyRiskCore._ensure_calendar_day`).
+    fn roll_day(&mut self, bar_time: i64) {
+        let day = day_bucket(bar_time);
+        match self.calendar_day {
+            None => {
+                self.calendar_day = Some(day);
+                self.fills_day = Some(day);
+            }
+            Some(cur) if cur == day => {}
+            Some(_) => {
+                if let Some(last) = self.last_trade_day {
+                    if last != day {
+                        if self.day_pnl < 0.0 {
+                            self.consecutive_loss_days += 1;
+                        } else if self.day_pnl > 0.0 {
+                            self.consecutive_loss_days = 0;
+                        }
+                        if let Some(n) = self.risk_max_cons_loss_days {
+                            if self.consecutive_loss_days >= n {
+                                self.entries_blocked = true;
+                            }
+                        }
+                        self.last_trade_day = Some(day);
+                    }
+                }
+                self.calendar_day = Some(day);
+                self.fills_day = Some(day);
+                self.day_pnl = 0.0;
+                self.day_filled_orders = 0;
+                self.entries_blocked = self.permanent_risk_halt();
+            }
+        }
+    }
+
+    /// PYNE `_risk_allows_entry`: every `strategy.risk.*` gate, evaluated
+    /// when an entry is about to open at `price`.
+    fn risk_allows_entry(&mut self, direction: Direction, price: f64) -> bool {
+        match self.risk_allow_entry_in {
+            AllowEntry::All => {}
+            AllowEntry::Long if direction != Direction::Long => return false,
+            AllowEntry::Short if direction != Direction::Short => return false,
+            _ => {}
+        }
+        if self.entries_blocked {
+            return false;
+        }
+        // PYNE marks the book at the fill price before checking drawdown.
+        let eq = self.initial_capital + self.net_profit + self.open_profit(price);
+        self.track_extreme(eq);
+        if let Some(v) = self.risk_max_drawdown {
+            if self.max_drawdown >= v {
+                self.entries_blocked = true;
+                return false;
+            }
+        }
+        if let Some(v) = self.risk_max_drawdown_pct {
+            if self.max_drawdown_percent >= v {
+                self.entries_blocked = true;
+                return false;
+            }
+        }
+        if let Some(n) = self.risk_max_cons_loss_days {
+            if self.consecutive_loss_days >= n {
+                self.entries_blocked = true;
+                return false;
+            }
+        }
+        if let Some(pct) = self.risk_max_intraday_loss_pct {
+            if self.day_pnl < 0.0
+                && self.initial_capital > 0.0
+                && 100.0 * (-self.day_pnl) / self.initial_capital >= pct
+            {
+                self.entries_blocked = true;
+                return false;
+            }
+        }
+        if let Some(cash) = self.risk_max_intraday_loss_cash {
+            if self.day_pnl < 0.0 && -self.day_pnl >= cash {
+                self.entries_blocked = true;
+                return false;
+            }
+        }
+        if let Some(n) = self.risk_max_intraday_filled_orders {
+            if self.day_filled_orders >= n {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Apply `strategy.risk.max_position_size` to an entry quantity: cap so
+    /// `qty * price <= equity * pct / 100` (PYNE).
+    fn cap_entry_qty(&self, qty: f64, price: f64) -> f64 {
+        let Some(pct) = self.risk_max_position_size_pct else {
+            return qty;
+        };
+        if !pct.is_finite() || pct <= 0.0 || !price.is_finite() || price <= 0.0 {
+            return qty;
+        }
+        let equity = self.initial_capital + self.net_profit + self.open_profit(price);
+        let max_qty = (equity * (pct / 100.0)) / price;
+        if qty > max_qty {
+            max_qty.max(0.0)
+        } else {
+            qty
+        }
+    }
+
     /// Run at the top of each bar, before the script body: fill pending
     /// orders against this bar's OHLC, then snapshot the per-bar series.
     pub(crate) fn begin_bar(
@@ -407,6 +913,7 @@ impl StrategyState {
         low: f64,
         close: f64,
     ) {
+        self.roll_day(bar_time);
         let mut orders = std::mem::take(&mut self.pending);
         let mut unfilled = std::mem::take(&mut self.pending_scratch);
         unfilled.clear();
@@ -445,6 +952,11 @@ impl StrategyState {
                             bar_time,
                         },
                     );
+                    // PYNE updates each open leg's MAE/MFE right after a
+                    // fill, so a leg opened and closed on the same bar keeps
+                    // that bar's envelope.
+                    self.update_leg_extremes(high, low);
+                    self.day_filled_orders += 1;
                     if let Some(group) = group {
                         if reduce {
                             reduce_oca(&mut orders, &mut unfilled, &group, filled_qty);
@@ -463,6 +975,7 @@ impl StrategyState {
         let equity = self.initial_capital + self.net_profit + open_profit;
         self.last_open_profit = open_profit;
         self.equity_curve.push(equity);
+        self.track_extreme(equity);
 
         if self.series_live {
             let signed = self.signed_size();
@@ -481,6 +994,71 @@ impl StrategyState {
             push_slot(&self.buf_opentrades, Slot::Int(self.legs.len() as i64));
             push_slot(&self.buf_wintrades, Slot::Int(self.win_trades as i64));
             push_slot(&self.buf_losstrades, Slot::Int(self.loss_trades as i64));
+            push_slot(&self.buf_eventrades, Slot::Int(self.event_trades as i64));
+            // Performance percentages are of initial capital (PYNE).
+            push_slot(
+                &self.buf_netprofit_pct,
+                Slot::Float(self.pct_of_initial(self.net_profit)),
+            );
+            push_slot(
+                &self.buf_openprofit_pct,
+                Slot::Float(self.pct_of_initial(open_profit)),
+            );
+            push_slot(&self.buf_grossprofit, Slot::Float(self.gross_profit));
+            push_slot(
+                &self.buf_grossprofit_pct,
+                Slot::Float(self.pct_of_initial(self.gross_profit)),
+            );
+            push_slot(&self.buf_grossloss, Slot::Float(self.gross_loss));
+            push_slot(
+                &self.buf_grossloss_pct,
+                Slot::Float(self.pct_of_initial(self.gross_loss)),
+            );
+            let avg_trade = self.avg_trade();
+            let avg_win = self.avg_winning_trade();
+            let avg_loss = self.avg_losing_trade();
+            push_slot(&self.buf_avg_trade, Slot::Float(avg_trade));
+            push_slot(
+                &self.buf_avg_trade_pct,
+                Slot::Float(self.pct_of_initial(avg_trade)),
+            );
+            push_slot(&self.buf_avg_winning, Slot::Float(avg_win));
+            push_slot(
+                &self.buf_avg_winning_pct,
+                Slot::Float(self.pct_of_initial(avg_win)),
+            );
+            push_slot(&self.buf_avg_losing, Slot::Float(avg_loss));
+            push_slot(
+                &self.buf_avg_losing_pct,
+                Slot::Float(self.pct_of_initial(avg_loss)),
+            );
+            push_slot(&self.buf_max_drawdown, Slot::Float(self.max_drawdown));
+            push_slot(
+                &self.buf_max_drawdown_pct,
+                Slot::Float(self.max_drawdown_percent),
+            );
+            push_slot(&self.buf_max_runup, Slot::Float(self.max_runup));
+            push_slot(&self.buf_max_runup_pct, Slot::Float(self.max_runup_percent));
+            push_slot(
+                &self.buf_max_contracts_all,
+                Slot::Float(self.max_contracts_held_all),
+            );
+            push_slot(
+                &self.buf_max_contracts_long,
+                Slot::Float(self.max_contracts_held_long),
+            );
+            push_slot(
+                &self.buf_max_contracts_short,
+                Slot::Float(self.max_contracts_held_short),
+            );
+            push_slot(&self.buf_capital_held, Slot::Float(self.capital_held()));
+            push_slot(
+                &self.buf_liquidation,
+                match self.margin_liquidation_price() {
+                    p if p.is_finite() => Slot::Float(p),
+                    _ => Slot::Na,
+                },
+            );
         }
     }
 
@@ -511,6 +1089,10 @@ impl StrategyState {
                 *slot = Slot::Float(open_profit);
             }
         }
+        // The declared capital is the drawdown/runup baseline; bar 0 was
+        // snapshotted before the declaration ran, so redo the extremes now
+        // that `initial_capital` is final.
+        self.recompute_extremes();
     }
 
     /// Fill price if the order triggers on this bar, else `None`.
@@ -604,6 +1186,15 @@ impl StrategyState {
     /// direction or flat behaves like an entry fill (VWAP merge / pyramid).
     fn fill_raw(&mut self, order: PendingOrder, ctx: FillCtx) {
         let want = order.direction;
+        // A raw order that opens anything is gated as an entry; a pure cover
+        // is not (PYNE checks the opening side at fill).
+        let will_open = match self.direction {
+            Direction::Flat => true,
+            d => d == want || order.qty > self.position_size(),
+        };
+        if will_open && !self.risk_allows_entry(want, ctx.price) {
+            return;
+        }
         if self.direction != Direction::Flat && self.direction != want {
             let cover = order.qty.min(self.position_size());
             if cover > 0.0 {
@@ -624,9 +1215,19 @@ impl StrategyState {
     /// entirely, then opens the full entry quantity in the new direction
     /// (reference Pine target-position). Same-direction fills merge into the
     /// open leg(s) — VWAP when pyramiding is off (PYNE's single-leg merge).
-    fn fill_entry(&mut self, order: PendingOrder, ctx: FillCtx) {
+    fn fill_entry(&mut self, mut order: PendingOrder, ctx: FillCtx) {
         let want = order.direction;
         let price = ctx.price;
+        // `strategy.risk.*` gates run before the order touches the book, so a
+        // blocked reversal leaves the opposite position untouched (PYNE).
+        if !self.risk_allows_entry(want, price) {
+            return;
+        }
+        let qty = self.cap_entry_qty(order.qty, price);
+        if !qty.is_finite() || qty <= 1e-12 {
+            return;
+        }
+        order.qty = qty;
         if self.direction != Direction::Flat && self.direction != want {
             let qty = self.position_size();
             self.close_position(qty, ctx, &order.id, &order.comment, None);
@@ -649,6 +1250,7 @@ impl StrategyState {
                 leg.size = new_size;
                 leg.entry_price = self.entry_price_vwap;
             }
+            self.note_position_size();
             return;
         }
         // Flat (or fresh after a reversal): open the leg.
@@ -659,15 +1261,20 @@ impl StrategyState {
     }
 
     fn push_leg(&mut self, order: PendingOrder, price: f64, bar_index: usize, bar_time: i64) {
+        let entry_id = order.id;
+        self.position_entry_name = Rc::clone(&entry_id);
         self.legs.push(OpenLeg {
-            entry_id: order.id,
+            entry_id,
             entry_bar: bar_index,
             entry_time: bar_time,
             entry_price: price,
             direction: order.direction,
             size: order.qty,
             entry_comment: order.comment,
+            max_drawdown: 0.0,
+            max_runup: 0.0,
         });
+        self.note_position_size();
     }
 
     fn refresh_vwap(&mut self) {
@@ -739,6 +1346,8 @@ impl StrategyState {
                 entry_comment: leg.entry_comment.clone(),
                 exit_comment: exit_comment.clone(),
                 commission: 0.0,
+                max_drawdown: leg.max_drawdown,
+                max_runup: leg.max_runup,
             });
             self.net_profit += profit;
             if profit > 0.0 {
@@ -747,7 +1356,15 @@ impl StrategyState {
             } else if profit < 0.0 {
                 self.gross_loss += -profit;
                 self.loss_trades += 1;
+            } else {
+                self.event_trades += 1;
             }
+            // PYNE `note_closed_trade_day`: day P&L feeds the intraday-loss
+            // and consecutive-loss-day gates; the day roll resets it.
+            if self.last_trade_day.is_none() {
+                self.last_trade_day = Some(day_bucket(bar_time));
+            }
+            self.day_pnl += profit;
             remaining -= take;
             let left = leg.size - take;
             if left > 1e-12 {
@@ -759,14 +1376,27 @@ impl StrategyState {
         if self.legs.is_empty() {
             self.direction = Direction::Flat;
             self.entry_price_vwap = 0.0;
+            self.position_entry_name = empty_rc_str();
         } else {
             self.refresh_vwap();
+            // PYNE resets `position_entry_name` to the oldest surviving leg.
+            self.position_entry_name = Rc::clone(&self.legs[0].entry_id);
         }
         closed
     }
 
     fn series_read(buf: &std::rc::Rc<std::cell::RefCell<Vec<Slot>>>) -> Value {
         Value::Series(Series::from_buf(std::rc::Rc::clone(buf)))
+    }
+
+    /// A series tagged with the `strategy.<collection>` provenance so
+    /// `<collection>.<attr>(i)` dispatches to the trade-detail accessors
+    /// while the value itself stays the numeric count.
+    fn series_read_tagged(
+        buf: &std::rc::Rc<std::cell::RefCell<Vec<Slot>>>,
+        tag: &'static str,
+    ) -> Value {
+        Value::Series(Series::from_buf_tagged(std::rc::Rc::clone(buf), tag))
     }
 
     pub(crate) fn into_result(self) -> StrategyResult {
@@ -790,8 +1420,24 @@ impl StrategyState {
             open_trades: self.legs.len(),
             win_trades: self.win_trades,
             loss_trades: self.loss_trades,
+            event_trades: self.event_trades,
+            max_drawdown: self.max_drawdown,
+            max_drawdown_percent: self.max_drawdown_percent,
+            max_runup: self.max_runup,
+            max_runup_percent: self.max_runup_percent,
+            leverage: self.leverage,
+            max_contracts_held_all: self.max_contracts_held_all,
+            max_contracts_held_long: self.max_contracts_held_long,
+            max_contracts_held_short: self.max_contracts_held_short,
         }
     }
+}
+
+/// UTC calendar-day id for a millisecond timestamp (PYNE `_day_bucket`; this
+/// engine has no per-symbol `syminfo.timezone`, so the bucket is UTC —
+/// documented divergence).
+fn day_bucket(ts: i64) -> i64 {
+    ts.div_euclid(86_400_000)
 }
 
 #[inline(always)]
@@ -879,6 +1525,16 @@ pub(crate) fn apply_declaration(
         };
         state.pyramiding = p.max(0);
     }
+    // `leverage` feeds `strategy.leverage`, `capital_held` and
+    // `margin_liquidation_price`; a non-positive or non-finite value keeps
+    // the previous setting (PYNE `getattr(..., "leverage", 1.0)`).
+    if let Some(v) = opt("leverage") {
+        if let Some(n) = parse_number(v) {
+            if n.is_finite() && n > 0.0 {
+                state.leverage = n;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -914,8 +1570,8 @@ fn value_to_string(v: &Value) -> String {
 
 // ──────────────────────────────────────────────────────────── member reads
 
-const SUPPORTED_MEMBERS: &str = "position_size, position_avg_price, equity, netprofit, openprofit, closedtrades, opentrades, wintrades, losstrades, initial_capital, account_currency";
-const SUPPORTED_CALLS: &str = "entry, close, close_all, exit, order, cancel, cancel_all";
+const SUPPORTED_MEMBERS: &str = "position_size, position_avg_price, equity, netprofit, netprofit_percent, openprofit, openprofit_percent, grossprofit, grossprofit_percent, grossloss, grossloss_percent, closedtrades, opentrades, wintrades, losstrades, eventrades, avg_trade, avg_trade_percent, avg_winning_trade, avg_winning_trade_percent, avg_losing_trade, avg_losing_trade_percent, max_drawdown, max_drawdown_percent, max_runup, max_runup_percent, max_contracts_held_all, max_contracts_held_long, max_contracts_held_short, margin_liquidation_price, leverage, position_entry_name, initial_capital, account_currency, risk";
+const SUPPORTED_CALLS: &str = "entry, close, close_all, exit, order, cancel, cancel_all, closedtrades.<attr>(i), opentrades.<attr>(i), risk.<gate>(…)";
 
 /// Member probe for the PYNE qualified-path rule (`strategy.<attr>` known to
 /// the built-in namespace, regardless of any local shadowing). Must stay in
@@ -929,15 +1585,39 @@ pub(crate) fn member_known(attr: &str) -> bool {
         "order",
         "cancel",
         "cancel_all",
+        "risk",
         "position_size",
         "position_avg_price",
         "equity",
         "netprofit",
+        "netprofit_percent",
         "openprofit",
+        "openprofit_percent",
+        "grossprofit",
+        "grossprofit_percent",
+        "grossloss",
+        "grossloss_percent",
         "closedtrades",
         "opentrades",
         "wintrades",
         "losstrades",
+        "eventrades",
+        "avg_trade",
+        "avg_trade_percent",
+        "avg_winning_trade",
+        "avg_winning_trade_percent",
+        "avg_losing_trade",
+        "avg_losing_trade_percent",
+        "max_drawdown",
+        "max_drawdown_percent",
+        "max_runup",
+        "max_runup_percent",
+        "max_contracts_held_all",
+        "max_contracts_held_long",
+        "max_contracts_held_short",
+        "margin_liquidation_price",
+        "leverage",
+        "position_entry_name",
         "initial_capital",
         "account_currency",
     ];
@@ -970,6 +1650,9 @@ pub(crate) fn member(env: &Env, attr: &str, span: Span) -> Result<Value, EvalErr
         "order" => return Ok(Value::Builtin("strategy.order")),
         "cancel" => return Ok(Value::Builtin("strategy.cancel")),
         "cancel_all" => return Ok(Value::Builtin("strategy.cancel_all")),
+        // Nested call namespace; its members resolve through
+        // `nested_member` (both engines route namespace lookups there).
+        "risk" => return Ok(Value::Namespace("strategy.risk")),
         _ => {}
     }
     let Some(sess) = env.session_rc() else {
@@ -983,10 +1666,45 @@ pub(crate) fn member(env: &Env, attr: &str, span: Span) -> Result<Value, EvalErr
         "equity" => Ok(StrategyState::series_read(&st.buf_equity)),
         "netprofit" => Ok(StrategyState::series_read(&st.buf_netprofit)),
         "openprofit" => Ok(StrategyState::series_read(&st.buf_openprofit)),
-        "closedtrades" => Ok(StrategyState::series_read(&st.buf_closedtrades)),
-        "opentrades" => Ok(StrategyState::series_read(&st.buf_opentrades)),
+        // Tagged so `.entry_price(i)` etc. dispatch on the collection without
+        // shadowing the numeric count (see `trade_detail_tag`).
+        "closedtrades" => Ok(StrategyState::series_read_tagged(
+            &st.buf_closedtrades,
+            "closedtrades",
+        )),
+        "opentrades" => Ok(StrategyState::series_read_tagged(
+            &st.buf_opentrades,
+            "opentrades",
+        )),
         "wintrades" => Ok(StrategyState::series_read(&st.buf_wintrades)),
         "losstrades" => Ok(StrategyState::series_read(&st.buf_losstrades)),
+        "eventrades" => Ok(StrategyState::series_read(&st.buf_eventrades)),
+        "netprofit_percent" => Ok(StrategyState::series_read(&st.buf_netprofit_pct)),
+        "openprofit_percent" => Ok(StrategyState::series_read(&st.buf_openprofit_pct)),
+        "grossprofit" => Ok(StrategyState::series_read(&st.buf_grossprofit)),
+        "grossprofit_percent" => Ok(StrategyState::series_read(&st.buf_grossprofit_pct)),
+        "grossloss" => Ok(StrategyState::series_read(&st.buf_grossloss)),
+        "grossloss_percent" => Ok(StrategyState::series_read(&st.buf_grossloss_pct)),
+        "avg_trade" => Ok(StrategyState::series_read(&st.buf_avg_trade)),
+        "avg_trade_percent" => Ok(StrategyState::series_read(&st.buf_avg_trade_pct)),
+        "avg_winning_trade" => Ok(StrategyState::series_read(&st.buf_avg_winning)),
+        "avg_winning_trade_percent" => Ok(StrategyState::series_read(&st.buf_avg_winning_pct)),
+        "avg_losing_trade" => Ok(StrategyState::series_read(&st.buf_avg_losing)),
+        "avg_losing_trade_percent" => Ok(StrategyState::series_read(&st.buf_avg_losing_pct)),
+        "max_drawdown" => Ok(StrategyState::series_read(&st.buf_max_drawdown)),
+        "max_drawdown_percent" => Ok(StrategyState::series_read(&st.buf_max_drawdown_pct)),
+        "max_runup" => Ok(StrategyState::series_read(&st.buf_max_runup)),
+        "max_runup_percent" => Ok(StrategyState::series_read(&st.buf_max_runup_pct)),
+        "max_contracts_held_all" => Ok(StrategyState::series_read(&st.buf_max_contracts_all)),
+        "max_contracts_held_long" => Ok(StrategyState::series_read(&st.buf_max_contracts_long)),
+        "max_contracts_held_short" => Ok(StrategyState::series_read(&st.buf_max_contracts_short)),
+        "margin_liquidation_price" => Ok(StrategyState::series_read(&st.buf_liquidation)),
+        "leverage" => Ok(Value::Float(if st.leverage > 0.0 {
+            st.leverage
+        } else {
+            1.0
+        })),
+        "position_entry_name" => Ok(Value::Str(Rc::clone(&st.position_entry_name))),
         "initial_capital" => Ok(Value::Float(st.initial_capital)),
         "account_currency" => Ok(Value::Str(std::rc::Rc::from(st.account_currency.clone()))),
         _ => declaration_constant(attr, span),
@@ -995,13 +1713,125 @@ pub(crate) fn member(env: &Env, attr: &str, span: Span) -> Result<Value, EvalErr
 
 fn scalar_default(attr: &str, span: Span) -> Result<Value, EvalError> {
     match attr {
-        "position_size" | "netprofit" | "openprofit" | "equity" => Ok(Value::Float(0.0)),
-        "position_avg_price" => Ok(Value::Na),
-        "closedtrades" | "opentrades" | "wintrades" | "losstrades" => Ok(Value::Int(0)),
+        "position_size"
+        | "netprofit"
+        | "netprofit_percent"
+        | "openprofit"
+        | "openprofit_percent"
+        | "equity"
+        | "grossprofit"
+        | "grossprofit_percent"
+        | "grossloss"
+        | "grossloss_percent"
+        | "avg_trade"
+        | "avg_trade_percent"
+        | "avg_winning_trade"
+        | "avg_winning_trade_percent"
+        | "avg_losing_trade"
+        | "avg_losing_trade_percent"
+        | "max_drawdown"
+        | "max_drawdown_percent"
+        | "max_runup"
+        | "max_runup_percent"
+        | "max_contracts_held_all"
+        | "max_contracts_held_long"
+        | "max_contracts_held_short"
+        | "leverage" => Ok(Value::Float(if attr == "leverage" { 1.0 } else { 0.0 })),
+        "position_avg_price" | "margin_liquidation_price" => Ok(Value::Na),
+        "closedtrades" | "opentrades" | "wintrades" | "losstrades" | "eventrades" => {
+            Ok(Value::Int(0))
+        }
+        "position_entry_name" => Ok(Value::Str(empty_rc_str())),
         "initial_capital" => Ok(Value::Float(1_000_000.0)),
         "account_currency" => Ok(Value::Str(super::builtins::intern_const("USD"))),
         _ => declaration_constant(attr, span),
     }
+}
+
+// ──────────────────────────────────────────────── nested namespace members
+
+/// Resolve `strategy.<inner>.<attr>` for the nested call namespaces.
+///
+/// `strategy.closedtrades.*` / `strategy.opentrades.*` never reach here: the
+/// trade collections stay numeric series and their members dispatch through
+/// the tagged-series hook ([`trade_detail_tag`]) so `strategy.closedtrades`
+/// keeps working as the count. `strategy.risk.*` resolves here in both
+/// engines (the VM routes namespace members through
+/// `eval::namespace_member`).
+pub(crate) fn nested_member(
+    inner: &str,
+    attr: &str,
+    span: Span,
+) -> Option<Result<Value, EvalError>> {
+    match inner {
+        "risk" => Some(risk_member(attr, span)),
+        _ => None,
+    }
+}
+
+/// `strategy.risk.<gate>` function handles.
+fn risk_member(attr: &str, span: Span) -> Result<Value, EvalError> {
+    const KNOWN: &[&str] = &[
+        "allow_entry_in",
+        "max_cons_loss_days",
+        "max_drawdown",
+        "max_intraday_filled_orders",
+        "max_intraday_loss",
+        "max_position_size",
+    ];
+    let tag = match attr {
+        "allow_entry_in" => "strategy.risk.allow_entry_in",
+        "max_cons_loss_days" => "strategy.risk.max_cons_loss_days",
+        "max_drawdown" => "strategy.risk.max_drawdown",
+        "max_intraday_filled_orders" => "strategy.risk.max_intraday_filled_orders",
+        "max_intraday_loss" => "strategy.risk.max_intraday_loss",
+        "max_position_size" => "strategy.risk.max_position_size",
+        _ => {
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `strategy.risk.{attr}` (supported: {})",
+                    KNOWN.join(", ")
+                ),
+            ))
+        }
+    };
+    Ok(Value::Builtin(tag))
+}
+
+/// Tagged-series hook: the trade-detail accessor a
+/// `strategy.closedtrades` / `strategy.opentrades` series exposes. Returns the
+/// callable builtin tag (`None` for a non-trade member). `first_index` is a
+/// plain property handled next to this in `methods.rs`.
+pub(crate) fn trade_detail_tag(collection: &str, attr: &str) -> Option<&'static str> {
+    Some(match (collection, attr) {
+        ("closedtrades", "entry_bar_index") => "strategy.closedtrades.entry_bar_index",
+        ("closedtrades", "entry_time") => "strategy.closedtrades.entry_time",
+        ("closedtrades", "entry_price") => "strategy.closedtrades.entry_price",
+        ("closedtrades", "entry_id") => "strategy.closedtrades.entry_id",
+        ("closedtrades", "entry_comment") => "strategy.closedtrades.entry_comment",
+        ("closedtrades", "exit_bar_index") => "strategy.closedtrades.exit_bar_index",
+        ("closedtrades", "exit_time") => "strategy.closedtrades.exit_time",
+        ("closedtrades", "exit_price") => "strategy.closedtrades.exit_price",
+        ("closedtrades", "exit_id") => "strategy.closedtrades.exit_id",
+        ("closedtrades", "exit_comment") => "strategy.closedtrades.exit_comment",
+        ("closedtrades", "profit") => "strategy.closedtrades.profit",
+        ("closedtrades", "size") => "strategy.closedtrades.size",
+        ("closedtrades", "commission") => "strategy.closedtrades.commission",
+        ("closedtrades", "max_drawdown") => "strategy.closedtrades.max_drawdown",
+        ("closedtrades", "max_runup") => "strategy.closedtrades.max_runup",
+        ("opentrades", "entry_bar_index") => "strategy.opentrades.entry_bar_index",
+        ("opentrades", "entry_time") => "strategy.opentrades.entry_time",
+        ("opentrades", "entry_price") => "strategy.opentrades.entry_price",
+        ("opentrades", "entry_id") => "strategy.opentrades.entry_id",
+        ("opentrades", "entry_comment") => "strategy.opentrades.entry_comment",
+        ("opentrades", "profit") => "strategy.opentrades.profit",
+        ("opentrades", "size") => "strategy.opentrades.size",
+        ("opentrades", "commission") => "strategy.opentrades.commission",
+        ("opentrades", "max_drawdown") => "strategy.opentrades.max_drawdown",
+        ("opentrades", "max_runup") => "strategy.opentrades.max_runup",
+        _ => return None,
+    })
 }
 
 /// Declaration-time constants (`strategy.long`, `strategy.percent_of_equity`,
@@ -1456,6 +2286,106 @@ pub(crate) fn call(
             }
             Ok(Value::Na)
         }
+        tag if tag.starts_with("strategy.closedtrades.") => {
+            let attr = &tag["strategy.closedtrades.".len()..];
+            check_named(&named, &[], span)?;
+            Ok(closed_trade_read(&st.trades, attr, args))
+        }
+        tag if tag.starts_with("strategy.opentrades.") => {
+            let attr = &tag["strategy.opentrades.".len()..];
+            check_named(&named, &[], span)?;
+            Ok(open_trade_read(&st.legs, attr, args, mark))
+        }
+        "strategy.risk.allow_entry_in" => {
+            check_named(&named, &["value"], span)?;
+            let raw = arg_or_named(args, &named, 0, "value")
+                .map(value_to_string)
+                .unwrap_or_else(|| "all".to_string());
+            let norm = raw.trim().trim_start_matches("strategy.").to_lowercase();
+            st.risk_allow_entry_in = match norm.as_str() {
+                "long" => AllowEntry::Long,
+                "short" => AllowEntry::Short,
+                _ => AllowEntry::All,
+            };
+            Ok(Value::Na)
+        }
+        "strategy.risk.max_position_size" => {
+            check_named(&named, &["percent", "value"], span)?;
+            let v = arg_or_named(args, &named, 0, "percent")
+                .or_else(|| arg_or_named(args, &named, 0, "value"));
+            if let Some(n) = v.and_then(parse_number) {
+                if n.is_finite() && n > 0.0 {
+                    st.risk_max_position_size_pct = Some(n);
+                }
+            }
+            Ok(Value::Na)
+        }
+        "strategy.risk.max_drawdown" => {
+            check_named(&named, &["value", "type"], span)?;
+            let Some(value) = arg_or_named(args, &named, 0, "value").and_then(parse_number) else {
+                return Ok(Value::Na);
+            };
+            if !value.is_finite() {
+                return Ok(Value::Na);
+            }
+            let ty = arg_or_named(args, &named, 1, "type")
+                .map(value_to_string)
+                .unwrap_or_else(|| "absolute".to_string());
+            let ty = ty.trim().trim_start_matches("strategy.").to_lowercase();
+            if matches!(
+                ty.as_str(),
+                "percent" | "percentage" | "percent_of_equity" | "%"
+            ) {
+                st.risk_max_drawdown_pct = Some(value);
+            } else {
+                st.risk_max_drawdown = Some(value);
+            }
+            Ok(Value::Na)
+        }
+        "strategy.risk.max_intraday_loss" => {
+            check_named(&named, &["value", "type"], span)?;
+            let Some(value) = arg_or_named(args, &named, 0, "value").and_then(parse_number) else {
+                return Ok(Value::Na);
+            };
+            if !value.is_finite() || value < 0.0 {
+                return Ok(Value::Na);
+            }
+            let ty = arg_or_named(args, &named, 1, "type")
+                .map(value_to_string)
+                .unwrap_or_else(|| "percent".to_string());
+            let ty = ty.trim().trim_start_matches("strategy.").to_lowercase();
+            if ty == "cash" {
+                st.risk_max_intraday_loss_cash = Some(value);
+                st.risk_max_intraday_loss_pct = None;
+            } else {
+                st.risk_max_intraday_loss_pct = Some(value);
+                st.risk_max_intraday_loss_cash = None;
+            }
+            Ok(Value::Na)
+        }
+        "strategy.risk.max_intraday_filled_orders" => {
+            check_named(&named, &["max_orders", "value", "max"], span)?;
+            let v = arg_or_named(args, &named, 0, "max_orders")
+                .or_else(|| arg_or_named(args, &named, 0, "value"))
+                .or_else(|| arg_or_named(args, &named, 0, "max"));
+            if let Some(n) = v.and_then(parse_number) {
+                let n = n as i64;
+                if n >= 0 {
+                    st.risk_max_intraday_filled_orders = Some(n);
+                }
+            }
+            Ok(Value::Na)
+        }
+        "strategy.risk.max_cons_loss_days" => {
+            check_named(&named, &["days"], span)?;
+            if let Some(n) = arg_or_named(args, &named, 0, "days").and_then(parse_number) {
+                let n = n as i64;
+                if n >= 0 {
+                    st.risk_max_cons_loss_days = Some(n);
+                }
+            }
+            Ok(Value::Na)
+        }
         other => Err(EvalError::at(
             span,
             format!("`{other}` is not implemented (supported: {SUPPORTED_CALLS})"),
@@ -1463,8 +2393,72 @@ pub(crate) fn call(
     }
 }
 
-/// Current mark price: the bar's close (PYNE `_mark_price`). Falls back to
-/// the open-leg VWAP, then 100.0, when close is unavailable/na.
+// ─────────────────────────────────────────────────────── trade detail reads
+
+/// Trade index argument. `na` / non-numeric / negative → `None` (PYNE answers
+/// the type's zero for an out-of-range index rather than erroring).
+fn trade_index(args: &[Value]) -> Option<usize> {
+    let n = parse_number(args.first()?)?;
+    if !n.is_finite() || n < 0.0 {
+        return None;
+    }
+    Some(n as usize)
+}
+
+/// PYNE's out-of-range / missing answer for a closed-trade attribute: `0` for
+/// bar indices and times, `""` for ids and comments, `0.0` for numbers.
+fn trade_default(attr: &str) -> Value {
+    match attr {
+        "entry_bar_index" | "exit_bar_index" | "entry_time" | "exit_time" => Value::Int(0),
+        "entry_id" | "exit_id" | "entry_comment" | "exit_comment" => Value::Str(empty_rc_str()),
+        _ => Value::Float(0.0),
+    }
+}
+
+fn closed_trade_read(trades: &[StrategyTrade], attr: &str, args: &[Value]) -> Value {
+    let Some(t) = trade_index(args).and_then(|i| trades.get(i)) else {
+        return trade_default(attr);
+    };
+    match attr {
+        "entry_bar_index" => Value::Int(t.entry_bar as i64),
+        "entry_time" => Value::Int(t.entry_time),
+        "entry_price" => Value::Float(t.entry_price),
+        "entry_id" => Value::Str(Rc::clone(&t.entry_id)),
+        "entry_comment" => Value::Str(Rc::clone(&t.entry_comment)),
+        "exit_bar_index" => Value::Int(t.exit_bar as i64),
+        "exit_time" => Value::Int(t.exit_time),
+        "exit_price" => Value::Float(t.exit_price),
+        "exit_id" => Value::Str(Rc::clone(&t.exit_id)),
+        "exit_comment" => Value::Str(Rc::clone(&t.exit_comment)),
+        "profit" => Value::Float(t.profit),
+        "size" => Value::Float(t.size),
+        "commission" => Value::Float(t.commission),
+        "max_drawdown" => Value::Float(t.max_drawdown),
+        "max_runup" => Value::Float(t.max_runup),
+        _ => Value::Float(0.0),
+    }
+}
+
+fn open_trade_read(legs: &[OpenLeg], attr: &str, args: &[Value], mark: f64) -> Value {
+    let Some(l) = trade_index(args).and_then(|i| legs.get(i)) else {
+        return trade_default(attr);
+    };
+    match attr {
+        "entry_bar_index" => Value::Int(l.entry_bar as i64),
+        "entry_time" => Value::Int(l.entry_time),
+        "entry_price" => Value::Float(l.entry_price),
+        "entry_id" => Value::Str(Rc::clone(&l.entry_id)),
+        "entry_comment" => Value::Str(Rc::clone(&l.entry_comment)),
+        "profit" => Value::Float((mark - l.entry_price) * l.size * l.direction.sign()),
+        "size" => Value::Float(l.size),
+        "commission" => Value::Float(0.0),
+        "max_drawdown" => Value::Float(l.max_drawdown),
+        "max_runup" => Value::Float(l.max_runup),
+        _ => Value::Float(0.0),
+    }
+}
+
+/// Current mark price: the bar's close (PYNE `_mark_price`). Falls back to/// the open-leg VWAP, then 100.0, when close is unavailable/na.
 fn current_mark(env: &Env) -> f64 {
     let close = env
         .get("close")
