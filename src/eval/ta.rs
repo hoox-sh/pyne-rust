@@ -353,6 +353,37 @@ pub(crate) enum TaState {
         k: Box<TaState>,
         d: Box<TaState>,
     },
+    // ── Slice 37a: PYNE extension batch 1 ─────────────────────────────────
+    /// `ta.liquidity_score` — aligned volume / volatility / spread rings.
+    ThreeWindow {
+        a: VecDeque<f64>,
+        b: VecDeque<f64>,
+        c: VecDeque<f64>,
+    },
+    /// `ta.order_flow_imbalance` — aligned high / low / close / volume rings.
+    FourWindow {
+        a: VecDeque<f64>,
+        b: VecDeque<f64>,
+        c: VecDeque<f64>,
+        d: VecDeque<f64>,
+    },
+    /// `ta.market_condition` — chronological close ring plus the last ATR.
+    MarketCondition {
+        closes: VecDeque<f64>,
+        atr: f64,
+    },
+    /// `ta.mean_reversion_score` — close/sma warm-up counters (the period is a
+    /// gate, not a window).
+    MeanReversionScore {
+        count_c: u64,
+        count_s: u64,
+    },
+    /// `ta.rsi_divergence` — last `period + 1` samples plus the call counter
+    /// for the `i < period` warm-up gate.
+    RsiDivergence {
+        window: VecDeque<f64>,
+        count: u64,
+    },
 }
 
 /// PYNE `_rma_state_step` kernel: SMA-seeded RMA where an `na` sample before
@@ -554,6 +585,27 @@ pub(crate) const TA_MEMBERS: &[&str] = &[
     "macd_signal",
     "volume_momentum",
     "volume_thrust",
+    // slice 37a — PYNE extension batch 1 (risk, regime, microstructure)
+    "acceleration_factor",
+    "comovement",
+    "crowd_sentiment",
+    "fear_greed_index",
+    "gamma_levels",
+    "kelly_criterion",
+    "liquidity_score",
+    "market_condition",
+    "max_loss_level",
+    "mean_reversion_score",
+    "momentum_filter",
+    "order_flow_imbalance",
+    "position_sizing",
+    "profit_lock_level",
+    "risk_reward_ratio",
+    "rsi_divergence",
+    "smart_money_flow",
+    "trend_strength",
+    "voi",
+    "volatility_regime",
 ];
 
 /// Entry point. `tag` is the member name without the `ta.` prefix.
@@ -4111,6 +4163,562 @@ fn dispatch(
                 _ => Ok(Value::Na),
             }
         }
+        // ════════════════════════════════════════════════════════════════════
+        // Slice 37a — PYNE extension batch 1 (20 of the 55 missing `ta.*`
+        // names in `parity/gaps.json`). Every formula is a direct port of the
+        // PYNE 0.7.6 handler's bar-mode `_*_inc_update` path (or its scalar
+        // path when the handler is stateless). The heuristic / experimental
+        // formulas are reproduced verbatim and tagged "PYNE-parity" rather
+        // than "corrected": the requirement is the 942-name surface, not a
+        // re-derived TA library.
+        // ════════════════════════════════════════════════════════════════════
+        // `ta.acceleration_factor(momentum, period)` — PYNE-parity momentum
+        // acceleration: `(new - mean(old)) / mean(old)`, clamped to [-2, 2].
+        // State is the last `period + 1` samples; na samples are dropped from
+        // the clean window (`_acceleration_factor_inc_update`).
+        "acceleration_factor" => {
+            let name = "ta.acceleration_factor";
+            check_arity(args, 2, 2, name, span)?;
+            let period = int_any(args, 1, name, span)?;
+            if period <= 0 {
+                return Ok(Value::Float(0.0));
+            }
+            let n = period as usize;
+            let x = last_sample(&args[0]);
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(n + 1),
+            });
+            if let TaState::Window { buf } = &mut *st {
+                push_window(buf, x, n + 1);
+                if buf.len() < n + 1 {
+                    return Ok(Value::Float(0.0));
+                }
+                let clean: Vec<f64> = buf.iter().copied().filter(|v| !v.is_nan()).collect();
+                if clean.len() < 2 {
+                    return Ok(Value::Float(0.0));
+                }
+                let old = clean[..clean.len() - 1].iter().sum::<f64>() / (clean.len() - 1) as f64;
+                let new = clean[clean.len() - 1];
+                if old.abs() < 1e-10 {
+                    return Ok(Value::Float(0.0));
+                }
+                let accel = (new - old) / old;
+                return Ok(to_value(accel.clamp(-2.0, 2.0)));
+            }
+            unreachable!()
+        }
+        // `ta.comovement(series1, series2, length)` — PYNE-parity percent of
+        // bars where the two series move in the same direction; na if any
+        // window sample is na (`_comovement_inc_update`).
+        "comovement" => {
+            let name = "ta.comovement";
+            check_arity(args, 3, 3, name, span)?;
+            let period = int_any(args, 2, name, span)?;
+            if period < 1 {
+                return Ok(Value::Na);
+            }
+            let n = period as usize;
+            let a = last_sample(&args[0]);
+            let b = last_sample(&args[1]);
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(n),
+                b: VecDeque::with_capacity(n),
+            });
+            if let TaState::TwoWindow { a: wa, b: wb } = &mut *st {
+                push_window(wa, a, n);
+                push_window(wb, b, n);
+                if wa.len() < n {
+                    return Ok(Value::Na);
+                }
+                if wa.iter().chain(wb.iter()).any(|v| v.is_nan()) {
+                    return Ok(Value::Na);
+                }
+                if n <= 1 {
+                    return Ok(Value::Float(0.0));
+                }
+                let same = (1..n)
+                    .filter(|&i| (wa[i] - wa[i - 1]) * (wb[i] - wb[i - 1]) > 0.0)
+                    .count();
+                return Ok(to_value(same as f64 / (n - 1) as f64 * 100.0));
+            }
+            unreachable!()
+        }
+        // `ta.crowd_sentiment(price, volume, time agreement)` — PYNE-parity
+        // heuristic consensus score in [0, 100]; na agreement → 0.5.
+        "crowd_sentiment" => {
+            let name = "ta.crowd_sentiment";
+            check_arity(args, 3, 3, name, span)?;
+            let p = last_sample_or(&args[0], 0.5);
+            let v = last_sample_or(&args[1], 0.5);
+            let t = last_sample_or(&args[2], 0.5);
+            Ok(to_value((((p + v + t) / 3.0) * 100.0).clamp(0.0, 100.0)))
+        }
+        // `ta.fear_greed_index(rsi, vix, put_call, breadth)` — PYNE-parity
+        // heuristic psychology score in [-100, 100]; na → 50 / 2 / 1 / 0.5.
+        "fear_greed_index" => {
+            let name = "ta.fear_greed_index";
+            check_arity(args, 4, 4, name, span)?;
+            let rsi = last_sample_or(&args[0], 50.0);
+            let vix = last_sample_or(&args[1], 2.0);
+            let pc = last_sample_or(&args[2], 1.0);
+            let breadth = last_sample_or(&args[3], 0.5);
+            let rsi_fear = (rsi - 50.0) * 1.0;
+            let vix_fear = (vix - 2.0) * 10.0;
+            let pc_fear = (1.0 - pc) * 50.0;
+            let b_fear = (breadth - 0.5) * 100.0;
+            let index = (rsi_fear + vix_fear + pc_fear + b_fear) / 4.0;
+            Ok(to_value(index.clamp(-100.0, 100.0)))
+        }
+        // `ta.gamma_levels(volatility, current_price, period)` — PYNE-parity
+        // `[price + price*vol*sqrt(period), price - price*vol*sqrt(period)]`.
+        "gamma_levels" => {
+            let name = "ta.gamma_levels";
+            check_arity(args, 3, 3, name, span)?;
+            let vol = scalar_or(&args[0], 0.02);
+            let price = scalar_or(&args[1], 100.0);
+            let period = int_any(args, 2, name, span)?;
+            let distance = price * vol * (period as f64).sqrt();
+            Ok(pair(price + distance, price - distance))
+        }
+        // `ta.kelly_criterion(win_rate, avg_win, avg_loss)` — PYNE-parity Kelly
+        // fraction `(p*b - (1-p)*a) / b`, floored at 0.
+        "kelly_criterion" => {
+            let name = "ta.kelly_criterion";
+            check_arity(args, 3, 3, name, span)?;
+            let win_rate = scalar_or(&args[0], 0.5).clamp(0.0, 1.0);
+            let avg_win = scalar_or(&args[1], 1.0);
+            let avg_loss = scalar_or(&args[2], 1.0);
+            if avg_win.abs() < 1e-10 {
+                return Ok(Value::Float(0.0));
+            }
+            let kelly = (win_rate * avg_win - (1.0 - win_rate) * avg_loss) / avg_win;
+            Ok(to_value(kelly.max(0.0)))
+        }
+        // `ta.liquidity_score(volume, volatility, spread, period)` — PYNE-parity
+        // heuristic 0.4/0.3/0.3 mix; averages divide by `period` even when some
+        // samples are na (`_liquidity_score_inc_update`).
+        "liquidity_score" => {
+            let name = "ta.liquidity_score";
+            check_arity(args, 4, 4, name, span)?;
+            let period = int_any(args, 3, name, span)?;
+            if period <= 0 {
+                return Ok(Value::Float(50.0));
+            }
+            let n = period as usize;
+            let volume = last_sample(&args[0]);
+            let volatility = last_sample(&args[1]);
+            let spread = last_sample(&args[2]);
+            let mut st = env.ta_state(key, || TaState::ThreeWindow {
+                a: VecDeque::with_capacity(n),
+                b: VecDeque::with_capacity(n),
+                c: VecDeque::with_capacity(n),
+            });
+            if let TaState::ThreeWindow {
+                a: wv,
+                b: wvol,
+                c: wsp,
+            } = &mut *st
+            {
+                push_window(wv, volume, n);
+                push_window(wvol, volatility, n);
+                push_window(wsp, spread, n);
+                if wv.len() < n || wvol.len() < n || wsp.len() < n {
+                    return Ok(Value::Float(50.0));
+                }
+                let denom = n as f64;
+                let vol_avg = wv.iter().copied().filter(|v| !v.is_nan()).sum::<f64>() / denom;
+                let vol_score = (vol_avg / 100.0).min(100.0);
+                let volatility_avg =
+                    wvol.iter().copied().filter(|v| !v.is_nan()).sum::<f64>() / denom;
+                let volatility_score = (100.0 - volatility_avg * 50.0).max(0.0);
+                let spread_avg = wsp.iter().copied().filter(|v| !v.is_nan()).sum::<f64>() / denom;
+                let spread_score = (100.0 - spread_avg * 100.0).max(0.0);
+                let liquidity = vol_score * 0.4 + volatility_score * 0.3 + spread_score * 0.3;
+                return Ok(to_value(liquidity.clamp(0.0, 100.0)));
+            }
+            unreachable!()
+        }
+        // `ta.market_condition(close, atr, sma_period, stdev_period)` —
+        // PYNE-parity regime classifier (`_market_condition_inc_update`):
+        // volatile when stdev > atr*1.5, else trend up/down vs the SMA when
+        // atr > 0.5, else ranging.
+        "market_condition" => {
+            let name = "ta.market_condition";
+            check_arity(args, 4, 4, name, span)?;
+            let sma_period = int_any(args, 2, name, span)?;
+            let stdev_period = int_any(args, 3, name, span)?;
+            if sma_period <= 0 || stdev_period <= 0 {
+                return Ok(str_value("ranging"));
+            }
+            let win = sma_period.max(stdev_period) as usize;
+            let close = last_sample(&args[0]);
+            let atr = last_sample(&args[1]);
+            let mut st = env.ta_state(key, || TaState::MarketCondition {
+                closes: VecDeque::with_capacity(win),
+                atr: f64::NAN,
+            });
+            if let TaState::MarketCondition {
+                closes,
+                atr: last_atr,
+            } = &mut *st
+            {
+                push_window(closes, close, win);
+                *last_atr = atr;
+                if closes.len() < win {
+                    return Ok(str_value("ranging"));
+                }
+                let c_last = closes[closes.len() - 1];
+                let current_close = if c_last.is_nan() { 0.0 } else { c_last };
+                let current_atr = if atr.is_nan() { 1.0 } else { atr };
+                let current_sma =
+                    pyne_sma_last(closes, sma_period as usize).unwrap_or(current_close);
+                let stdev_val = pyne_stdev_last(closes, stdev_period as usize);
+                let mut out = if current_close > current_sma && current_atr > 0.5 {
+                    "trending_up"
+                } else if current_close < current_sma && current_atr > 0.5 {
+                    "trending_down"
+                } else {
+                    "ranging"
+                };
+                if let Some(sd) = stdev_val {
+                    if sd != 0.0 && sd > current_atr * 1.5 {
+                        out = "volatile";
+                    }
+                }
+                return Ok(str_value(out));
+            }
+            unreachable!()
+        }
+        // `ta.max_loss_level(entry, account, max_loss_pct)` — PYNE-parity
+        // stop price for a fixed account-percent loss.
+        "max_loss_level" => {
+            let name = "ta.max_loss_level";
+            check_arity(args, 3, 3, name, span)?;
+            let entry = scalar_or(&args[0], 100.0);
+            let account = scalar_or(&args[1], 10000.0);
+            let max_loss_pct = scalar_or(&args[2], 1.0);
+            let max_loss_amount = account * (max_loss_pct / 100.0);
+            if entry > 0.0 {
+                let shares = account / entry;
+                let stop = if shares > 0.0 {
+                    entry - max_loss_amount / shares
+                } else {
+                    0.0
+                };
+                Ok(to_value(stop.max(0.0)))
+            } else {
+                Ok(Value::Float(0.0))
+            }
+        }
+        // `ta.mean_reversion_score(close, sma, stdev, period)` — PYNE-parity
+        // `min(100, |close - sma| / stdev * 20)`; the period is a warm-up gate
+        // on the close/sma call counters, not a window.
+        "mean_reversion_score" => {
+            let name = "ta.mean_reversion_score";
+            check_arity(args, 4, 4, name, span)?;
+            let period = int_any(args, 3, name, span)?;
+            if period <= 0 {
+                return Ok(Value::Float(50.0));
+            }
+            let n = period as u64;
+            let c_last = last_sample(&args[0]);
+            let s_last = last_sample(&args[1]);
+            let sd_last = last_sample(&args[2]);
+            let mut st = env.ta_state(key, || TaState::MeanReversionScore {
+                count_c: 0,
+                count_s: 0,
+            });
+            if let TaState::MeanReversionScore { count_c, count_s } = &mut *st {
+                *count_c += 1;
+                *count_s += 1;
+                if *count_c < n || *count_s < n {
+                    return Ok(Value::Float(50.0));
+                }
+                let c = if c_last.is_nan() { 100.0 } else { c_last };
+                let s = if s_last.is_nan() { 100.0 } else { s_last };
+                let sd = if sd_last.is_nan() { 1.0 } else { sd_last };
+                if sd == 0.0 {
+                    return Ok(Value::Float(50.0));
+                }
+                let distance = (c - s).abs() / sd;
+                // PYNE `max(0, min(100, score))`: Python's `min` keeps 100 on a
+                // NaN score, while Rust `f64::clamp` would return NaN. Keep the
+                // PYNE result explicitly.
+                let score = distance * 20.0;
+                let score = if score.is_nan() {
+                    100.0
+                } else {
+                    score.clamp(0.0, 100.0)
+                };
+                return Ok(to_value(score));
+            }
+            unreachable!()
+        }
+        // `ta.momentum_filter(momentum, volume, period)` — PYNE-parity
+        // volume-weighted momentum; `vol_sum` includes numeric volumes even
+        // when the paired momentum is na (`_momentum_filter_inc_update`).
+        "momentum_filter" => {
+            let name = "ta.momentum_filter";
+            check_arity(args, 3, 3, name, span)?;
+            let period = int_any(args, 2, name, span)?;
+            if period <= 0 {
+                return Ok(Value::Float(0.0));
+            }
+            let n = period as usize;
+            let m = last_sample(&args[0]);
+            let v = last_sample(&args[1]);
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(n),
+                b: VecDeque::with_capacity(n),
+            });
+            if let TaState::TwoWindow { a: wm, b: wv } = &mut *st {
+                push_window(wm, m, n);
+                push_window(wv, v, n);
+                if wm.len() < n || wv.len() < n {
+                    return Ok(Value::Float(0.0));
+                }
+                let vol_sum: f64 = wv.iter().copied().filter(|x| !x.is_nan()).sum();
+                let mut num = 0.0;
+                let mut pairs = 0usize;
+                for (&m, &v) in wm.iter().zip(wv.iter()) {
+                    if !m.is_nan() && !v.is_nan() {
+                        num += m * v;
+                        pairs += 1;
+                    }
+                }
+                if pairs == 0 || vol_sum == 0.0 {
+                    return Ok(Value::Float(0.0));
+                }
+                return Ok(to_value(num / vol_sum));
+            }
+            unreachable!()
+        }
+        // `ta.order_flow_imbalance(high, low, close, volume, period)` —
+        // PYNE-parity signed volume: close above the bar midpoint is buy
+        // volume, otherwise sell; zero-range bars are skipped.
+        "order_flow_imbalance" => {
+            let name = "ta.order_flow_imbalance";
+            check_arity(args, 5, 5, name, span)?;
+            let period = int_any(args, 4, name, span)?;
+            if period <= 0 {
+                return Ok(Value::Float(0.0));
+            }
+            let n = period as usize;
+            let h = last_sample(&args[0]);
+            let l = last_sample(&args[1]);
+            let c = last_sample(&args[2]);
+            let v = last_sample(&args[3]);
+            let mut st = env.ta_state(key, || TaState::FourWindow {
+                a: VecDeque::with_capacity(n),
+                b: VecDeque::with_capacity(n),
+                c: VecDeque::with_capacity(n),
+                d: VecDeque::with_capacity(n),
+            });
+            if let TaState::FourWindow {
+                a: wh,
+                b: wl,
+                c: wc,
+                d: wv,
+            } = &mut *st
+            {
+                push_window(wh, h, n);
+                push_window(wl, l, n);
+                push_window(wc, c, n);
+                push_window(wv, v, n);
+                if wh.len() < n || wl.len() < n {
+                    return Ok(Value::Float(0.0));
+                }
+                let mut buy = 0.0;
+                let mut sell = 0.0;
+                for ((&h, &l), (&c, &v)) in wh.iter().zip(wl.iter()).zip(wc.iter().zip(wv.iter())) {
+                    let h = if h.is_nan() { 0.0 } else { h };
+                    let l = if l.is_nan() { 0.0 } else { l };
+                    let c = if c.is_nan() { 0.0 } else { c };
+                    let v = if v.is_nan() { 0.0 } else { v };
+                    if h > l {
+                        let mid = (h + l) / 2.0;
+                        if c > mid {
+                            buy += v;
+                        } else {
+                            sell += v;
+                        }
+                    }
+                }
+                let total = buy + sell;
+                if total == 0.0 {
+                    return Ok(Value::Float(0.0));
+                }
+                return Ok(to_value((buy - sell) / total));
+            }
+            unreachable!()
+        }
+        // `ta.position_sizing(account, risk_pct, entry, stop)` — PYNE-parity
+        // units = account * risk% / |entry - stop|, floored at 0.
+        "position_sizing" => {
+            let name = "ta.position_sizing";
+            check_arity(args, 4, 4, name, span)?;
+            let account = scalar_or(&args[0], 10000.0);
+            let risk_pct = scalar_or(&args[1], 0.01);
+            let entry = scalar_or(&args[2], 100.0);
+            let stop = scalar_or(&args[3], 95.0);
+            let risk_amount = account * (risk_pct / 100.0);
+            let stop_distance = entry - stop;
+            if stop_distance.abs() < 1e-10 {
+                return Ok(Value::Float(0.0));
+            }
+            Ok(to_value((risk_amount / stop_distance.abs()).max(0.0)))
+        }
+        // `ta.profit_lock_level(entry, current, trail_pct, direction)` —
+        // PYNE-parity dynamic trailing stop; long floors at `entry*0.9`, short
+        // caps at `entry*1.1`.
+        "profit_lock_level" => {
+            let name = "ta.profit_lock_level";
+            check_arity(args, 4, 4, name, span)?;
+            let entry = scalar_or(&args[0], 100.0);
+            let current = scalar_or(&args[1], 100.0);
+            let trail_pct = scalar_or(&args[2], 0.05).clamp(0.0, 1.0);
+            let direction = scalar_or(&args[3], 1.0);
+            let stop = if direction > 0.0 {
+                (current - current * trail_pct).max(entry * 0.9)
+            } else {
+                (current + current * trail_pct).min(entry * 1.1)
+            };
+            Ok(to_value(stop))
+        }
+        // `ta.risk_reward_ratio(entry, stop, target)` — PYNE-parity
+        // `(target - entry) / (entry - stop)`; na when risk is ~0.
+        "risk_reward_ratio" => {
+            let name = "ta.risk_reward_ratio";
+            check_arity(args, 3, 3, name, span)?;
+            let entry = scalar_or(&args[0], 0.0);
+            let stop = scalar_or(&args[1], 0.0);
+            let target = scalar_or(&args[2], 0.0);
+            let risk = entry - stop;
+            if risk.abs() < 1e-10 {
+                return Ok(Value::Na);
+            }
+            Ok(to_value((target - entry) / risk))
+        }
+        // `ta.rsi_divergence(rsi_series, period)` — PYNE-parity last-(period+1)
+        // min/max scaled to [-1, 1]; 0.0 during warm-up / on na / on a flat
+        // range (`_rsi_divergence_inc_update`).
+        "rsi_divergence" => {
+            let name = "ta.rsi_divergence";
+            check_arity(args, 2, 2, name, span)?;
+            let period = int_any(args, 1, name, span)?;
+            if period < 1 {
+                return Ok(Value::Float(0.0));
+            }
+            let n = period as usize;
+            let x = last_sample(&args[0]);
+            let mut st = env.ta_state(key, || TaState::RsiDivergence {
+                window: VecDeque::with_capacity(n + 1),
+                count: 0,
+            });
+            if let TaState::RsiDivergence { window, count } = &mut *st {
+                push_window(window, x, n + 1);
+                *count += 1;
+                if *count <= period as u64 {
+                    return Ok(Value::Float(0.0));
+                }
+                let vals: Vec<f64> = window.iter().copied().filter(|v| !v.is_nan()).collect();
+                if vals.len() < 2 || x.is_nan() {
+                    return Ok(Value::Float(0.0));
+                }
+                let lo = vals.iter().copied().fold(f64::INFINITY, f64::min);
+                let hi = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let range = hi - lo;
+                let div = if range > 0.0 {
+                    (x - lo) / range * 2.0 - 1.0
+                } else {
+                    0.0
+                };
+                return Ok(to_value(div));
+            }
+            unreachable!()
+        }
+        // `ta.smart_money_flow(price_change, volume, time_high, time_low)` —
+        // PYNE-parity heuristic signed flow scaled by volume/5000.
+        "smart_money_flow" => {
+            let name = "ta.smart_money_flow";
+            check_arity(args, 4, 4, name, span)?;
+            let price_change = last_sample_or(&args[0], 0.0);
+            let volume = last_sample_or(&args[1], 1000.0);
+            let time_high = last_sample_or(&args[2], 10.0);
+            let time_low = last_sample_or(&args[3], 10.0);
+            let vol_factor = (volume / 5000.0).min(1.0);
+            let flow = if price_change > 0.0 && time_high < time_low {
+                vol_factor * 0.8
+            } else if price_change < 0.0 && time_low < time_high {
+                -vol_factor * 0.8
+            } else {
+                0.0
+            };
+            Ok(to_value(flow.clamp(-1.0, 1.0)))
+        }
+        // `ta.trend_strength(unused, adx, rsi)` — PYNE-parity blend of ADX and
+        // RSI extremeness; the first argument is ignored by the source handler.
+        "trend_strength" => {
+            let name = "ta.trend_strength";
+            check_arity(args, 3, 3, name, span)?;
+            let adx = scalar_or(&args[1], 20.0);
+            let rsi = scalar_or(&args[2], 50.0);
+            let adx_normalized = adx.clamp(0.0, 100.0);
+            let rsi_extremeness = (rsi - 50.0).abs() / 50.0;
+            let strength = adx_normalized * 0.6 + rsi_extremeness * 40.0;
+            Ok(to_value(strength.clamp(0.0, 100.0)))
+        }
+        // `ta.voi(buy_volume, sell_volume)` — PYNE-parity volume imbalance in
+        // [-1, 1]; zero total → 0.
+        "voi" => {
+            let name = "ta.voi";
+            check_arity(args, 2, 2, name, span)?;
+            let buy = scalar_or(&args[0], 0.0);
+            let sell = scalar_or(&args[1], 0.0);
+            let total = buy + sell;
+            if total == 0.0 {
+                return Ok(Value::Float(0.0));
+            }
+            Ok(to_value((buy - sell) / total))
+        }
+        // `ta.volatility_regime(atr_series, period)` — PYNE-parity classifier
+        // over the last `period` ATR samples (`_volatility_regime_inc_update`).
+        "volatility_regime" => {
+            let name = "ta.volatility_regime";
+            check_arity(args, 2, 2, name, span)?;
+            let period = int_any(args, 1, name, span)?;
+            if period < 1 {
+                return Ok(str_value("medium"));
+            }
+            let n = period as usize;
+            let atr = last_sample(&args[0]);
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(n),
+            });
+            if let TaState::Window { buf } = &mut *st {
+                push_window(buf, atr, n);
+                if buf.len() < n {
+                    return Ok(str_value("medium"));
+                }
+                let recent: Vec<f64> = buf.iter().copied().filter(|v| !v.is_nan()).collect();
+                if recent.is_empty() {
+                    return Ok(str_value("medium"));
+                }
+                let current = recent[recent.len() - 1];
+                let avg = recent.iter().sum::<f64>() / recent.len() as f64;
+                let out = if current < avg * 0.5 {
+                    "low"
+                } else if current > avg * 2.0 {
+                    "extreme"
+                } else if current > avg * 1.3 {
+                    "high"
+                } else {
+                    "medium"
+                };
+                return Ok(str_value(out));
+            }
+            unreachable!()
+        }
         other => Err(EvalError::at(
             span,
             format!(
@@ -4183,6 +4791,80 @@ fn numeric_vec(v: &Value) -> Vec<f64> {
         Value::Array(items) => items.borrow().iter().map(src_val).collect(),
         other => vec![src_val(other)],
     }
+}
+
+/// Last sample of a series-like argument (PYNE `_series_last`): the current
+/// value of a `Series`, the last element of a Pine array, or the scalar.
+fn last_sample(v: &Value) -> f64 {
+    match v {
+        Value::Array(items) => items.borrow().last().map(src_val).unwrap_or(f64::NAN),
+        other => src_val(other),
+    }
+}
+
+/// `last_sample`, with `default` for na (PYNE's `isinstance(..., (int, float))`
+/// fallback when a bar sample is missing).
+fn last_sample_or(v: &Value, default: f64) -> f64 {
+    let f = last_sample(v);
+    if f.is_nan() {
+        default
+    } else {
+        f
+    }
+}
+
+/// Scalar argument, with `default` for na / non-numeric (PYNE's direct
+/// `isinstance(args[i], (int, float))` fallback).
+fn scalar_or(v: &Value, default: f64) -> f64 {
+    let f = src_val(v);
+    if f.is_nan() {
+        default
+    } else {
+        f
+    }
+}
+
+/// Integral argument at `idx` (any sign), or a spanned error when the value is
+/// not integral. PYNE `_expect_int` accepts negative periods; the handlers then
+/// treat `<= 0` as their documented default.
+fn int_any(args: &[Value], idx: usize, name: &str, span: Span) -> Result<i64, EvalError> {
+    match args.get(idx).and_then(period_value) {
+        Some(i) => Ok(i),
+        None => Err(EvalError::at(
+            span,
+            format!("`{name}` argument #{} must be an integer", idx + 1),
+        )),
+    }
+}
+
+/// PYNE `_sma` last value over a chronological window: `None` while the window
+/// is short; a NaN sample propagates (PYNE's `any(value is None)` check does not
+/// catch NaN).
+fn pyne_sma_last(window: &VecDeque<f64>, period: usize) -> Option<f64> {
+    if period == 0 || window.len() < period {
+        return None;
+    }
+    Some(window.iter().skip(window.len() - period).sum::<f64>() / period as f64)
+}
+
+/// PYNE `_stdev` (population, ddof=0) over the last `period` samples: `None`
+/// when the window is short, `period <= 1`, or any sample is na.
+fn pyne_stdev_last(window: &VecDeque<f64>, period: usize) -> Option<f64> {
+    if period <= 1 || window.len() < period {
+        return None;
+    }
+    let vals: Vec<f64> = window.iter().skip(window.len() - period).copied().collect();
+    if vals.iter().any(|v| v.is_nan()) {
+        return None;
+    }
+    let mean = vals.iter().sum::<f64>() / period as f64;
+    let var = vals.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / period as f64;
+    Some(var.sqrt())
+}
+
+/// Static-string result for the regime classifiers.
+fn str_value(s: &'static str) -> Value {
+    Value::Str(crate::eval::builtins::intern_const(s))
 }
 
 /// Strict rolling sum: NaN while the window is short or holds any na.
