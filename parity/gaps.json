@@ -3,11 +3,11 @@
  "pyne_version": "0.7.6",
  "registry": "parity/pyne-builtins-0.7.6.txt",
  "totals": {
-  "implemented": 562,
+  "implemented": 606,
   "stub": 0,
   "host_dependent": 25,
-  "out_of_scope": 73,
-  "missing": 282,
+  "out_of_scope": 61,
+  "missing": 250,
   "total": 942
  },
  "builtins": [
@@ -194,8 +194,8 @@
   {
    "name": "array.binary_search",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 24,
    "corpus_occurrences": 30,
@@ -204,8 +204,8 @@
   {
    "name": "array.binary_search_leftmost",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 22,
    "corpus_occurrences": 32,
@@ -234,8 +234,8 @@
   {
    "name": "array.concat",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 34,
    "corpus_occurrences": 60,
@@ -274,8 +274,8 @@
   {
    "name": "array.fill",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 55,
    "corpus_occurrences": 122,
@@ -284,8 +284,8 @@
   {
    "name": "array.first",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 34,
    "corpus_occurrences": 53,
@@ -314,8 +314,8 @@
   {
    "name": "array.includes",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 58,
    "corpus_occurrences": 113,
@@ -324,8 +324,8 @@
   {
    "name": "array.indexof",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 94,
    "corpus_occurrences": 187,
@@ -354,8 +354,8 @@
   {
    "name": "array.last",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 46,
    "corpus_occurrences": 51,
@@ -364,8 +364,8 @@
   {
    "name": "array.lastindexof",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 23,
    "corpus_occurrences": 31,
@@ -654,8 +654,8 @@
   {
    "name": "array.percentile_linear_interpolation",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 33,
    "corpus_occurrences": 50,
@@ -674,8 +674,8 @@
   {
    "name": "array.percentrank",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 25,
    "corpus_occurrences": 54,
@@ -704,8 +704,8 @@
   {
    "name": "array.range",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 24,
    "corpus_occurrences": 29,
@@ -724,8 +724,8 @@
   {
    "name": "array.reverse",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 22,
    "corpus_occurrences": 35,
@@ -764,8 +764,8 @@
   {
    "name": "array.slice",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 71,
    "corpus_occurrences": 127,
@@ -784,8 +784,8 @@
   {
    "name": "array.sort",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P1",
    "corpus_files": 182,
    "corpus_occurrences": 201,
@@ -794,8 +794,8 @@
   {
    "name": "array.sort_indices",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 22,
    "corpus_occurrences": 34,
@@ -844,8 +844,8 @@
   {
    "name": "array.variance",
    "namespace": "array",
-   "status": "missing",
-   "phase": 4,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 18,
    "corpus_occurrences": 27,
@@ -894,12 +894,12 @@
   {
    "name": "atr_stop",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P2",
    "corpus_files": 6,
    "corpus_occurrences": 21,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 33c); IR lowering pending"
   },
   {
    "name": "avg",
@@ -1814,12 +1814,12 @@
   {
    "name": "cumulative_delta",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 33c); IR lowering pending"
   },
   {
    "name": "dayofmonth",
@@ -1904,12 +1904,12 @@
   {
    "name": "double_top_bottom",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 33c); IR lowering pending"
   },
   {
    "name": "dpo",
@@ -1984,12 +1984,12 @@
   {
    "name": "engulfing",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P2",
    "corpus_files": 67,
    "corpus_occurrences": 166,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 33c); IR lowering pending"
   },
   {
    "name": "exp",
@@ -2164,12 +2164,12 @@
   {
    "name": "fractal",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P2",
    "corpus_files": 89,
    "corpus_occurrences": 244,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 33c); IR lowering pending"
   },
   {
    "name": "gamma_levels",
@@ -2184,12 +2184,12 @@
   {
    "name": "gap_detector",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 33c); IR lowering pending"
   },
   {
    "name": "garman_klass",
@@ -2214,12 +2214,12 @@
   {
    "name": "hammer",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P2",
    "corpus_files": 55,
    "corpus_occurrences": 200,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 33c); IR lowering pending"
   },
   {
    "name": "heikinashi",
@@ -2474,12 +2474,12 @@
   {
    "name": "inside_bar_pattern",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 33c); IR lowering pending"
   },
   {
    "name": "int",
@@ -4564,12 +4564,12 @@
   {
    "name": "momentum_divergence",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 33c); IR lowering pending"
   },
   {
    "name": "momentum_filter",
@@ -5414,12 +5414,12 @@
   {
    "name": "rsi_divergence",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P2",
    "corpus_files": 2,
    "corpus_occurrences": 5,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 33c); IR lowering pending"
   },
   {
    "name": "rsi_oversold_overbought",
@@ -5594,12 +5594,12 @@
   {
    "name": "stoch_smooth",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P2",
    "corpus_files": 8,
    "corpus_occurrences": 17,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 33c); IR lowering pending"
   },
   {
    "name": "stochrsi",
@@ -6904,8 +6904,8 @@
   {
    "name": "ta.apo",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -6934,8 +6934,8 @@
   {
    "name": "ta.atr_normalized",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -6974,8 +6974,8 @@
   {
    "name": "ta.bb_pct",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -6994,8 +6994,8 @@
   {
    "name": "ta.beta",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -7224,8 +7224,8 @@
   {
    "name": "ta.donchian",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -7304,8 +7304,8 @@
   {
    "name": "ta.emv",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -7384,8 +7384,8 @@
   {
    "name": "ta.garman_klass",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -7444,8 +7444,8 @@
   {
    "name": "ta.ichimoku",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P2",
    "corpus_files": 1,
    "corpus_occurrences": 1,
@@ -7534,8 +7534,8 @@
   {
    "name": "ta.klinger",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -7554,8 +7554,8 @@
   {
    "name": "ta.kurtosis",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -7814,8 +7814,8 @@
   {
    "name": "ta.parkinson",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -7954,8 +7954,8 @@
   {
    "name": "ta.r_squared",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -8094,8 +8094,8 @@
   {
    "name": "ta.skewness",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -8114,8 +8114,8 @@
   {
    "name": "ta.sma_weighted",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -8174,8 +8174,8 @@
   {
    "name": "ta.stochrsi",
    "namespace": "ta",
-   "status": "missing",
-   "phase": 2,
+   "status": "implemented",
+   "phase": null,
    "priority": "P3",
    "corpus_files": 0,
    "corpus_occurrences": 0,
@@ -9424,12 +9424,12 @@
   {
    "name": "zigzag",
    "namespace": "<bare>",
-   "status": "out_of_scope",
+   "status": "implemented",
    "phase": null,
-   "priority": "-",
+   "priority": "P1",
    "corpus_files": 130,
    "corpus_occurrences": 1457,
-   "note": "v3/v4-era bare alias of a namespaced builtin; engine requires Pine v6 namespaced calls"
+   "note": "interpreter-only (slice 33c); IR lowering pending"
   }
  ]
 }

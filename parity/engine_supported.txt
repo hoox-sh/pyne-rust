@@ -3,9 +3,12 @@
 #   implemented - resolves and computes (or records) correctly
 #   stub         - resolves, but is a deliberate stub (returns na / hard error); see PARITY.md
 # NOTE: bare legacy indicators ao/apo/aroon/bb_pct/cmo/dev (slice 31b),
-# dpo/emv/stochrsi/uo/kst/klinger (slice 31d) and donchian/ichimoku/cmf/
+# dpo/emv/stochrsi/uo/kst/klinger (slice 31d), donchian/ichimoku/cmf/
 # garman_klass/parkinson/atr_normalized/sma_weighted/beta/r_squared/kurtosis/
-# skewness/expected_value (slice 32b) resolve in the interpreter only;
+# skewness/expected_value (slice 32b) and stoch_smooth/rsi_divergence/
+# momentum_divergence/fractal/zigzag/engulfing/hammer/inside_bar_pattern/
+# double_top_bottom/gap_detector/cumulative_delta/atr_stop (slice 33c) resolve
+# in the interpreter only;
 # the IR (src/ir/**) does not lower legacy.* tags yet (unknown-function error).
 # Maintained by hand; scripts/parity_manifest.py --check verifies consistency with
 # parity/pyne-builtins-0.7.6.txt and parity/gaps.json.
@@ -19,13 +22,22 @@ ao	implemented	interpreter-only (slice 31b); IR lowering pending
 apo	implemented	interpreter-only (slice 31b); IR lowering pending
 aroon	implemented	interpreter-only (slice 31b); IR lowering pending
 array.avg	implemented
+array.binary_search	implemented
+array.binary_search_leftmost	implemented
 array.clear	implemented
+array.concat	implemented
 array.copy	implemented
 array.covariance	implemented
+array.fill	implemented
+array.first	implemented
 array.from	implemented
 array.get	implemented
+array.includes	implemented
+array.indexof	implemented
 array.insert	implemented
 array.join	implemented
+array.last	implemented
+array.lastindexof	implemented
 array.max	implemented
 array.median	implemented
 array.min	implemented
@@ -41,19 +53,28 @@ array.newcolor	implemented
 array.newfloat	implemented
 array.newint	implemented
 array.newstring	implemented
+array.percentile_linear_interpolation	implemented
+array.percentrank	implemented
 array.pop	implemented
 array.push	implemented
+array.range	implemented
 array.remove	implemented
+array.reverse	implemented
 array.set	implemented
 array.shift	implemented
 array.size	implemented
+array.slice	implemented
+array.sort	implemented
+array.sort_indices	implemented
 array.stdev	implemented
 array.sum	implemented
 array.unshift	implemented
+array.variance	implemented
 asin	implemented
 atan	implemented
 atr	implemented
 atr_normalized	implemented	interpreter-only (slice 32b); IR lowering pending
+atr_stop	implemented	interpreter-only (slice 33c); IR lowering pending
 avg	implemented
 barcolor	implemented
 barssince	implemented
@@ -101,6 +122,7 @@ cross	implemented
 crossover	implemented
 crossunder	implemented
 cum	implemented
+cumulative_delta	implemented	interpreter-only (slice 33c); IR lowering pending
 dayofmonth	implemented
 dayofweek	implemented
 dayofyear	implemented
@@ -108,16 +130,21 @@ dema	implemented
 dev	implemented	interpreter-only (slice 31b); IR lowering pending
 dmi	implemented
 donchian	implemented	interpreter-only (slice 32b); IR lowering pending
+double_top_bottom	implemented	interpreter-only (slice 33c); IR lowering pending
 dpo	implemented	interpreter-only (slice 31d); IR lowering pending
 ema	implemented
 emv	implemented	interpreter-only (slice 31d); IR lowering pending
+engulfing	implemented	interpreter-only (slice 33c); IR lowering pending
 exp	implemented
 expected_value	implemented	interpreter-only (slice 32b); IR lowering pending
 falling	implemented
 fill	implemented
 float	implemented
 floor	implemented
+fractal	implemented	interpreter-only (slice 33c); IR lowering pending
+gap_detector	implemented	interpreter-only (slice 33c); IR lowering pending
 garman_klass	implemented	interpreter-only (slice 32b); IR lowering pending
+hammer	implemented	interpreter-only (slice 33c); IR lowering pending
 heikinashi	implemented
 highest	implemented
 highestbars	implemented
@@ -142,6 +169,7 @@ input.symbol	implemented
 input.text_area	implemented
 input.time	implemented
 input.timeframe	implemented
+inside_bar_pattern	implemented	interpreter-only (slice 33c); IR lowering pending
 int	implemented
 kagi	implemented
 kama	implemented
@@ -237,6 +265,7 @@ min	implemented
 minute	implemented
 mode	implemented
 mom	implemented
+momentum_divergence	implemented	interpreter-only (slice 33c); IR lowering pending
 month	implemented
 na	implemented
 nvi	implemented
@@ -292,6 +321,7 @@ roc	implemented
 round	implemented
 round_to_mintick	implemented
 rsi	implemented
+rsi_divergence	implemented	interpreter-only (slice 33c); IR lowering pending
 runtime.error	implemented
 sar	implemented
 second	implemented
@@ -305,6 +335,7 @@ sma_weighted	implemented	interpreter-only (slice 32b); IR lowering pending
 sqrt	implemented
 stdev	implemented
 stoch	implemented
+stoch_smooth	implemented	interpreter-only (slice 33c); IR lowering pending
 stochrsi	implemented	interpreter-only (slice 31d); IR lowering pending
 str.contains	implemented
 str.endswith	implemented
@@ -427,11 +458,15 @@ ta.accdist	implemented
 ta.adx	implemented
 ta.alma	implemented
 ta.ao	implemented
+ta.apo	implemented
 ta.aroon	implemented
 ta.atr	implemented
+ta.atr_normalized	implemented
 ta.barssince	implemented
 ta.bb	implemented
+ta.bb_pct	implemented
 ta.bbw	implemented
+ta.beta	implemented
 ta.cci	implemented
 ta.change	implemented
 ta.cmf	implemented
@@ -445,17 +480,23 @@ ta.cum	implemented
 ta.dema	implemented
 ta.dev	implemented
 ta.dmi	implemented
+ta.donchian	implemented
 ta.dpo	implemented
 ta.ema	implemented
+ta.emv	implemented
 ta.falling	implemented
+ta.garman_klass	implemented
 ta.highest	implemented
 ta.highestbars	implemented
 ta.hma	implemented
+ta.ichimoku	implemented
 ta.iii	implemented
 ta.kama	implemented
 ta.kc	implemented
 ta.kcw	implemented
+ta.klinger	implemented
 ta.kst	implemented
+ta.kurtosis	implemented
 ta.linreg	implemented
 ta.lowest	implemented
 ta.lowestbars	implemented
@@ -468,6 +509,7 @@ ta.mode	implemented
 ta.mom	implemented
 ta.nvi	implemented
 ta.obv	implemented
+ta.parkinson	implemented
 ta.percentile_linear_interpolation	implemented
 ta.percentile_nearest_rank	implemented
 ta.percentrank	implemented
@@ -476,6 +518,7 @@ ta.pivothigh	implemented
 ta.pivotlow	implemented
 ta.pvi	implemented
 ta.pvt	implemented
+ta.r_squared	implemented
 ta.range	implemented
 ta.rci	implemented
 ta.rising	implemented
@@ -483,9 +526,12 @@ ta.rma	implemented
 ta.roc	implemented
 ta.rsi	implemented
 ta.sar	implemented
+ta.skewness	implemented
 ta.sma	implemented
+ta.sma_weighted	implemented
 ta.stdev	implemented
 ta.stoch	implemented
+ta.stochrsi	implemented
 ta.sum	implemented
 ta.supertrend	implemented
 ta.swma	implemented
@@ -571,3 +617,4 @@ wma	implemented
 wpr	implemented
 wvad	implemented
 year	implemented
+zigzag	implemented	interpreter-only (slice 33c); IR lowering pending
