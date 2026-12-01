@@ -125,6 +125,10 @@ fn show(v: &Value) -> String {
         Value::Na => "na".to_string(),
         Value::Function(f) => format!("function:{}", f.name),
         Value::Array(items) => format!("array:{} items", items.borrow().len()),
+        Value::Matrix(m) => {
+            let m = m.borrow();
+            format!("matrix:{}x{}", m.rows(), m.cols())
+        }
         Value::Namespace(ns) => format!("namespace:{ns}"),
         Value::Builtin(tag) => format!("builtin:{tag}"),
         Value::Type(t) => format!("type:{}", t.name),

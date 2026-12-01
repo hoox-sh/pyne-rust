@@ -1597,6 +1597,24 @@ impl<'m> Vm<'m> {
                             }
                             }
                         }
+                        Value::Matrix(m) => {
+                            match crate::eval::matrix::member_tag(attr) {
+                                Some(tag) => stack.push(Value::BoundBuiltin(std::rc::Rc::new(
+                                    crate::eval::BoundBuiltinDef {
+                                        receiver: Value::Matrix(m.clone()),
+                                        name: tag,
+                                    },
+                                ))),
+                                None => {
+                                    return Err(EvalError {
+                                        message: format!(
+                                            "no method or property `{attr}` on matrix (try matrix.* functions)"
+                                        ),
+                                        span: Some(span),
+                                    })
+                                }
+                            }
+                        }
                         Value::Int(_)
                         | Value::Float(_)
                         | Value::Bool(_)

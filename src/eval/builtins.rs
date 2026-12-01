@@ -381,6 +381,11 @@ fn str_of_value(v: &Value) -> String {
             let inner: Vec<String> = items.borrow().iter().map(str_of_value).collect();
             format!("[{}]", inner.join(", "))
         }
+        // PYNE `Matrix.__repr__`.
+        Value::Matrix(m) => {
+            let m = m.borrow();
+            format!("matrix({}x{})", m.rows(), m.cols())
+        }
         Value::Series(sr) => crate::ast::py_repr_float(sr.current()),
         Value::Namespace(ns) => format!("<namespace {ns}>"),
         Value::Builtin(tag) => format!("<builtin {tag}>"),
@@ -1090,6 +1095,11 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         }
         "array" if ARRAY_FNS.contains(&member) => {
             return Ok(Value::Builtin(builtin_tag("array", member)));
+        }
+        "matrix" => {
+            if let Some((_, tag)) = super::matrix::MEMBERS.iter().find(|(m, _)| *m == member) {
+                return Ok(Value::Builtin(tag));
+            }
         }
         "ta" => {
             static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
@@ -2177,6 +2187,11 @@ pub fn call_builtin(
     span: Span,
     env: &mut Env,
 ) -> Result<Value, EvalError> {
+    // `matrix.*` lives in its own module; the namespace/receiver tables above
+    // hand out the `matrix.<member>` tags and the kernels are pure.
+    if let Some(member) = tag.strip_prefix("matrix.") {
+        return super::matrix::call(member, args, span);
+    }
     match tag {
         "na" => {
             arity("na", args, 1, 1, span)?;

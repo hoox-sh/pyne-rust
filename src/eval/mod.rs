@@ -57,6 +57,7 @@ mod alerts;
 mod labels;
 pub(crate) mod legacy;
 mod lines;
+pub(crate) mod matrix;
 mod plots;
 pub mod request;
 mod rng;
@@ -240,6 +241,9 @@ pub enum Value {
     Function(std::rc::Rc<FunctionDef>),
     /// A Pine array: reference semantics (aliased on clone), ordered, mutable.
     Array(std::rc::Rc<std::cell::RefCell<Vec<Value>>>),
+    /// A Pine matrix: reference semantics (aliased on clone), rectangular,
+    /// mutable. `matrix.set`/`matrix.fill` mutate the shared grid.
+    Matrix(std::rc::Rc<std::cell::RefCell<matrix::Matrix>>),
     /// A bar series (OHLCV in this slice). Scalar contexts coerce to `current`.
     Series(std::rc::Rc<Series>),
     /// A builtin namespace (`math`, `str`, `input`).
@@ -280,6 +284,9 @@ impl PartialEq for Value {
             (Value::Na, _) | (_, Value::Na) => false,
             (Value::Function(a), Value::Function(b)) => std::rc::Rc::ptr_eq(a, b),
             (Value::Array(a), Value::Array(b)) => a.borrow().as_slice() == b.borrow().as_slice(),
+            // PYNE `Matrix` defines no `__eq__`, so Python compares by
+            // identity; clones share the `Rc`, distinct matrices never match.
+            (Value::Matrix(a), Value::Matrix(b)) => std::rc::Rc::ptr_eq(a, b),
             (Value::Series(a), Value::Series(b)) => a.current() == b.current(),
             (Value::Series(a), other) | (other, Value::Series(a)) => {
                 compare_eq(&Value::Float(a.current()), other)
@@ -298,6 +305,7 @@ impl PartialEq for Value {
             (Value::LibraryFn(a), Value::LibraryFn(b)) => std::rc::Rc::ptr_eq(a, b),
             (Value::Function(_), _) | (_, Value::Function(_)) => false,
             (Value::Array(_), _) | (_, Value::Array(_)) => false,
+            (Value::Matrix(_), _) | (_, Value::Matrix(_)) => false,
             (Value::Namespace(_), _) | (_, Value::Namespace(_)) => false,
             (Value::Builtin(_), _) | (_, Value::Builtin(_)) => false,
             (Value::BoundBuiltin(_), _) | (_, Value::BoundBuiltin(_)) => false,
@@ -364,6 +372,11 @@ impl fmt::Display for Value {
                 let inner: Vec<String> = items.borrow().iter().map(|v| v.to_string()).collect();
                 write!(f, "[{}]", inner.join(", "))
             }
+            // PYNE `Matrix.__repr__` → `matrix(rowsxcols)`.
+            Value::Matrix(m) => {
+                let m = m.borrow();
+                write!(f, "matrix({}x{})", m.rows(), m.cols())
+            }
             Value::Na => write!(f, "na"),
         }
     }
@@ -395,6 +408,8 @@ impl Value {
             | Value::Library(_)
             | Value::LibraryFn(_) => true,
             Value::Array(a) => !a.borrow().is_empty(),
+            // A matrix object is truthy even when empty (Python object).
+            Value::Matrix(_) => true,
         }
     }
     fn is_str_like(&self) -> bool {
@@ -831,6 +846,7 @@ impl Env {
         global.insert("str".to_string(), Value::Namespace("str"));
         global.insert("input".to_string(), Value::Namespace("input"));
         global.insert("array".to_string(), Value::Namespace("array"));
+        global.insert("matrix".to_string(), Value::Namespace("matrix"));
         global.insert("barstate".to_string(), Value::Namespace("barstate"));
         global.insert("timeframe".to_string(), Value::Namespace("timeframe"));
         global.insert("ta".to_string(), Value::Namespace("ta"));
@@ -1440,6 +1456,10 @@ fn soft_str(v: &Value) -> String {
         Value::Array(items) => {
             let inner: Vec<String> = items.borrow().iter().map(soft_str).collect();
             format!("[{}]", inner.join(", "))
+        }
+        Value::Matrix(m) => {
+            let m = m.borrow();
+            format!("matrix({}x{})", m.rows(), m.cols())
         }
     }
 }
@@ -2336,6 +2356,21 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                         )),
                     },
                 },
+                Value::Matrix(m) => match matrix::member_tag(&a.attr) {
+                    Some(tag) => Ok(Flow::Value(Some(Value::BoundBuiltin(std::rc::Rc::new(
+                        BoundBuiltinDef {
+                            receiver: Value::Matrix(m),
+                            name: tag,
+                        },
+                    ))))),
+                    None => Err(EvalError::at(
+                        a.span,
+                        format!(
+                            "no method or property `{}` on matrix (try matrix.* functions)",
+                            a.attr
+                        ),
+                    )),
+                },
                 Value::Int(_)
                 | Value::Float(_)
                 | Value::Bool(_)
@@ -2605,6 +2640,7 @@ pub(crate) fn type_name(v: &Value) -> String {
         Value::Na => "na".into(),
         Value::Function(_) => "function".into(),
         Value::Array(_) => "array".into(),
+        Value::Matrix(_) => "matrix".into(),
         Value::Series(_) => "series".into(),
         Value::Namespace(_) => "namespace".into(),
         Value::Builtin(_) | Value::BoundBuiltin(..) => "builtin".into(),
