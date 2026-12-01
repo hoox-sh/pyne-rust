@@ -711,6 +711,125 @@ fn python_str(v: &Value) -> String {
     }
 }
 
+/// Pine v6 `ticker.*` constructors (`pynescript/.../builtins/ticker.py`).
+/// They are pure symbol-string builders: `HA(sym)`, `KAGI(sym,short)`,
+/// `LB(sym,reversal)`, `PF(...)`, `RENKO(sym,boxsize)`.
+fn ticker_constructor(tag: &str, args: &[Value], span: Span) -> Result<Value, EvalError> {
+    let name = tag.strip_prefix("ticker.").unwrap_or(tag);
+    if args.is_empty() {
+        return Err(EvalError::at(
+            span,
+            format!("ticker.{name} requires a symbol argument"),
+        ));
+    }
+    let sym = str_of_value(&args[0]);
+    let out = match name {
+        "heikinashi" => {
+            arity("ticker.heikinashi", args, 1, 1, span)?;
+            format!("HA({sym})")
+        }
+        "kagi" => {
+            arity("ticker.kagi", args, 1, 3, span)?;
+            let short = args
+                .get(1)
+                .map(python_str)
+                .unwrap_or_else(|| "3.0".to_string());
+            format!("KAGI({sym},{short})")
+        }
+        "linebreak" => {
+            arity("ticker.linebreak", args, 1, 2, span)?;
+            let reversal = args
+                .get(1)
+                .map(python_str)
+                .unwrap_or_else(|| "3".to_string());
+            format!("LB({sym},{reversal})")
+        }
+        "renko" => {
+            arity("ticker.renko", args, 1, 3, span)?;
+            let boxsize = args
+                .get(1)
+                .map(python_str)
+                .unwrap_or_else(|| "1.0".to_string());
+            format!("RENKO({sym},{boxsize})")
+        }
+        "pointfigure" => {
+            arity("ticker.pointfigure", args, 1, 5, span)?;
+            let mut boxsize = "1.0".to_string();
+            let mut source: Option<String> = None;
+            let mut style: Option<String> = None;
+            let mut reversal: Option<String> = None;
+            if let Some(arg1) = args.get(1) {
+                let is_source = match arg1 {
+                    Value::Str(s) => {
+                        const PNF_SOURCES: &[&str] = &[
+                            "hl", "close", "open", "high", "low", "hlc3", "ohlc4", "hlcc4", "oc2",
+                            "h", "l", "o", "c",
+                        ];
+                        PNF_SOURCES.contains(&s.to_lowercase().as_str())
+                            || s.parse::<f64>().is_err()
+                    }
+                    _ => false,
+                };
+                if is_source {
+                    source = Some(str_of_value(arg1));
+                    if let Some(s) = args.get(2) {
+                        style = Some(str_of_value(s));
+                    }
+                    if let Some(p) = args.get(3) {
+                        boxsize = ticker_float_str(p, 1.0);
+                    }
+                    if let Some(r) = args.get(4) {
+                        reversal = ticker_int_str(r);
+                    }
+                } else {
+                    boxsize = ticker_float_str(arg1, 1.0);
+                    if let Some(s) = args.get(2) {
+                        style = Some(str_of_value(s));
+                    }
+                    if let Some(p) = args.get(3) {
+                        boxsize = ticker_float_str(p, 1.0);
+                    }
+                }
+            }
+            let mut parts = vec![sym, boxsize];
+            if let Some(s) = source {
+                parts.push(s);
+            }
+            if let Some(s) = style {
+                parts.push(s);
+            }
+            if let Some(r) = reversal {
+                parts.push(r);
+            }
+            format!("PF({})", parts.join(","))
+        }
+        _ => unreachable!("ticker_constructor called with {tag}"),
+    };
+    Ok(Value::Str(std::rc::Rc::from(out)))
+}
+
+/// PYNE `_as_float_default`: float coercion, falling back to `default`.
+fn ticker_float_str(v: &Value, default: f64) -> String {
+    let f = match v {
+        Value::Int(i) => *i as f64,
+        Value::Float(f) => *f,
+        Value::Str(s) => s.parse::<f64>().unwrap_or(default),
+        _ => default,
+    };
+    python_str(&Value::Float(f))
+}
+
+/// PYNE `_as_int_or_none`: int coercion; `None` (omitted) when unparseable.
+fn ticker_int_str(v: &Value) -> Option<String> {
+    let f = match v {
+        Value::Int(i) => *i as f64,
+        Value::Float(f) => *f,
+        Value::Str(s) => s.parse::<f64>().ok()?,
+        _ => return None,
+    };
+    Some((f as i64).to_string())
+}
+
 // ── interned `ns.member` builtin tags ──────────────────────────────────────
 // `Value::Builtin` carries a `&'static str`. Build the table once per
 // namespace instead of leaking a fresh string per call (this used to be one
@@ -960,6 +1079,22 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             if let Some(tag) = interned_tag("ta", TA_FNS, &TAGS, member) {
                 return Ok(Value::Builtin(tag));
             }
+        }
+        // Pine v6 ticker constructors are pure symbol-string builders.
+        "ticker" => {
+            return match member {
+                "heikinashi" => Ok(Value::Builtin("ticker.heikinashi")),
+                "kagi" => Ok(Value::Builtin("ticker.kagi")),
+                "linebreak" => Ok(Value::Builtin("ticker.linebreak")),
+                "pointfigure" => Ok(Value::Builtin("ticker.pointfigure")),
+                "renko" => Ok(Value::Builtin("ticker.renko")),
+                _ => Err(EvalError::at(
+                    span,
+                    format!(
+                        "unknown member `ticker.{member}` (supported: heikinashi, kagi, linebreak, pointfigure, renko)"
+                    ),
+                )),
+            };
         }
         // ── constant namespaces (slice 7c) ──
         // PYNE `_MATH_CONSTANTS`: format.* map to their member name as a
@@ -1537,10 +1672,10 @@ fn builtin_tag(ns: &'static str, member: &str) -> &'static str {
 
 /// Bare v3/v4 spellings whose Pine v6 target already exists in this engine.
 ///
-/// Source: `parity/bare-aliases.tsv` (`bucket == alias`, `engine: supported`);
-/// 67 of the 100 alias rows. The other 33 point at `ta.*` targets this engine
-/// does not implement yet — they are deliberately absent so a bare call still
-/// fails loudly instead of resolving to a missing function.
+/// Source: `parity/bare-aliases.tsv` (`bucket == alias`); all 100 alias rows
+/// now resolve. The last 33 landed with the `ta.*` / `ticker.*` targets in
+/// slice 31c (`ta.wpr` is canonical, `ta.willr` stays as a compatibility
+/// spelling; `vpt`/`ad` share `ta.pvt`/`ta.accdist`).
 ///
 /// Resolution order (both engines): a user-defined function binding wins over
 /// this table; a non-function binding loses to it. Namespaced calls are
@@ -1618,6 +1753,40 @@ pub fn bare_alias(name: &str) -> Option<&'static str> {
         "valuewhen" => Some("ta.valuewhen"),
         "vwma" => Some("ta.vwma"),
         "wma" => Some("ta.wma"),
+        // ta.* / ticker.* — slice 31c (33 rows)
+        "accdist" => Some("ta.accdist"),
+        "ad" => Some("ta.accdist"),
+        "cmo" => Some("ta.cmo"),
+        "cog" => Some("ta.cog"),
+        "correlation" => Some("ta.correlation"),
+        "dev" => Some("ta.dev"),
+        "iii" => Some("ta.iii"),
+        "kama" => Some("ta.kama"),
+        "median" => Some("ta.median"),
+        "mfi" => Some("ta.mfi"),
+        "mode" => Some("ta.mode"),
+        "nvi" => Some("ta.nvi"),
+        "obv" => Some("ta.obv"),
+        "percentile_linear_interpolation" => Some("ta.percentile_linear_interpolation"),
+        "percentile_nearest_rank" => Some("ta.percentile_nearest_rank"),
+        "percentrank" => Some("ta.percentrank"),
+        "pivot_point_levels" => Some("ta.pivot_point_levels"),
+        "pvi" => Some("ta.pvi"),
+        "pvt" => Some("ta.pvt"),
+        "rci" => Some("ta.rci"),
+        "tsi" => Some("ta.tsi"),
+        "variance" => Some("ta.variance"),
+        "vpt" => Some("ta.pvt"),
+        "vwap" => Some("ta.vwap"),
+        "wad" => Some("ta.wad"),
+        "willr" => Some("ta.wpr"),
+        "wpr" => Some("ta.wpr"),
+        "wvad" => Some("ta.wvad"),
+        "heikinashi" => Some("ticker.heikinashi"),
+        "kagi" => Some("ticker.kagi"),
+        "linebreak" => Some("ticker.linebreak"),
+        "pointfigure" => Some("ticker.pointfigure"),
+        "renko" => Some("ticker.renko"),
         _ => None,
     }
 }
@@ -2909,6 +3078,9 @@ pub fn call_builtin(
             }
         }
 
+        // Pine v6 ticker constructors: pure symbol-string builders.
+        "ticker.heikinashi" | "ticker.kagi" | "ticker.linebreak" | "ticker.pointfigure"
+        | "ticker.renko" => ticker_constructor(tag, args, span),
         // Named args for input.* are merged by `call_input`; a bare
         // positional-only call reaches here with args == positional.
         _ if tag.starts_with("input.") => input_typed(tag, args, span),
@@ -3942,11 +4114,48 @@ mod bare_alias_tests {
         ("valuewhen", "ta.valuewhen"),
         ("vwma", "ta.vwma"),
         ("wma", "ta.wma"),
+        // slice 31c: the last 33 rows
+        ("accdist", "ta.accdist"),
+        ("ad", "ta.accdist"),
+        ("cmo", "ta.cmo"),
+        ("cog", "ta.cog"),
+        ("correlation", "ta.correlation"),
+        ("dev", "ta.dev"),
+        ("heikinashi", "ticker.heikinashi"),
+        ("iii", "ta.iii"),
+        ("kagi", "ticker.kagi"),
+        ("kama", "ta.kama"),
+        ("linebreak", "ticker.linebreak"),
+        ("median", "ta.median"),
+        ("mfi", "ta.mfi"),
+        ("mode", "ta.mode"),
+        ("nvi", "ta.nvi"),
+        ("obv", "ta.obv"),
+        (
+            "percentile_linear_interpolation",
+            "ta.percentile_linear_interpolation",
+        ),
+        ("percentile_nearest_rank", "ta.percentile_nearest_rank"),
+        ("percentrank", "ta.percentrank"),
+        ("pivot_point_levels", "ta.pivot_point_levels"),
+        ("pointfigure", "ticker.pointfigure"),
+        ("pvi", "ta.pvi"),
+        ("pvt", "ta.pvt"),
+        ("rci", "ta.rci"),
+        ("renko", "ticker.renko"),
+        ("tsi", "ta.tsi"),
+        ("variance", "ta.variance"),
+        ("vpt", "ta.pvt"),
+        ("vwap", "ta.vwap"),
+        ("wad", "ta.wad"),
+        ("willr", "ta.wpr"),
+        ("wpr", "ta.wpr"),
+        ("wvad", "ta.wvad"),
     ];
 
     #[test]
-    fn table_is_exactly_the_67_supported_rows() {
-        assert_eq!(SUPPORTED.len(), 67);
+    fn table_is_exactly_the_100_alias_rows() {
+        assert_eq!(SUPPORTED.len(), 100);
         for (bare, target) in SUPPORTED {
             assert_eq!(
                 bare_alias(bare),
@@ -3957,46 +4166,16 @@ mod bare_alias_tests {
     }
 
     #[test]
-    fn missing_targets_stay_unresolved() {
-        // The 33 alias rows whose `ta.*` / `ticker.*` target is not
-        // implemented yet. They must stay unresolved so a bare call errors.
-        for name in [
-            "accdist",
-            "ad",
-            "cmo",
-            "cog",
-            "correlation",
-            "dev",
-            "heikinashi",
-            "iii",
-            "kagi",
-            "kama",
-            "linebreak",
-            "median",
-            "mfi",
-            "mode",
-            "nvi",
-            "obv",
-            "percentile_linear_interpolation",
-            "percentile_nearest_rank",
-            "percentrank",
-            "pivot_point_levels",
-            "pointfigure",
-            "pvi",
-            "pvt",
-            "rci",
-            "renko",
-            "tsi",
-            "variance",
-            "vpt",
-            "vwap",
-            "wad",
-            "willr",
-            "wpr",
-            "wvad",
-        ] {
-            assert_eq!(bare_alias(name), None, "{name} must not resolve yet");
-        }
+    fn every_alias_row_resolves() {
+        // All 100 `alias` rows in `parity/bare-aliases.tsv` now resolve; the
+        // last 33 landed with the slice-31c `ta.*` / `ticker.*` targets.
+        assert_eq!(
+            SUPPORTED
+                .iter()
+                .filter(|(b, _)| bare_alias(b).is_some())
+                .count(),
+            100
+        );
     }
 
     #[test]

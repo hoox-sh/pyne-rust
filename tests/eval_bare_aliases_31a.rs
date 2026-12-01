@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
 //! Slice 31a: bare v3/v4 builtin aliases for targets that already exist.
 //!
-//! `parity/bare-aliases.tsv` classifies 100 `alias` rows; 67 point at a
-//! namespaced Pine v6 builtin this engine already implements. This slice adds
-//! only those 67 (`src/eval/builtins.rs::bare_alias`). The 33 targets that do
-//! not exist yet stay unresolved so a bare call still fails loudly.
+//! `parity/bare-aliases.tsv` classifies 100 `alias` rows; 67 pointed at a
+//! namespaced Pine v6 builtin this engine already implemented. This slice adds
+//! only those 67 (`src/eval/builtins.rs::bare_alias`). The remaining 33
+//! targets landed in slice 31c (`tests/eval_alias_targets_31c.rs`).
 //!
 //! Every check runs BOTH engines (interpreter and IR/VM). Bare and namespaced
 //! call sites are independent per-site state, so their series must match
@@ -307,8 +307,8 @@ fn unknown_bare_names_still_error() {
     // function. (`cmo` used to be an example here; the legacy slice 31b now
     // implements bare `cmo`.)
     assert_err_both("donchian(high, low, 20)\n", "unknown function `donchian`");
-    // `wpr`/`willr` map to `ta.wpr`, which this slice does not add.
-    assert_err_both("wpr(3)\n", "unknown function `wpr`");
+    // `wpr`/`willr` resolve to `ta.wpr` as of slice 31c, so they are no
+    // longer unknown; the remaining 33 targets are covered there.
 }
 
 #[test]

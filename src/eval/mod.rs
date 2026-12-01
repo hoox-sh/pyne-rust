@@ -808,6 +808,7 @@ impl Env {
         global.insert("barstate".to_string(), Value::Namespace("barstate"));
         global.insert("timeframe".to_string(), Value::Namespace("timeframe"));
         global.insert("ta".to_string(), Value::Namespace("ta"));
+        global.insert("ticker".to_string(), Value::Namespace("ticker"));
         global.insert("request".to_string(), Value::Namespace("request"));
         global.insert("runtime".to_string(), Value::Namespace("runtime"));
         global.insert("color".to_string(), Value::Namespace("color"));

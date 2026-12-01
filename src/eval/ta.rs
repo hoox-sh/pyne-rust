@@ -189,10 +189,91 @@ pub(crate) enum TaState {
     Cci {
         buf: VecDeque<f64>,
     },
-    /// `ta.willr` — highest-high / lowest-low windows over `length`.
+    /// `ta.wpr` / `ta.willr` — highest-high / lowest-low windows over `length`.
     Willr {
         hh: VecDeque<f64>,
         ll: VecDeque<f64>,
+    },
+    /// Generic rolling window shared by the statistic family
+    /// (`dev`, `variance`, `median`, `mode`, `percentrank`, `cmo`, `cog`,
+    /// `rci`, `percentile_*`). Each arm owns its own na policy.
+    Window {
+        buf: VecDeque<f64>,
+    },
+    /// `ta.correlation` — two aligned source windows.
+    TwoWindow {
+        a: VecDeque<f64>,
+        b: VecDeque<f64>,
+    },
+    /// `ta.mfi` — typical-price and money-flow rings (`length + 1` deep).
+    Mfi {
+        tps: VecDeque<f64>,
+        mfs: VecDeque<f64>,
+    },
+    /// `ta.kama` — Kaufman adaptive MA: price ring, |Δ| ring, volatility sum,
+    /// recursive value seeded at bar `length`.
+    Kama {
+        prices: VecDeque<f64>,
+        diffs: VecDeque<f64>,
+        vol: f64,
+        kama: Option<f64>,
+        seeded: bool,
+        bars: u64,
+    },
+    /// `ta.tsi` — double EMA of momentum and of |momentum|.
+    Tsi {
+        prev: Option<f64>,
+        n: u64,
+        e1: EmaSeed,
+        e2: EmaSeed,
+        a1: EmaSeed,
+        a2: EmaSeed,
+        value: Option<f64>,
+    },
+    /// `ta.accdist` / `ad` — running accumulation/distribution line.
+    AccDist {
+        ad: f64,
+    },
+    /// `ta.obv` — running on-balance volume (0 until the third bar).
+    Obv {
+        obv: f64,
+        prev: Option<f64>,
+        bars: u64,
+    },
+    /// `ta.wad` — Williams accumulation/distribution.
+    Wad {
+        wad: f64,
+        prev_c: Option<f64>,
+        started: bool,
+    },
+    /// `ta.wvad` — Williams A/D normalized by a rolling volume sum.
+    Wvad {
+        wad: f64,
+        prev_c: Option<f64>,
+        started: bool,
+        vols: VecDeque<f64>,
+        vol_sum: f64,
+    },
+    /// `ta.nvi` / `ta.pvi` — cumulative volume index seeded at 1000.
+    CumIndex {
+        value: f64,
+        prev_c: Option<f64>,
+        prev_v: Option<f64>,
+        started: bool,
+    },
+    /// `ta.pvt` / `ta.vpt` — cumulative price-volume trend.
+    Pvt {
+        value: f64,
+        prev_c: Option<f64>,
+        started: bool,
+    },
+    /// `ta.vwap` — cumulative volume-weighted price (plus squared term for
+    /// the optional volume-weighted stdev bands).
+    Vwap {
+        cum_pv: f64,
+        cum_v: f64,
+        cum_p2v: f64,
+        day: Option<f64>,
     },
 }
 
@@ -325,6 +406,31 @@ pub(crate) const TA_MEMBERS: &[&str] = &[
     "hma",
     "cci",
     "willr",
+    "wpr",
+    "accdist",
+    "cmo",
+    "cog",
+    "correlation",
+    "dev",
+    "iii",
+    "kama",
+    "median",
+    "mfi",
+    "mode",
+    "nvi",
+    "obv",
+    "percentile_linear_interpolation",
+    "percentile_nearest_rank",
+    "percentrank",
+    "pivot_point_levels",
+    "pvi",
+    "pvt",
+    "rci",
+    "tsi",
+    "variance",
+    "vwap",
+    "wad",
+    "wvad",
 ];
 
 /// Entry point. `tag` is the member name without the `ta.` prefix.
@@ -1448,8 +1554,8 @@ fn dispatch(
             drop(st);
             Ok(to_value(out))
         }
-        "willr" => {
-            let name = "ta.willr";
+        "willr" | "wpr" => {
+            let name = if tag == "wpr" { "ta.wpr" } else { "ta.willr" };
             let (h, l, c, len) = match args.len() {
                 1 => {
                     let len = match period_len(&args[0], name, span)? {
@@ -1475,7 +1581,7 @@ fn dispatch(
                     return Err(EvalError::at(
                         span,
                         format!(
-                        "ta.willr takes (length) or (high, low, close, length), got {n} arguments"
+                        "{name} takes (length) or (high, low, close, length), got {n} arguments"
                     ),
                     ))
                 }
@@ -1585,6 +1691,909 @@ fn dispatch(
                 seed_loss: Vec::new(),
             });
             Ok(rsi_step(&mut st, x, len))
+        }
+        // ── slice 31c: remaining bare-alias targets ──────────────────────
+        "iii" => {
+            let name = "ta.iii";
+            let (h, l, c) = match args.len() {
+                0 => (
+                    context_series_value(env, "high", name, span)?,
+                    context_series_value(env, "low", name, span)?,
+                    context_series_value(env, "close", name, span)?,
+                ),
+                n if n >= 3 => (src_val(&args[0]), src_val(&args[1]), src_val(&args[2])),
+                n => {
+                    return Err(EvalError::at(
+                        span,
+                        format!(
+                            "{name} takes no arguments or (high, low, close), got {n} arguments"
+                        ),
+                    ))
+                }
+            };
+            if h.is_nan() || l.is_nan() || c.is_nan() {
+                return Ok(Value::Na);
+            }
+            let tr = h - l;
+            Ok(to_value(if tr == 0.0 {
+                0.0
+            } else {
+                (2.0 * c - h - l) / tr
+            }))
+        }
+        "pivot_point_levels" => {
+            let name = "ta.pivot_point_levels";
+            if args.is_empty() {
+                return Err(EvalError::at(
+                    span,
+                    format!("{name} takes (type, anchor[, developing]) or (high, low, close[, is_traditional])"),
+                ));
+            }
+            if let Value::Str(ptype) = &args[0] {
+                let h = context_series_value(env, "high", name, span)?;
+                let l = context_series_value(env, "low", name, span)?;
+                let c = context_series_value(env, "close", name, span)?;
+                if h.is_nan() || l.is_nan() || c.is_nan() {
+                    return Ok(num_array(&[]));
+                }
+                return Ok(num_array(&pivot_levels_for_type(ptype, h, l, c)));
+            }
+            if args.len() < 3 {
+                return Err(EvalError::at(
+                    span,
+                    format!("{name} takes (type, anchor[, developing]) or (high, low, close[, is_traditional])"),
+                ));
+            }
+            let h = num_arg_at(args, 0, name, span)?;
+            let l = num_arg_at(args, 1, name, span)?;
+            let c = num_arg_at(args, 2, name, span)?;
+            if h.is_nan() || l.is_nan() || c.is_nan() {
+                return Ok(Value::Na);
+            }
+            let traditional = match args.get(3) {
+                None => true,
+                Some(v) => value_truthy(v),
+            };
+            let ptype = if traditional {
+                "Traditional"
+            } else {
+                "Fibonacci"
+            };
+            Ok(num_array(&pivot_levels_for_type(ptype, h, l, c)))
+        }
+        // `dev`/`cmo` inherit the engine's established bare semantics from
+        // slice 31b: `(source[, length])` with Kaufman-style defaults (dev 20,
+        // cmo 14), a non-positive integral length is `na`, a non-integral one
+        // is an error, and the window is strict on `na`. The bare names now
+        // route here through `bare_alias`.
+        "dev" => {
+            let (src, len) = legacy_style_source_length(args, "dev", 20, span)?;
+            let Some(len) = len else {
+                return Ok(Value::Na);
+            };
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            let out = {
+                let TaState::Window { buf } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(buf, src, len);
+                if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
+                    f64::NAN
+                } else {
+                    let mean = buf.iter().sum::<f64>() / len as f64;
+                    buf.iter().map(|v| (v - mean).abs()).sum::<f64>() / len as f64
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "variance" => {
+            let (src, len) = source_and_length(args, "ta.variance", span)?;
+            if len <= 1 {
+                return Ok(Value::Na);
+            }
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            let out = {
+                let TaState::Window { buf } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(buf, src, len);
+                if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
+                    f64::NAN
+                } else {
+                    let n = len as f64;
+                    let s: f64 = buf.iter().sum();
+                    let ss: f64 = buf.iter().map(|v| v * v).sum();
+                    ((ss - s * s / n) / n).max(0.0)
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "median" => {
+            let (src, len) = source_and_length(args, "ta.median", span)?;
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            let out = {
+                let TaState::Window { buf } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(buf, src, len);
+                if buf.len() < len {
+                    f64::NAN
+                } else {
+                    let valid: Vec<f64> = buf.iter().copied().filter(|v| !v.is_nan()).collect();
+                    median_of(&valid).unwrap_or(f64::NAN)
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "mode" => {
+            let (src, len) = source_and_length(args, "ta.mode", span)?;
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            let out = {
+                let TaState::Window { buf } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(buf, src, len);
+                if buf.len() < len {
+                    f64::NAN
+                } else {
+                    let valid: Vec<f64> = buf.iter().copied().filter(|v| !v.is_nan()).collect();
+                    mode_of(&valid).unwrap_or(f64::NAN)
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "cog" => {
+            let (src, len) = source_and_length(args, "ta.cog", span)?;
+            if len < 1 {
+                return Ok(Value::Na);
+            }
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            let out = {
+                let TaState::Window { buf } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(buf, src, len);
+                if buf.len() < len {
+                    f64::NAN
+                } else {
+                    let den: f64 = buf.iter().copied().filter(|v| !v.is_nan()).sum();
+                    if den == 0.0 {
+                        f64::NAN
+                    } else {
+                        let num: f64 = buf
+                            .iter()
+                            .rev()
+                            .enumerate()
+                            .filter(|(_, v)| !v.is_nan())
+                            .map(|(i, v)| (i + 1) as f64 * v)
+                            .sum();
+                        -num / den
+                    }
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "rci" => {
+            let (src, len) = source_and_length(args, "ta.rci", span)?;
+            if len < 2 {
+                return Ok(Value::Na);
+            }
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            let out = {
+                let TaState::Window { buf } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(buf, src, len);
+                if buf.len() < len {
+                    f64::NAN
+                } else {
+                    let window: Vec<f64> = buf.iter().copied().collect();
+                    spearman_rho(&window).unwrap_or(f64::NAN)
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "cmo" => {
+            let (src, len) = legacy_style_source_length(args, "cmo", 14, span)?;
+            let Some(len) = len else {
+                return Ok(Value::Na);
+            };
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len + 1),
+            });
+            let out = {
+                let TaState::Window { buf } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(buf, src, len + 1);
+                if buf.len() < len + 1 || buf.iter().any(|v| v.is_nan()) {
+                    f64::NAN
+                } else {
+                    let mut up = 0.0;
+                    let mut down = 0.0;
+                    let mut prev: Option<f64> = None;
+                    for &v in buf.iter() {
+                        if let Some(p) = prev {
+                            let diff = v - p;
+                            if diff > 0.0 {
+                                up += diff;
+                            } else {
+                                down += -diff;
+                            }
+                        }
+                        prev = Some(v);
+                    }
+                    let denom = up + down;
+                    if denom == 0.0 {
+                        0.0
+                    } else {
+                        100.0 * (up - down) / denom
+                    }
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "percentrank" => {
+            let (src, len) = source_and_length(args, "ta.percentrank", span)?;
+            if len == 0 {
+                return Ok(Value::Na);
+            }
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            let out = {
+                let TaState::Window { buf } = &mut *st else {
+                    unreachable!()
+                };
+                if buf.len() < len || src.is_nan() || buf.iter().any(|v| v.is_nan()) {
+                    buf.push_back(src);
+                    if buf.len() > len {
+                        buf.pop_front();
+                    }
+                    f64::NAN
+                } else {
+                    let count = buf.iter().filter(|v| **v <= src).count();
+                    buf.push_back(src);
+                    if buf.len() > len {
+                        buf.pop_front();
+                    }
+                    100.0 * count as f64 / len as f64
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "percentile_linear_interpolation" | "percentile_nearest_rank" => {
+            let name = if tag == "percentile_linear_interpolation" {
+                "ta.percentile_linear_interpolation"
+            } else {
+                "ta.percentile_nearest_rank"
+            };
+            if args.len() != 3 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "{name} takes (source, length, percentage), got {} arguments",
+                        args.len()
+                    ),
+                ));
+            }
+            let src = src_val(&args[0]);
+            let len = int_arg(args, 1, name, span)?;
+            let pct = num_arg_at(args, 2, name, span)?;
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            let out = {
+                let TaState::Window { buf } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(buf, src, len);
+                if buf.len() < len {
+                    f64::NAN
+                } else {
+                    let mut valid: Vec<f64> = buf.iter().copied().filter(|v| !v.is_nan()).collect();
+                    valid.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    if valid.is_empty() {
+                        f64::NAN
+                    } else if tag == "percentile_linear_interpolation" {
+                        pct_linear(&valid, pct).unwrap_or(f64::NAN)
+                    } else {
+                        pct_nearest(&valid, pct).unwrap_or(f64::NAN)
+                    }
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "correlation" => {
+            let name = "ta.correlation";
+            if args.len() != 3 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "{name} takes (source1, source2, length), got {} arguments",
+                        args.len()
+                    ),
+                ));
+            }
+            let a = src_val(&args[0]);
+            let b = src_val(&args[1]);
+            let len = int_arg(args, 2, name, span)?;
+            if len < 2 {
+                return Ok(Value::Na);
+            }
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(len),
+                b: VecDeque::with_capacity(len),
+            });
+            let out = {
+                let TaState::TwoWindow { a: wa, b: wb } = &mut *st else {
+                    unreachable!()
+                };
+                push_window(wa, a, len);
+                push_window(wb, b, len);
+                if wa.len() < len {
+                    f64::NAN
+                } else {
+                    let pairs: Vec<(f64, f64)> = wa
+                        .iter()
+                        .zip(wb.iter())
+                        .filter(|(x, y)| !x.is_nan() && !y.is_nan())
+                        .map(|(x, y)| (*x, *y))
+                        .collect();
+                    if pairs.len() < 2 {
+                        f64::NAN
+                    } else {
+                        let xs: Vec<f64> = pairs.iter().map(|p| p.0).collect();
+                        let ys: Vec<f64> = pairs.iter().map(|p| p.1).collect();
+                        pearson(&xs, &ys).unwrap_or(f64::NAN)
+                    }
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "mfi" => {
+            let name = "ta.mfi";
+            let (h, l, c, v, len) = match args.len() {
+                1 => {
+                    let len = match period_len(&args[0], name, span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    (
+                        context_series_value(env, "high", name, span)?,
+                        context_series_value(env, "low", name, span)?,
+                        context_series_value(env, "close", name, span)?,
+                        context_series_value(env, "volume", name, span)?,
+                        len,
+                    )
+                }
+                2 => {
+                    let len = match period_len(&args[1], name, span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    let s = src_val(&args[0]);
+                    (
+                        s,
+                        s,
+                        s,
+                        context_series_value(env, "volume", name, span)?,
+                        len,
+                    )
+                }
+                5 => {
+                    let len = match period_len(&args[4], name, span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    (
+                        src_val(&args[0]),
+                        src_val(&args[1]),
+                        src_val(&args[2]),
+                        src_val(&args[3]),
+                        len,
+                    )
+                }
+                n => {
+                    return Err(EvalError::at(
+                        span,
+                        format!(
+                            "{name} takes (length), (source, length) or (high, low, close, volume, length), got {n} arguments"
+                        ),
+                    ))
+                }
+            };
+            let mut st = env.ta_state(key, || TaState::Mfi {
+                tps: VecDeque::with_capacity(len + 1),
+                mfs: VecDeque::with_capacity(len + 1),
+            });
+            let out = {
+                let TaState::Mfi { tps, mfs } = &mut *st else {
+                    unreachable!()
+                };
+                mfi_step(tps, mfs, h, l, c, v, len)
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "kama" => {
+            let name = "ta.kama";
+            if args.len() < 2 || args.len() > 4 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "{name} takes (source, length[, fast, slow]), got {} arguments",
+                        args.len()
+                    ),
+                ));
+            }
+            let src = src_val(&args[0]);
+            let len = match period_len(&args[1], name, span)? {
+                Some(l) => l,
+                None => return Ok(Value::Na),
+            };
+            let fast = if args.len() >= 3 {
+                int_arg(args, 2, name, span)?
+            } else {
+                2
+            };
+            let slow = if args.len() >= 4 {
+                int_arg(args, 3, name, span)?
+            } else {
+                30
+            };
+            let mut st = env.ta_state(key, || TaState::Kama {
+                prices: VecDeque::with_capacity(len + 1),
+                diffs: VecDeque::with_capacity(len),
+                vol: 0.0,
+                kama: None,
+                seeded: false,
+                bars: 0,
+            });
+            let out = {
+                let TaState::Kama {
+                    prices,
+                    diffs,
+                    vol,
+                    kama,
+                    seeded,
+                    bars,
+                } = &mut *st
+                else {
+                    unreachable!()
+                };
+                kama_step(prices, diffs, vol, kama, seeded, bars, src, len, fast, slow)
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "tsi" => {
+            let name = "ta.tsi";
+            let (src, short, long) = match args.len() {
+                2 if is_period_like(&args[0]) && is_period_like(&args[1]) => {
+                    let short = match period_len(&args[0], name, span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    let long = match period_len(&args[1], name, span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    (context_series_value(env, "close", name, span)?, short, long)
+                }
+                3 => {
+                    let short = match period_len(&args[1], name, span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    let long = match period_len(&args[2], name, span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    (src_val(&args[0]), short, long)
+                }
+                n => {
+                    return Err(EvalError::at(
+                        span,
+                        format!(
+                            "{name} takes (short, long) or (source, short, long), got {n} arguments"
+                        ),
+                    ))
+                }
+            };
+            let mut st = env.ta_state(key, || TaState::Tsi {
+                prev: None,
+                n: 0,
+                e1: EmaSeed::default(),
+                e2: EmaSeed::default(),
+                a1: EmaSeed::default(),
+                a2: EmaSeed::default(),
+                value: None,
+            });
+            let out = {
+                let TaState::Tsi {
+                    prev,
+                    n,
+                    e1,
+                    e2,
+                    a1,
+                    a2,
+                    value,
+                } = &mut *st
+                else {
+                    unreachable!()
+                };
+                tsi_step(prev, n, e1, e2, a1, a2, value, src, long, short)
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "accdist" => {
+            let name = "ta.accdist";
+            let (h, l, c, v) = match args.len() {
+                0 => (
+                    context_series_value(env, "high", name, span)?,
+                    context_series_value(env, "low", name, span)?,
+                    context_series_value(env, "close", name, span)?,
+                    context_series_value(env, "volume", name, span)?,
+                ),
+                n if n >= 4 => (
+                    src_val(&args[0]),
+                    src_val(&args[1]),
+                    src_val(&args[2]),
+                    src_val(&args[3]),
+                ),
+                n => {
+                    return Err(EvalError::at(
+                        span,
+                        format!("{name} takes no arguments or (high, low, close, volume), got {n} arguments"),
+                    ))
+                }
+            };
+            let mut st = env.ta_state(key, || TaState::AccDist { ad: 0.0 });
+            let out = {
+                let TaState::AccDist { ad } = &mut *st else {
+                    unreachable!()
+                };
+                if h.is_nan() || l.is_nan() || c.is_nan() {
+                    *ad
+                } else {
+                    let vol = if v.is_nan() { 0.0 } else { v };
+                    let rng = h - l;
+                    let clv = if rng == 0.0 {
+                        0.0
+                    } else {
+                        ((c - l) - (h - c)) / rng
+                    };
+                    *ad += clv * vol;
+                    *ad
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "obv" => {
+            let name = "ta.obv";
+            let (c, v) = match args.len() {
+                0 => (
+                    context_series_value(env, "close", name, span)?,
+                    context_series_value(env, "volume", name, span)?,
+                ),
+                2 => (src_val(&args[0]), src_val(&args[1])),
+                n => {
+                    return Err(EvalError::at(
+                        span,
+                        format!("{name} takes no arguments or (close, volume), got {n} arguments"),
+                    ))
+                }
+            };
+            let mut st = env.ta_state(key, || TaState::Obv {
+                obv: 0.0,
+                prev: None,
+                bars: 0,
+            });
+            let out = {
+                let TaState::Obv { obv, prev, bars } = &mut *st else {
+                    unreachable!()
+                };
+                *bars += 1;
+                if *bars < 3 {
+                    *prev = finite_opt(c);
+                    *obv = 0.0;
+                    0.0
+                } else {
+                    let cf = finite_opt(c);
+                    let vf = finite_opt(v);
+                    if let (Some(cur), Some(p), Some(vol)) = (cf, *prev, vf) {
+                        if cur > p {
+                            *obv += vol;
+                        } else if cur < p {
+                            *obv -= vol;
+                        }
+                    }
+                    if cf.is_some() {
+                        *prev = cf;
+                    }
+                    *obv
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "wad" => {
+            let name = "ta.wad";
+            let (h, l, c, v) = match args.len() {
+                0 => (
+                    context_series_value(env, "high", name, span)?,
+                    context_series_value(env, "low", name, span)?,
+                    context_series_value(env, "close", name, span)?,
+                    context_series_value(env, "volume", name, span)?,
+                ),
+                n if n >= 4 => (
+                    src_val(&args[0]),
+                    src_val(&args[1]),
+                    src_val(&args[2]),
+                    src_val(&args[3]),
+                ),
+                n => {
+                    return Err(EvalError::at(
+                        span,
+                        format!("{name} takes no arguments or (high, low, close, volume), got {n} arguments"),
+                    ))
+                }
+            };
+            let mut st = env.ta_state(key, || TaState::Wad {
+                wad: 0.0,
+                prev_c: None,
+                started: false,
+            });
+            let out = {
+                let TaState::Wad {
+                    wad,
+                    prev_c,
+                    started,
+                } = &mut *st
+                else {
+                    unreachable!()
+                };
+                wad_step(wad, prev_c, started, h, l, c, v)
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "wvad" => {
+            let name = "ta.wvad";
+            let (h, l, c, v, len) = match args.len() {
+                0 => (
+                    context_series_value(env, "high", name, span)?,
+                    context_series_value(env, "low", name, span)?,
+                    context_series_value(env, "close", name, span)?,
+                    context_series_value(env, "volume", name, span)?,
+                    20usize,
+                ),
+                1 if is_period_like(&args[0]) => {
+                    let len = match period_len(&args[0], name, span)? {
+                        Some(l) => l,
+                        None => return Ok(Value::Na),
+                    };
+                    (
+                        context_series_value(env, "high", name, span)?,
+                        context_series_value(env, "low", name, span)?,
+                        context_series_value(env, "close", name, span)?,
+                        context_series_value(env, "volume", name, span)?,
+                        len,
+                    )
+                }
+                n if n >= 4 => {
+                    let len = if n > 4 {
+                        match period_len(&args[4], name, span)? {
+                            Some(l) => l,
+                            None => return Ok(Value::Na),
+                        }
+                    } else {
+                        20
+                    };
+                    (
+                        src_val(&args[0]),
+                        src_val(&args[1]),
+                        src_val(&args[2]),
+                        src_val(&args[3]),
+                        len,
+                    )
+                }
+                n => {
+                    return Err(EvalError::at(
+                        span,
+                        format!(
+                            "{name} takes [high, low, close, volume,] period, got {n} arguments"
+                        ),
+                    ))
+                }
+            };
+            let mut st = env.ta_state(key, || TaState::Wvad {
+                wad: 0.0,
+                prev_c: None,
+                started: false,
+                vols: VecDeque::with_capacity(len),
+                vol_sum: 0.0,
+            });
+            let out = {
+                let TaState::Wvad {
+                    wad,
+                    prev_c,
+                    started,
+                    vols,
+                    vol_sum,
+                } = &mut *st
+                else {
+                    unreachable!()
+                };
+                let w = wad_step(wad, prev_c, started, h, l, c, v);
+                if len == 0 {
+                    0.0
+                } else {
+                    let vv = if v.is_nan() { 0.0 } else { v };
+                    push_window(vols, vv, len);
+                    *vol_sum = vols.iter().sum();
+                    if *vol_sum > 0.0 {
+                        w / *vol_sum
+                    } else {
+                        0.0
+                    }
+                }
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "nvi" | "pvi" => {
+            let name = if tag == "nvi" { "ta.nvi" } else { "ta.pvi" };
+            let (c, v) = match args.len() {
+                0 => (
+                    context_series_value(env, "close", name, span)?,
+                    context_series_value(env, "volume", name, span)?,
+                ),
+                n if n >= 2 => (src_val(&args[0]), src_val(&args[1])),
+                n => {
+                    return Err(EvalError::at(
+                        span,
+                        format!("{name} takes no arguments or (close, volume), got {n} arguments"),
+                    ))
+                }
+            };
+            let up = tag == "pvi";
+            let mut st = env.ta_state(key, || TaState::CumIndex {
+                value: 1000.0,
+                prev_c: None,
+                prev_v: None,
+                started: false,
+            });
+            let out = {
+                let TaState::CumIndex {
+                    value,
+                    prev_c,
+                    prev_v,
+                    started,
+                } = &mut *st
+                else {
+                    unreachable!()
+                };
+                cum_index_step(value, prev_c, prev_v, started, c, v, up)
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "pvt" => {
+            let name = "ta.pvt";
+            if args.len() > 1 {
+                return Err(EvalError::at(
+                    span,
+                    format!("{name} takes at most 1 argument, got {}", args.len()),
+                ));
+            }
+            let c = context_series_value(env, "close", name, span)?;
+            let v = context_series_value(env, "volume", name, span)?;
+            let mut st = env.ta_state(key, || TaState::Pvt {
+                value: 0.0,
+                prev_c: None,
+                started: false,
+            });
+            let out = {
+                let TaState::Pvt {
+                    value,
+                    prev_c,
+                    started,
+                } = &mut *st
+                else {
+                    unreachable!()
+                };
+                pvt_step(value, prev_c, started, c, v)
+            };
+            drop(st);
+            Ok(to_value(out))
+        }
+        "vwap" => {
+            let name = "ta.vwap";
+            let (src, anchor, mult) = match args.len() {
+                0 => {
+                    let src = match env.get("hlc3") {
+                        Some(Value::Series(s)) => s.current(),
+                        Some(Value::Int(i)) => *i as f64,
+                        Some(Value::Float(f)) => *f,
+                        _ => context_series_value(env, "close", name, span)?,
+                    };
+                    (src, None, None)
+                }
+                1 => (src_val(&args[0]), None, None),
+                2 => (src_val(&args[0]), Some(&args[1]), None),
+                3 => (src_val(&args[0]), Some(&args[1]), Some(&args[2])),
+                n => {
+                    return Err(EvalError::at(
+                        span,
+                        format!("{name} takes [source[, anchor[, stdev_mult]]], got {n} arguments"),
+                    ))
+                }
+            };
+            let vol = context_series_value(env, "volume", name, span)?;
+            // Default anchor is the UTC day; read the clock before borrowing
+            // the call-site state (the state borrow keeps `env` busy).
+            let time_day = match env.get("time") {
+                Some(Value::Series(s)) => {
+                    let t = s.current();
+                    if t.is_nan() {
+                        None
+                    } else {
+                        Some((t / 86_400_000.0).floor())
+                    }
+                }
+                _ => None,
+            };
+            let mut st = env.ta_state(key, || TaState::Vwap {
+                cum_pv: 0.0,
+                cum_v: 0.0,
+                cum_p2v: 0.0,
+                day: None,
+            });
+            let out = {
+                let TaState::Vwap {
+                    cum_pv,
+                    cum_v,
+                    cum_p2v,
+                    day,
+                } = &mut *st
+                else {
+                    unreachable!()
+                };
+                vwap_step(
+                    cum_pv, cum_v, cum_p2v, day, src, vol, anchor, mult, time_day,
+                )
+            };
+            drop(st);
+            Ok(match out {
+                VwapOut::Value(v) => to_value(v),
+                VwapOut::Bands(a, b, c) => triple(a, b, c),
+            })
         }
         other => Err(EvalError::at(
             span,
@@ -2609,5 +3618,581 @@ fn alma_param(v: Option<&Value>, default: f64) -> f64 {
         Some(Value::Bool(b)) => *b as i64 as f64,
         Some(Value::Series(s)) => s.current(),
         _ => default,
+    }
+}
+
+// ─────────────────── slice 31c helpers (remaining bare aliases) ───────────────────
+
+/// Parse `(source[, length])` for the two legacy-style bare names (`cmo`,
+/// `dev`): 1..=2 args, default length, integral `<= 0` → `None` (na),
+/// non-integral → spanned error. Mirrors `legacy::period_arg`.
+fn legacy_style_source_length(
+    args: &[Value],
+    name: &str,
+    default_len: usize,
+    span: Span,
+) -> Result<(f64, Option<usize>), EvalError> {
+    if args.is_empty() || args.len() > 2 {
+        return Err(EvalError::at(
+            span,
+            format!("{name} takes 1..=2 arguments, got {}", args.len()),
+        ));
+    }
+    let src = src_val(&args[0]);
+    let len = match args.get(1) {
+        None => Some(default_len),
+        Some(v) => match period_value(v) {
+            Some(i) if i >= 1 => Some(i as usize),
+            Some(_) => None,
+            None => {
+                return Err(EvalError::at(
+                    span,
+                    format!("{name}: length must be a positive integer"),
+                ))
+            }
+        },
+    };
+    Ok((src, len))
+}
+
+/// A finite sample, or `None` for na/NaN (`_last_finite`).
+fn finite_opt(x: f64) -> Option<f64> {
+    if x.is_nan() {
+        None
+    } else {
+        Some(x)
+    }
+}
+
+/// Build a numeric Pine array from a slice (`Value::Array` of floats/na).
+fn num_array(vals: &[f64]) -> Value {
+    Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+        vals.iter().map(|v| mk_num(*v)).collect(),
+    )))
+}
+
+/// Python `statistics.median` over the valid (non-na) samples.
+fn median_of(vals: &[f64]) -> Option<f64> {
+    if vals.is_empty() {
+        return None;
+    }
+    let mut sorted = vals.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = sorted.len();
+    Some(if n % 2 == 1 {
+        sorted[n / 2]
+    } else {
+        (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+    })
+}
+
+/// Python 3.8+ `statistics.mode`: the first value reaching the highest
+/// frequency (ties go to the earliest encountered value).
+fn mode_of(vals: &[f64]) -> Option<f64> {
+    if vals.is_empty() {
+        return None;
+    }
+    let mut best: Option<(f64, usize)> = None;
+    for (i, &v) in vals.iter().enumerate() {
+        let count = vals[i..].iter().filter(|&&x| x == v).count()
+            + vals[..i].iter().filter(|&&x| x == v).count();
+        match best {
+            None => best = Some((v, count)),
+            Some((_, bc)) if count > bc => best = Some((v, count)),
+            _ => {}
+        }
+    }
+    best.map(|(v, _)| v)
+}
+
+/// Pearson correlation over already-aligned samples; `None` when either
+/// variance is zero or there are fewer than two pairs.
+fn pearson(xs: &[f64], ys: &[f64]) -> Option<f64> {
+    let n = xs.len().min(ys.len());
+    if n < 2 {
+        return None;
+    }
+    let nf = n as f64;
+    let mx = xs[..n].iter().sum::<f64>() / nf;
+    let my = ys[..n].iter().sum::<f64>() / nf;
+    let mut num = 0.0;
+    let mut dx = 0.0;
+    let mut dy = 0.0;
+    for i in 0..n {
+        let a = xs[i] - mx;
+        let b = ys[i] - my;
+        num += a * b;
+        dx += a * a;
+        dy += b * b;
+    }
+    let den = dx.sqrt() * dy.sqrt();
+    if den == 0.0 {
+        None
+    } else {
+        Some(num / den)
+    }
+}
+
+/// Spearman rank correlation of time vs value ranks (`_rci_spearman`).
+/// Any na sample yields `None`.
+fn spearman_rho(window: &[f64]) -> Option<f64> {
+    let n = window.len();
+    if n < 2 || window.iter().any(|v| v.is_nan()) {
+        return None;
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| {
+        window[a]
+            .partial_cmp(&window[b])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut d2 = 0.0;
+    for (pos, &idx) in order.iter().enumerate() {
+        let d = idx as f64 - pos as f64;
+        d2 += d * d;
+    }
+    let denom = n as f64 * (n as f64 * n as f64 - 1.0);
+    if denom == 0.0 {
+        None
+    } else {
+        Some(1.0 - 6.0 * d2 / denom)
+    }
+}
+
+/// `percentile_linear_interpolation` over a sorted, non-empty window.
+fn pct_linear(sorted: &[f64], percentage: f64) -> Option<f64> {
+    let n = sorted.len();
+    if n == 0 {
+        return None;
+    }
+    if n == 1 {
+        return Some(sorted[0]);
+    }
+    let rank = (percentage / 100.0) * (n as f64 - 1.0);
+    let lo = rank.floor() as usize;
+    let lo = lo.min(n - 1);
+    let hi = (lo + 1).min(n - 1);
+    let frac = rank - lo as f64;
+    Some(sorted[lo] * (1.0 - frac) + sorted[hi] * frac)
+}
+
+/// `percentile_nearest_rank` over a sorted, non-empty window.
+fn pct_nearest(sorted: &[f64], percentage: f64) -> Option<f64> {
+    let n = sorted.len();
+    if n == 0 {
+        return None;
+    }
+    let rank = ((percentage / 100.0) * n as f64 + 0.999_999).floor() as i64;
+    let rank = rank.max(1).min(n as i64);
+    Some(sorted[(rank - 1) as usize])
+}
+
+/// PYNE `_pivot_levels_for_type`: flat list `[P, R1, S1, R2, S2, R3, S3]`
+/// (Camarilla returns 9, DeMark 3).
+fn pivot_levels_for_type(ptype: &str, high: f64, low: f64, close: f64) -> Vec<f64> {
+    let pivot = (high + low + close) / 3.0;
+    let diff = high - low;
+    let kind = ptype.trim().to_lowercase();
+    match kind.as_str() {
+        "fibonacci" | "fib" => {
+            let r1 = pivot + 0.382 * diff;
+            let s1 = pivot - 0.382 * diff;
+            let r2 = pivot + 0.618 * diff;
+            let s2 = pivot - 0.618 * diff;
+            let r3 = pivot + diff;
+            let s3 = pivot - diff;
+            vec![pivot, r1, s1, r2, s2, r3, s3]
+        }
+        "woodie" | "woodies" => {
+            let p = (high + low + 2.0 * close) / 4.0;
+            let r1 = 2.0 * p - low;
+            let s1 = 2.0 * p - high;
+            let r2 = p + diff;
+            let s2 = p - diff;
+            let r3 = high + 2.0 * (p - low);
+            let s3 = low - 2.0 * (high - p);
+            vec![p, r1, s1, r2, s2, r3, s3]
+        }
+        "classic" => {
+            let r1 = 2.0 * pivot - low;
+            let s1 = 2.0 * pivot - high;
+            let r2 = pivot + diff;
+            let s2 = pivot - diff;
+            let r3 = high + 2.0 * (pivot - low);
+            let s3 = low - 2.0 * (high - pivot);
+            vec![pivot, r1, s1, r2, s2, r3, s3]
+        }
+        "dm" => {
+            let x = high + low + 2.0 * close;
+            let p = x / 4.0;
+            let r1 = x / 2.0 - low;
+            let s1 = x / 2.0 - high;
+            vec![p, r1, s1]
+        }
+        "camarilla" => {
+            let r1 = close + diff * 1.1 / 12.0;
+            let s1 = close - diff * 1.1 / 12.0;
+            let r2 = close + diff * 1.1 / 6.0;
+            let s2 = close - diff * 1.1 / 6.0;
+            let r3 = close + diff * 1.1 / 4.0;
+            let s3 = close - diff * 1.1 / 4.0;
+            let r4 = close + diff * 1.1 / 2.0;
+            let s4 = close - diff * 1.1 / 2.0;
+            vec![pivot, r1, s1, r2, s2, r3, s3, r4, s4]
+        }
+        _ => {
+            let r1 = 2.0 * pivot - low;
+            let s1 = 2.0 * pivot - high;
+            let r2 = pivot + diff;
+            let s2 = pivot - diff;
+            let r3 = high + 2.0 * (pivot - low);
+            let s3 = low - 2.0 * (high - pivot);
+            vec![pivot, r1, s1, r2, s2, r3, s3]
+        }
+    }
+}
+
+/// `ta.mfi` kernel (`_mfi_inc_update`).
+#[allow(clippy::too_many_arguments)]
+fn mfi_step(
+    tps: &mut VecDeque<f64>,
+    mfs: &mut VecDeque<f64>,
+    h: f64,
+    l: f64,
+    c: f64,
+    v: f64,
+    len: usize,
+) -> f64 {
+    if len < 1 {
+        return f64::NAN;
+    }
+    if h.is_nan() || l.is_nan() || c.is_nan() {
+        push_window(tps, f64::NAN, len + 1);
+        push_window(mfs, f64::NAN, len + 1);
+        return f64::NAN;
+    }
+    let vol = if v.is_nan() { 0.0 } else { v };
+    let tp = (h + l + c) / 3.0;
+    push_window(tps, tp, len + 1);
+    push_window(mfs, tp * vol, len + 1);
+    if tps.len() < len {
+        return f64::NAN;
+    }
+    let pairs = len.min(tps.len() - 1);
+    let start = tps.len() - pairs;
+    let mut pos = 0.0;
+    let mut neg = 0.0;
+    for k in start..tps.len() {
+        let cur = tps[k];
+        let prev = tps[k - 1];
+        let mf = mfs[k];
+        if cur.is_nan() || prev.is_nan() || mf.is_nan() {
+            return f64::NAN;
+        }
+        if cur > prev {
+            pos += mf;
+        } else if cur < prev {
+            neg += mf;
+        }
+    }
+    if neg == 0.0 {
+        if pos == 0.0 {
+            50.0
+        } else {
+            100.0
+        }
+    } else {
+        100.0 - 100.0 / (1.0 + pos / neg)
+    }
+}
+
+/// `ta.kama` kernel (`_kama_inc_update`).
+#[allow(clippy::too_many_arguments)]
+fn kama_step(
+    prices: &mut VecDeque<f64>,
+    diffs: &mut VecDeque<f64>,
+    vol: &mut f64,
+    kama: &mut Option<f64>,
+    seeded: &mut bool,
+    bars: &mut u64,
+    x: f64,
+    len: usize,
+    fast: usize,
+    slow: usize,
+) -> f64 {
+    if len < 1 || x.is_nan() {
+        return f64::NAN;
+    }
+    let prev = prices.back().copied();
+    prices.push_back(x);
+    if prices.len() > len + 1 {
+        prices.pop_front();
+    }
+    *bars += 1;
+    if let Some(p) = prev {
+        let d = (x - p).abs();
+        if diffs.len() == len {
+            if let Some(old) = diffs.pop_front() {
+                *vol -= old;
+            }
+        }
+        diffs.push_back(d);
+        *vol += d;
+    }
+    if !*seeded {
+        if *bars < len as u64 {
+            return f64::NAN;
+        }
+        *kama = Some(x);
+        *seeded = true;
+        return f64::NAN;
+    }
+    let oldest = prices[0];
+    let change = (x - oldest).abs();
+    let sc = if *vol != 0.0 {
+        let eff = change / *vol;
+        let fastest = 2.0 / (fast as f64 + 1.0);
+        let slowest = 2.0 / (slow as f64 + 1.0);
+        let smoothing = eff * (fastest - slowest) + slowest;
+        smoothing * smoothing
+    } else {
+        (2.0 / (slow as f64 + 1.0)).powi(2)
+    };
+    let k = kama.unwrap_or(x) + sc * (x - kama.unwrap_or(x));
+    *kama = Some(k);
+    k
+}
+
+/// `ta.tsi` kernel (`_tsi_inc_update`).
+#[allow(clippy::too_many_arguments)]
+fn tsi_step(
+    prev: &mut Option<f64>,
+    n: &mut u64,
+    e1: &mut EmaSeed,
+    e2: &mut EmaSeed,
+    a1: &mut EmaSeed,
+    a2: &mut EmaSeed,
+    value: &mut Option<f64>,
+    x: f64,
+    long: usize,
+    short: usize,
+) -> f64 {
+    if long == 0 || short == 0 {
+        return f64::NAN;
+    }
+    *n += 1;
+    let gate = (long + short) as u64;
+    let p = *prev;
+    *prev = finite_opt(x);
+    let Some(p) = p else {
+        if *n < gate {
+            *value = None;
+            return f64::NAN;
+        }
+        return value.unwrap_or(f64::NAN);
+    };
+    let mom = x - p;
+    let abs_mom = mom.abs();
+    let e1v = ema_seed_update(e1, mom, long, 2.0 / (long as f64 + 1.0));
+    let e2v = ema_seed_update(e2, e1v, short, 2.0 / (short as f64 + 1.0));
+    let a1v = ema_seed_update(a1, abs_mom, long, 2.0 / (long as f64 + 1.0));
+    let a2v = ema_seed_update(a2, a1v, short, 2.0 / (short as f64 + 1.0));
+    if *n < gate {
+        *value = None;
+        return f64::NAN;
+    }
+    if a2v.is_nan() {
+        *value = None;
+        return f64::NAN;
+    }
+    if a2v == 0.0 {
+        *value = Some(0.0);
+        return 0.0;
+    }
+    if e2v.is_nan() {
+        *value = None;
+        return f64::NAN;
+    }
+    let out = e2v / a2v;
+    *value = Some(out);
+    out
+}
+
+/// `ta.wad` kernel (`_wad_inc_update`); shared by `ta.wad` and `ta.wvad`.
+fn wad_step(
+    wad: &mut f64,
+    prev_c: &mut Option<f64>,
+    started: &mut bool,
+    h: f64,
+    l: f64,
+    c: f64,
+    v: f64,
+) -> f64 {
+    let cf = finite_opt(c);
+    let vv = if v.is_nan() { 0.0 } else { v };
+    if !*started {
+        *started = true;
+        *prev_c = cf;
+        *wad = 0.0;
+        return 0.0;
+    }
+    if let (Some(cur), Some(prev)) = (cf, *prev_c) {
+        let hi = finite_opt(h).unwrap_or(cur);
+        let lo = finite_opt(l).unwrap_or(cur);
+        if cur > prev {
+            *wad += vv * (cur - lo);
+        } else if cur < prev {
+            *wad -= vv * (hi - cur);
+        }
+    }
+    if cf.is_some() {
+        *prev_c = cf;
+    }
+    *wad
+}
+
+/// `ta.nvi` / `ta.pvi` kernel (`_nvi_inc_update` / `_pvi_inc_update`).
+#[allow(clippy::too_many_arguments)]
+fn cum_index_step(
+    value: &mut f64,
+    prev_c: &mut Option<f64>,
+    prev_v: &mut Option<f64>,
+    started: &mut bool,
+    c: f64,
+    v: f64,
+    up: bool,
+) -> f64 {
+    let cf = finite_opt(c);
+    let vv = if v.is_nan() { 0.0 } else { v };
+    if !*started {
+        *started = true;
+        *prev_c = cf;
+        *prev_v = Some(vv);
+        *value = 1000.0;
+        return 1000.0;
+    }
+    if let (Some(cur), Some(prev)) = (cf, *prev_c) {
+        let close_change = if prev != 0.0 {
+            (cur - prev) / prev
+        } else {
+            0.0
+        };
+        let pv = prev_v.unwrap_or(0.0);
+        let hit = if up { vv > pv } else { vv < pv };
+        if hit {
+            *value *= 1.0 + close_change;
+        }
+    }
+    if cf.is_some() {
+        *prev_c = cf;
+    }
+    *prev_v = Some(vv);
+    *value
+}
+
+/// `ta.pvt` / `ta.vpt` kernel (`_vpt_inc_update`).
+fn pvt_step(value: &mut f64, prev_c: &mut Option<f64>, started: &mut bool, c: f64, v: f64) -> f64 {
+    let cf = finite_opt(c);
+    let vv = if v.is_nan() { 0.0 } else { v };
+    if !*started {
+        *started = true;
+        *prev_c = cf;
+        *value = 0.0;
+        return 0.0;
+    }
+    if let (Some(cur), Some(prev)) = (cf, *prev_c) {
+        if prev != 0.0 {
+            *value += vv * ((cur - prev) / prev);
+        }
+    }
+    if cf.is_some() {
+        *prev_c = cf;
+    }
+    *value
+}
+
+enum VwapOut {
+    Value(f64),
+    Bands(f64, f64, f64),
+}
+
+/// `ta.vwap` kernel (`_vwap_inc_update`).
+#[allow(clippy::too_many_arguments)]
+fn vwap_step(
+    cum_pv: &mut f64,
+    cum_v: &mut f64,
+    cum_p2v: &mut f64,
+    day: &mut Option<f64>,
+    price: f64,
+    volume: f64,
+    anchor: Option<&Value>,
+    mult: Option<&Value>,
+    time_day: Option<f64>,
+) -> VwapOut {
+    let mut reset = false;
+    if anchor.is_none() {
+        if let Some(d) = time_day {
+            if let Some(prev) = *day {
+                if prev != d {
+                    reset = true;
+                }
+            }
+            *day = Some(d);
+        }
+    }
+    if let Some(a) = anchor {
+        if value_truthy(a) {
+            reset = true;
+        }
+    }
+    if reset {
+        *cum_pv = 0.0;
+        *cum_v = 0.0;
+        *cum_p2v = 0.0;
+    }
+    if price.is_nan() {
+        let vwap = if *cum_v != 0.0 {
+            *cum_pv / *cum_v
+        } else {
+            f64::NAN
+        };
+        return VwapOut::Value(vwap);
+    }
+    let v = if volume.is_nan() { 0.0 } else { volume };
+    *cum_pv += price * v;
+    *cum_v += v;
+    *cum_p2v += price * price * v;
+    let vwap = if *cum_v != 0.0 {
+        *cum_pv / *cum_v
+    } else {
+        price
+    };
+    match mult {
+        None => VwapOut::Value(vwap),
+        Some(m) => {
+            let mm = src_val(m);
+            let sd = if *cum_v != 0.0 {
+                (*cum_p2v / *cum_v - vwap * vwap).max(0.0).sqrt()
+            } else {
+                0.0
+            };
+            VwapOut::Bands(vwap, vwap + sd * mm, vwap - sd * mm)
+        }
+    }
+}
+
+/// Pine truthiness for an anchor condition.
+fn value_truthy(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::Int(i) => *i != 0,
+        Value::Float(f) => !f.is_nan() && *f != 0.0,
+        Value::Na => false,
+        Value::Str(s) => !s.is_empty(),
+        Value::Series(s) => {
+            let x = s.current();
+            !x.is_nan() && x != 0.0
+        }
+        _ => false,
     }
 }
