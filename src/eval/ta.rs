@@ -285,6 +285,34 @@ pub(crate) enum TaState {
         prev: Option<f64>,
         pairs: VecDeque<(f64, f64)>,
     },
+    /// `ta.apo` — fast/slow SMA-seeded EMAs over one source.
+    Apo {
+        fast: EmaSeed,
+        slow: EmaSeed,
+    },
+    /// `ta.emv` — previous high/low plus a ring of the last `length` valid
+    /// per-bar samples (na samples are skipped, PYNE-style).
+    Emv {
+        prev_h: Option<f64>,
+        prev_l: Option<f64>,
+        window: VecDeque<f64>,
+    },
+    /// `ta.stochrsi` — Wilder RSI state plus a ring of the last
+    /// `stoch_length` valid RSI values.
+    StochRsi {
+        rsi: Box<TaState>,
+        ring: VecDeque<f64>,
+    },
+    /// `ta.klinger` — `hlc3` trend/CM recurrence plus the fast/slow EMA legs
+    /// over the volume force.
+    Klinger {
+        prev_hlc: Option<f64>,
+        prev_trend: f64,
+        prev_dm: f64,
+        cm: f64,
+        fast: EmaSeed,
+        slow: EmaSeed,
+    },
 }
 
 /// PYNE `_rma_state_step` kernel: SMA-seeded RMA where an `na` sample before
@@ -454,6 +482,22 @@ pub(crate) const TA_MEMBERS: &[&str] = &[
     "cmf",
     "dpo",
     "kst",
+    // slice 33a — Pyne indicator remainder exposed under `ta.*`
+    "apo",
+    "bb_pct",
+    "donchian",
+    "emv",
+    "ichimoku",
+    "stochrsi",
+    "klinger",
+    "garman_klass",
+    "parkinson",
+    "atr_normalized",
+    "sma_weighted",
+    "beta",
+    "r_squared",
+    "kurtosis",
+    "skewness",
 ];
 
 /// Entry point. `tag` is the member name without the `ta.` prefix.
@@ -2987,6 +3031,546 @@ fn dispatch(
             }
             unreachable!()
         }
+        // ── slice 33a: Pyne indicator remainder under `ta.*` ──────────
+        // `ta.bb_pct(length=20, mult=2.0)` — Bollinger %B:
+        // 100*(close-lower)/(upper-lower), clamped to [0, 100]; flat → 50.
+        "bb_pct" => {
+            check_arity(args, 0, 2, "ta.bb_pct", span)?;
+            let len = period_or(args, 0, 20, "ta.bb_pct", span)?;
+            let mult = number_or(args, 1, 2.0, "ta.bb_pct", span)?;
+            if len == 0 {
+                return Ok(Value::Na);
+            }
+            let close = context_series_value(env, "close", "ta.bb_pct", span)?;
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            if let TaState::Window { buf } = &mut *st {
+                push_window(buf, close, len);
+                if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
+                    return Ok(Value::Na);
+                }
+                let mean = buf.iter().sum::<f64>() / len as f64;
+                let var = buf.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / len as f64;
+                let sd = var.sqrt();
+                let upper = mean + mult * sd;
+                let lower = mean - mult * sd;
+                if upper == lower {
+                    return Ok(Value::Float(50.0));
+                }
+                let pct = 100.0 * (close - lower) / (upper - lower);
+                return Ok(to_value(pct.clamp(0.0, 100.0)));
+            }
+            unreachable!()
+        }
+        // `ta.apo(source, fast=12, slow=26)` — Absolute Price Oscillator:
+        // ema(source, fast) - ema(source, slow), SMA-seeded.
+        "apo" => {
+            check_arity(args, 1, 3, "ta.apo", span)?;
+            let src = src_val(&args[0]);
+            let fast = period_or(args, 1, 12, "ta.apo", span)?;
+            let slow = period_or(args, 2, 26, "ta.apo", span)?;
+            if fast == 0 || slow == 0 {
+                return Ok(Value::Na);
+            }
+            let mut st = env.ta_state(key, || TaState::Apo {
+                fast: EmaSeed::default(),
+                slow: EmaSeed::default(),
+            });
+            if let TaState::Apo { fast: f, slow: s } = &mut *st {
+                let fv = ema_seed_update(f, src, fast, 2.0 / (fast as f64 + 1.0));
+                let sv = ema_seed_update(s, src, slow, 2.0 / (slow as f64 + 1.0));
+                return Ok(to_value(fv - sv));
+            }
+            unreachable!()
+        }
+        // `ta.emv(length=14)` — ease of movement, SMA-smoothed over the last
+        // `length` valid samples; na/zero-volume/zero-height bars are skipped.
+        "emv" => {
+            check_arity(args, 0, 1, "ta.emv", span)?;
+            let len = period_or(args, 0, 14, "ta.emv", span)?;
+            if len == 0 {
+                return Ok(Value::Na);
+            }
+            let high = context_series_value(env, "high", "ta.emv", span)?;
+            let low = context_series_value(env, "low", "ta.emv", span)?;
+            let volume = context_series_value(env, "volume", "ta.emv", span)?;
+            let mut st = env.ta_state(key, || TaState::Emv {
+                prev_h: None,
+                prev_l: None,
+                window: VecDeque::with_capacity(len),
+            });
+            if let TaState::Emv {
+                prev_h,
+                prev_l,
+                window,
+            } = &mut *st
+            {
+                let box_height = high - low;
+                let sample = match (*prev_h, *prev_l) {
+                    (Some(ph), Some(pl))
+                        if !high.is_nan()
+                            && !low.is_nan()
+                            && !volume.is_nan()
+                            && !ph.is_nan()
+                            && !pl.is_nan()
+                            && volume != 0.0
+                            && box_height != 0.0 =>
+                    {
+                        let distance = (high + low) * 0.5 - (ph + pl) * 0.5;
+                        Some(distance * box_height / volume)
+                    }
+                    _ => None,
+                };
+                if !high.is_nan() {
+                    *prev_h = Some(high);
+                }
+                if !low.is_nan() {
+                    *prev_l = Some(low);
+                }
+                if let Some(s) = sample {
+                    push_window(window, s, len);
+                }
+                if window.len() < len {
+                    return Ok(Value::Na);
+                }
+                return Ok(to_value(window.iter().sum::<f64>() / len as f64));
+            }
+            unreachable!()
+        }
+        // `ta.stochrsi(rsi_length=14, stoch_length=14)` — Wilder RSI, then
+        // %K over the last `stoch_length` valid RSI values; flat range → 50.
+        "stochrsi" => {
+            check_arity(args, 0, 2, "ta.stochrsi", span)?;
+            let rsi_len = period_or(args, 0, 14, "ta.stochrsi", span)?;
+            let stoch_len = period_or(args, 1, 14, "ta.stochrsi", span)?;
+            if rsi_len == 0 || stoch_len == 0 {
+                return Ok(Value::Na);
+            }
+            let close = context_series_value(env, "close", "ta.stochrsi", span)?;
+            let mut st = env.ta_state(key, || TaState::StochRsi {
+                rsi: Box::new(TaState::Rsi {
+                    prev: None,
+                    avg_gain: None,
+                    avg_loss: None,
+                    seed_gain: Vec::new(),
+                    seed_loss: Vec::new(),
+                }),
+                ring: VecDeque::with_capacity(stoch_len),
+            });
+            if let TaState::StochRsi { rsi, ring } = &mut *st {
+                let rsi_f = match rsi_step(rsi.as_mut(), close, rsi_len) {
+                    Value::Float(f) => f,
+                    _ => return Ok(Value::Na),
+                };
+                push_window(ring, rsi_f, stoch_len);
+                if ring.len() < stoch_len {
+                    return Ok(Value::Na);
+                }
+                let hi = ring.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let lo = ring.iter().copied().fold(f64::INFINITY, f64::min);
+                let range = hi - lo;
+                if range == 0.0 {
+                    return Ok(Value::Float(50.0));
+                }
+                return Ok(to_value(100.0 * (rsi_f - lo) / range));
+            }
+            unreachable!()
+        }
+        // `ta.klinger(fast=34, slow=55)` — classic Klinger oscillator:
+        // ema(vf, fast) - ema(vf, slow) over the CM/DM volume force.
+        "klinger" => {
+            check_arity(args, 0, 2, "ta.klinger", span)?;
+            let fast_len = period_or(args, 0, 34, "ta.klinger", span)?;
+            let slow_len = period_or(args, 1, 55, "ta.klinger", span)?;
+            if fast_len == 0 || slow_len == 0 {
+                return Ok(Value::Na);
+            }
+            let high = context_series_value(env, "high", "ta.klinger", span)?;
+            let low = context_series_value(env, "low", "ta.klinger", span)?;
+            let close = context_series_value(env, "close", "ta.klinger", span)?;
+            let volume = context_series_value(env, "volume", "ta.klinger", span)?;
+            if high.is_nan() || low.is_nan() || close.is_nan() || volume.is_nan() {
+                return Ok(Value::Na);
+            }
+            let mut st = env.ta_state(key, || TaState::Klinger {
+                prev_hlc: None,
+                prev_trend: 0.0,
+                prev_dm: 0.0,
+                cm: 0.0,
+                fast: EmaSeed::default(),
+                slow: EmaSeed::default(),
+            });
+            if let TaState::Klinger {
+                prev_hlc,
+                prev_trend,
+                prev_dm,
+                cm,
+                fast,
+                slow,
+            } = &mut *st
+            {
+                let hlc = (high + low + close) / 3.0;
+                let dm = high - low;
+                let trend = match *prev_hlc {
+                    Some(prev) if hlc > prev => 1.0,
+                    Some(prev) if hlc < prev => -1.0,
+                    Some(_) => 0.0,
+                    None => 0.0,
+                };
+                let next_cm = match *prev_hlc {
+                    None => dm,
+                    Some(_) if trend == *prev_trend => *cm + dm,
+                    Some(_) => *prev_dm + dm,
+                };
+                // Canonical Klinger force:
+                // VF = volume * |2*(DM/CM - 1)| * trend * 100.
+                let vf = if dm == 0.0 {
+                    0.0
+                } else {
+                    volume * (2.0 * (dm / next_cm - 1.0)).abs() * trend * 100.0
+                };
+                *prev_hlc = Some(hlc);
+                *prev_trend = trend;
+                *prev_dm = dm;
+                *cm = next_cm;
+                let fv = ema_seed_update(fast, vf, fast_len, 2.0 / (fast_len as f64 + 1.0));
+                let sv = ema_seed_update(slow, vf, slow_len, 2.0 / (slow_len as f64 + 1.0));
+                return Ok(to_value(fv - sv));
+            }
+            unreachable!()
+        }
+        // `ta.donchian(length=20)` — [mid, upper, lower] over high/low;
+        // na inside a full window is skipped.
+        "donchian" => {
+            check_arity(args, 0, 1, "ta.donchian", span)?;
+            let len = period_or(args, 0, 20, "ta.donchian", span)?;
+            if len == 0 {
+                return Ok(Value::Na);
+            }
+            let high = context_series_value(env, "high", "ta.donchian", span)?;
+            let low = context_series_value(env, "low", "ta.donchian", span)?;
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(len),
+                b: VecDeque::with_capacity(len),
+            });
+            if let TaState::TwoWindow { a: highs, b: lows } = &mut *st {
+                push_window(highs, high, len);
+                push_window(lows, low, len);
+                if highs.len() < len || lows.len() < len {
+                    return Ok(Value::Na);
+                }
+                let upper = window_extreme(highs, len, true);
+                let lower = window_extreme(lows, len, false);
+                if upper.is_nan() || lower.is_nan() {
+                    return Ok(Value::Na);
+                }
+                let mid = (upper + lower) * 0.5;
+                return Ok(num_array(&[mid, upper, lower]));
+            }
+            unreachable!()
+        }
+        // `ta.ichimoku(fast=9, slow=26, senkou_b=52)` — [tenkan, kijun,
+        // senkou_a, senkou_b]; each component warms up independently.
+        "ichimoku" => {
+            check_arity(args, 0, 3, "ta.ichimoku", span)?;
+            let fast = period_or(args, 0, 9, "ta.ichimoku", span)?;
+            let slow = period_or(args, 1, 26, "ta.ichimoku", span)?;
+            let span_b = period_or(args, 2, 52, "ta.ichimoku", span)?;
+            if fast == 0 || slow == 0 || span_b == 0 {
+                return Ok(Value::Na);
+            }
+            let keep = fast.max(slow).max(span_b);
+            let high = context_series_value(env, "high", "ta.ichimoku", span)?;
+            let low = context_series_value(env, "low", "ta.ichimoku", span)?;
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(keep),
+                b: VecDeque::with_capacity(keep),
+            });
+            if let TaState::TwoWindow { a: highs, b: lows } = &mut *st {
+                push_window(highs, high, keep);
+                push_window(lows, low, keep);
+                let tenkan = mid_of(highs, lows, fast);
+                let kijun = mid_of(highs, lows, slow);
+                let senkou_a = match (tenkan, kijun) {
+                    (Some(t), Some(k)) => Some((t + k) * 0.5),
+                    _ => None,
+                };
+                let senkou_b = mid_of(highs, lows, span_b);
+                let nan = f64::NAN;
+                return Ok(num_array(&[
+                    tenkan.unwrap_or(nan),
+                    kijun.unwrap_or(nan),
+                    senkou_a.unwrap_or(nan),
+                    senkou_b.unwrap_or(nan),
+                ]));
+            }
+            unreachable!()
+        }
+        // `ta.garman_klass(period=20)` — sqrt(mean(per-bar GK variance)).
+        "garman_klass" => {
+            check_arity(args, 0, 1, "ta.garman_klass", span)?;
+            let len = period_or(args, 0, 20, "ta.garman_klass", span)?;
+            if len == 0 {
+                return Ok(Value::Na);
+            }
+            let high = context_series_value(env, "high", "ta.garman_klass", span)?;
+            let low = context_series_value(env, "low", "ta.garman_klass", span)?;
+            let close = context_series_value(env, "close", "ta.garman_klass", span)?;
+            let open = context_series_value(env, "open", "ta.garman_klass", span)?;
+            let sample = if high.is_nan()
+                || low.is_nan()
+                || close.is_nan()
+                || open.is_nan()
+                || high <= low
+                || high <= 0.0
+                || open <= 0.0
+                || close <= 0.0
+            {
+                None
+            } else {
+                let hl = (high / low).ln();
+                let co = (close / open).ln();
+                Some(0.5 * hl * hl - (2.0 * std::f64::consts::LN_2 - 1.0) * co * co)
+            };
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            if let TaState::Window { buf } = &mut *st {
+                if let Some(x) = sample {
+                    push_window(buf, x, len);
+                }
+                if buf.len() < len {
+                    return Ok(Value::Na);
+                }
+                return Ok(to_value((buf.iter().sum::<f64>() / len as f64).sqrt()));
+            }
+            unreachable!()
+        }
+        // `ta.parkinson(period=20)` — sqrt(mean(ln(H/L)^2 / (4 ln 2))).
+        "parkinson" => {
+            check_arity(args, 0, 1, "ta.parkinson", span)?;
+            let len = period_or(args, 0, 20, "ta.parkinson", span)?;
+            if len == 0 {
+                return Ok(Value::Na);
+            }
+            let high = context_series_value(env, "high", "ta.parkinson", span)?;
+            let low = context_series_value(env, "low", "ta.parkinson", span)?;
+            let sample =
+                if high.is_nan() || low.is_nan() || high <= low || high <= 0.0 || low <= 0.0 {
+                    None
+                } else {
+                    let hl = (high / low).ln();
+                    Some(hl * hl / (4.0 * std::f64::consts::LN_2))
+                };
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            if let TaState::Window { buf } = &mut *st {
+                if let Some(x) = sample {
+                    push_window(buf, x, len);
+                }
+                if buf.len() < len {
+                    return Ok(Value::Na);
+                }
+                return Ok(to_value((buf.iter().sum::<f64>() / len as f64).sqrt()));
+            }
+            unreachable!()
+        }
+        // `ta.atr_normalized(period=14)` — 100 * ta.atr(period) / close.
+        "atr_normalized" => {
+            check_arity(args, 0, 1, "ta.atr_normalized", span)?;
+            let len = period_or(args, 0, 14, "ta.atr_normalized", span)?;
+            if len == 0 {
+                return Ok(Value::Na);
+            }
+            let close = context_series_value(env, "close", "ta.atr_normalized", span)?;
+            let tr = match tr_of_bar(env) {
+                Value::Float(f) => f,
+                _ => f64::NAN,
+            };
+            let mut st = env.ta_state(key, || TaState::Smoothed {
+                prev: None,
+                seed: Vec::new(),
+            });
+            let atr = smoothed_step(&mut st, tr, len, false);
+            if close.is_nan() || close == 0.0 {
+                return Ok(Value::Na);
+            }
+            match atr {
+                Value::Float(f) => Ok(to_value(100.0 * f / close)),
+                _ => Ok(Value::Na),
+            }
+        }
+        // `ta.sma_weighted(source, period=20, weight="linear")` — weighted MA
+        // with linear / quadratic / sqrt weights (oldest → newest).
+        "sma_weighted" => {
+            check_arity(args, 1, 3, "ta.sma_weighted", span)?;
+            let src = src_val(&args[0]);
+            let len = period_or(args, 1, 20, "ta.sma_weighted", span)?;
+            let weight = string_or(args, 2, "linear", "ta.sma_weighted", span)?;
+            if len == 0 {
+                return Ok(Value::Na);
+            }
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            if let TaState::Window { buf } = &mut *st {
+                push_window(buf, src, len);
+                if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
+                    return Ok(Value::Na);
+                }
+                let mut total = 0.0;
+                let mut wsum = 0.0;
+                for (i, &v) in buf.iter().enumerate() {
+                    let w = match weight.as_str() {
+                        "quadratic" => ((i + 1) as f64).powi(2),
+                        "sqrt" => ((i + 1) as f64).sqrt(),
+                        _ => (i + 1) as f64,
+                    };
+                    total += v * w;
+                    wsum += w;
+                }
+                return Ok(to_value(total / wsum));
+            }
+            unreachable!()
+        }
+        // `ta.beta(series1, series2, length=20)` = cov(s1, s2) / var(s2).
+        "beta" => {
+            check_arity(args, 2, 3, "ta.beta", span)?;
+            let a = src_val(&args[0]);
+            let b = src_val(&args[1]);
+            let len = period_or(args, 2, 20, "ta.beta", span)?;
+            if len == 0 {
+                return Ok(Value::Na);
+            }
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(len),
+                b: VecDeque::with_capacity(len),
+            });
+            if let TaState::TwoWindow { a: wa, b: wb } = &mut *st {
+                push_window(wa, a, len);
+                push_window(wb, b, len);
+                if wa.len() < len
+                    || wb.len() < len
+                    || wa.iter().chain(wb.iter()).any(|v| v.is_nan())
+                {
+                    return Ok(Value::Na);
+                }
+                let mean_a = wa.iter().sum::<f64>() / len as f64;
+                let mean_b = wb.iter().sum::<f64>() / len as f64;
+                let cov = wa
+                    .iter()
+                    .zip(wb.iter())
+                    .map(|(&x, &y)| (x - mean_a) * (y - mean_b))
+                    .sum::<f64>()
+                    / len as f64;
+                let var_b =
+                    wb.iter().map(|&y| (y - mean_b) * (y - mean_b)).sum::<f64>() / len as f64;
+                if var_b == 0.0 {
+                    return Ok(Value::Float(0.0));
+                }
+                return Ok(to_value(cov / var_b));
+            }
+            unreachable!()
+        }
+        // `ta.r_squared(series1, series2, length=20)` = corr(s1, s2)^2 in
+        // [0, 1]; zero variance → 0.
+        "r_squared" => {
+            check_arity(args, 2, 3, "ta.r_squared", span)?;
+            let a = src_val(&args[0]);
+            let b = src_val(&args[1]);
+            let len = period_or(args, 2, 20, "ta.r_squared", span)?;
+            if len == 0 {
+                return Ok(Value::Na);
+            }
+            let mut st = env.ta_state(key, || TaState::TwoWindow {
+                a: VecDeque::with_capacity(len),
+                b: VecDeque::with_capacity(len),
+            });
+            if let TaState::TwoWindow { a: wa, b: wb } = &mut *st {
+                push_window(wa, a, len);
+                push_window(wb, b, len);
+                if wa.len() < len
+                    || wb.len() < len
+                    || wa.iter().chain(wb.iter()).any(|v| v.is_nan())
+                {
+                    return Ok(Value::Na);
+                }
+                let mean_a = wa.iter().sum::<f64>() / len as f64;
+                let mean_b = wb.iter().sum::<f64>() / len as f64;
+                let cov = wa
+                    .iter()
+                    .zip(wb.iter())
+                    .map(|(&x, &y)| (x - mean_a) * (y - mean_b))
+                    .sum::<f64>()
+                    / len as f64;
+                let var_a =
+                    wa.iter().map(|&x| (x - mean_a) * (x - mean_a)).sum::<f64>() / len as f64;
+                let var_b =
+                    wb.iter().map(|&y| (y - mean_b) * (y - mean_b)).sum::<f64>() / len as f64;
+                if var_a == 0.0 || var_b == 0.0 {
+                    return Ok(Value::Float(0.0));
+                }
+                let corr = cov / (var_a * var_b).sqrt();
+                return Ok(to_value((corr * corr).clamp(0.0, 1.0)));
+            }
+            unreachable!()
+        }
+        // `ta.kurtosis(source, period=20)` — population excess kurtosis.
+        "kurtosis" => {
+            check_arity(args, 1, 2, "ta.kurtosis", span)?;
+            let src = src_val(&args[0]);
+            let len = period_or(args, 1, 20, "ta.kurtosis", span)?;
+            if len == 0 {
+                return Ok(Value::Na);
+            }
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            if let TaState::Window { buf } = &mut *st {
+                push_window(buf, src, len);
+                if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
+                    return Ok(Value::Na);
+                }
+                let m = buf.iter().sum::<f64>() / len as f64;
+                let var = buf.iter().map(|&v| (v - m) * (v - m)).sum::<f64>() / len as f64;
+                let sd = var.sqrt();
+                if sd == 0.0 {
+                    return Ok(Value::Float(0.0));
+                }
+                let fourth = buf.iter().map(|&v| (v - m).powi(4)).sum::<f64>() / len as f64;
+                return Ok(to_value(fourth / sd.powi(4) - 3.0));
+            }
+            unreachable!()
+        }
+        // `ta.skewness(source, period=20)` — population skewness.
+        "skewness" => {
+            check_arity(args, 1, 2, "ta.skewness", span)?;
+            let src = src_val(&args[0]);
+            let len = period_or(args, 1, 20, "ta.skewness", span)?;
+            if len == 0 {
+                return Ok(Value::Na);
+            }
+            let mut st = env.ta_state(key, || TaState::Window {
+                buf: VecDeque::with_capacity(len),
+            });
+            if let TaState::Window { buf } = &mut *st {
+                push_window(buf, src, len);
+                if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
+                    return Ok(Value::Na);
+                }
+                let m = buf.iter().sum::<f64>() / len as f64;
+                let var = buf.iter().map(|&v| (v - m) * (v - m)).sum::<f64>() / len as f64;
+                let sd = var.sqrt();
+                if sd == 0.0 {
+                    return Ok(Value::Float(0.0));
+                }
+                let third = buf.iter().map(|&v| (v - m).powi(3)).sum::<f64>() / len as f64;
+                return Ok(to_value(third / sd.powi(3)));
+            }
+            unreachable!()
+        }
         other => Err(EvalError::at(
             span,
             format!(
@@ -3119,6 +3703,125 @@ fn period_len(v: &Value, name: &str, span: Span) -> Result<Option<usize>, EvalEr
             format!("{name}: length must be an integer"),
         )),
     }
+}
+
+/// Arity gate for the slice-33a `ta.*` remainder: a spanned error naming the
+/// function and the accepted range.
+fn check_arity(
+    args: &[Value],
+    min: usize,
+    max: usize,
+    name: &str,
+    span: Span,
+) -> Result<(), EvalError> {
+    let got = args.len();
+    if got < min || got > max {
+        let expected = if min == max {
+            format!("{min}")
+        } else {
+            format!("{min}..={max}")
+        };
+        return Err(EvalError::at(
+            span,
+            format!("`{name}` takes {expected} argument(s), got {got}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Period argument at `idx`, or `default` when absent. Integral `< 1` is
+/// reported as `0` (the caller returns `na`); non-integral is a spanned error.
+fn period_or(
+    args: &[Value],
+    idx: usize,
+    default: usize,
+    name: &str,
+    span: Span,
+) -> Result<usize, EvalError> {
+    match args.get(idx) {
+        None => Ok(default),
+        Some(v) => match period_value(v) {
+            Some(i) if i >= 1 => Ok(i as usize),
+            Some(_) => Ok(0),
+            None => Err(EvalError::at(
+                span,
+                format!("`{name}` argument #{} must be a positive integer", idx + 1),
+            )),
+        },
+    }
+}
+
+/// Numeric argument at `idx`, or `default` when absent/`na`; bool/string is a
+/// spanned error.
+fn number_or(
+    args: &[Value],
+    idx: usize,
+    default: f64,
+    name: &str,
+    span: Span,
+) -> Result<f64, EvalError> {
+    match args.get(idx) {
+        None | Some(Value::Na) => Ok(default),
+        Some(Value::Int(i)) => Ok(*i as f64),
+        Some(Value::Float(f)) => Ok(*f),
+        Some(Value::Series(s)) => Ok(s.current()),
+        Some(_) => Err(EvalError::at(
+            span,
+            format!("`{name}` argument #{} must be a number", idx + 1),
+        )),
+    }
+}
+
+/// String argument at `idx`, or `default` when absent/`na`; a non-string is a
+/// spanned error.
+fn string_or(
+    args: &[Value],
+    idx: usize,
+    default: &str,
+    name: &str,
+    span: Span,
+) -> Result<String, EvalError> {
+    match args.get(idx) {
+        None | Some(Value::Na) => Ok(default.to_string()),
+        Some(Value::Str(s)) => Ok(s.as_ref().to_string()),
+        Some(_) => Err(EvalError::at(
+            span,
+            format!("`{name}` argument #{} must be a string", idx + 1),
+        )),
+    }
+}
+
+/// `(highest(high, n) + lowest(low, n)) / 2` over the tail `n` samples, or
+/// `None` while the window is short or entirely na. The buffer may be deeper
+/// than `n` (ichimoku keeps `max(fast, slow, senkou_b)`), so scan the tail.
+fn mid_of(highs: &VecDeque<f64>, lows: &VecDeque<f64>, n: usize) -> Option<f64> {
+    if highs.len() < n || lows.len() < n {
+        return None;
+    }
+    let hi = tail_extreme(highs, n, true)?;
+    let lo = tail_extreme(lows, n, false)?;
+    Some((hi + lo) * 0.5)
+}
+
+/// Extreme of the last `n` samples, skipping na; `None` when all are na.
+fn tail_extreme(buf: &VecDeque<f64>, n: usize, want_max: bool) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    for &v in buf.iter().skip(buf.len().saturating_sub(n)) {
+        if v.is_nan() {
+            continue;
+        }
+        best = Some(match best {
+            Some(b) => {
+                if want_max {
+                    b.max(v)
+                } else {
+                    b.min(v)
+                }
+            }
+            None => v,
+        });
+    }
+    best
 }
 
 fn stddev_of(buf: &VecDeque<f64>, len: usize, biased: bool) -> Value {
