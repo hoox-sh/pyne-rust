@@ -16,8 +16,8 @@ is the bug.
   PYNE 0.7.6 registered builtin names are implemented, with **0** missing,
   **0** stubs, **0** out-of-scope, and **0** host-dependent. Every namespace is
   at **100%**.
-- **Tests:** **3,088 passed / 0 failed / 0 ignored** in the default feature set;
-  **3,168 passed / 0 failed / 3 ignored** with `--all-features` (the ignored
+- **Tests:** **3,150 passed / 0 failed / 0 ignored** in the default feature set;
+  **3,230 passed / 0 failed / 3 ignored** with `--all-features` (the ignored
   tests are opt-in timing gates).
 - **Smoke corpus:** last recorded **19/20** on 2026-11-30; the one failure is a
   Markdown document in the corpus, so the durable corpus is **19/19**.
@@ -38,11 +38,11 @@ From source:
 ```sh
 git clone https://github.com/hoox-sh/pyne-rust.git
 cd pyne-rust
-rustup show          # reads rust-toolchain.toml (1.95.0)
+rustup show          # reads rust-toolchain.toml (1.100.1)
 cargo build
 ```
 
-The MSRV is Rust **1.95.0** (`rust-version` in `Cargo.toml`).
+The MSRV is Rust **1.100.1** (`rust-version` in `Cargo.toml`).
 
 ## Five-minute example
 
@@ -108,6 +108,30 @@ a sandbox. Untrusted Pine stays on the VM.
 - [`llms.txt`](https://hoox.sh/pyne-rust/docs/llms.txt) and
   [`llm.txt`](https://hoox.sh/pyne-rust/docs/llm.txt) for machine-readable maps
 
+## Command-line interface
+
+The crate also carries a `pyne` CLI for running scripts without a Rust host.
+It ships as source only — `cargo install pyne --locked` works once the 0.1.0
+release is tagged and on crates.io; nothing is published yet. Until then,
+build it from source (`cargo build --release --bin pyne`):
+
+```sh
+cargo install pyne --locked        # VM-only build; works after the 0.1.0 tag is published
+pyne check script.pine             # parse + static import check; silent on success
+pyne eval script.pine --bars bars.csv
+pyne eval script.pine --bars bars.csv --format json
+```
+
+`pyne check`/`pyne eval` take a script path (or `-` for stdin), bars as CSV or
+JSON (or `--bars-synth N` for a deterministic synthetic series), and exit `0`
+(ok), `1` (script failure), or `2` (usage/IO error). stdout carries data,
+stderr carries diagnostics. The CLI is VM-only by design — the `jit` feature is
+never enabled for it. See the
+[CLI guide](https://hoox.sh/pyne-rust/docs/enduser/cli) for the full contract.
+
+`pyne-bench` is a separate, internal benchmark harness shipped with the crate.
+See the [benchmarking guide](https://hoox.sh/pyne-rust/docs/enduser/guides/benchmarking).
+
 ## Build and test
 
 ```sh
@@ -115,9 +139,6 @@ a sandbox. Untrusted Pine stays on the VM.
 ./scripts/verify-features.sh     # default, jit, parallel, jit+parallel
 cargo test --features jit        # compiled-backend parity suites
 ```
-
-`pyne-bench` is a benchmark harness shipped with the crate, not a user-facing
-CLI. See the [benchmarking guide](https://hoox.sh/pyne-rust/docs/enduser/guides/benchmarking).
 
 ## Contributing
 

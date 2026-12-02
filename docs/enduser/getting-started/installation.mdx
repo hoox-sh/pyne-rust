@@ -21,7 +21,7 @@
 
 ---
 title: "Installation"
-description: "Add the pyne crate, pin Rust 1.95.0, choose feature flags, and build from source."
+description: "Add the pyne crate, pin Rust 1.100.1, choose feature flags, and build from source."
 ---
 
 # Installation
@@ -29,8 +29,9 @@ description: "Add the pyne crate, pin Rust 1.95.0, choose feature flags, and bui
 ## Abstract
 
 The package is `pyne` (version **0.1.0**, edition 2021). It is a library crate
-with one optional binary, `pyne-bench`, used as a benchmark harness. There is no
-user-facing CLI and no system dependency in the default build.
+with two binaries: `pyne`, the user-facing CLI (`pyne check` / `pyne eval`), and
+`pyne-bench`, the internal benchmark harness. Neither has a system dependency
+in the default build.
 
 ## Conceptual model
 
@@ -58,11 +59,11 @@ are not enabled by default and they do not change the public API shape.
 | Crate name | `pyne` |
 | Version | `0.1.0` |
 | Edition | 2021 |
-| MSRV | Rust **1.95.0** (`rust-version` in `Cargo.toml`) |
-| Pinned toolchain | `rust-toolchain.toml` pins `1.95.0` |
+| MSRV | Rust **1.100.1** (`rust-version` in `Cargo.toml`) |
+| Pinned toolchain | `rust-toolchain.toml` pins `1.100.1` |
 | Default features | none beyond std |
 | Optional features | `jit`, `parallel`, `jit-verify` |
-| Binary | `pyne-bench` (benchmark harness, not a product CLI) |
+| Binaries | `pyne` (the CLI: `check`, `eval`) and `pyne-bench` (benchmark harness) |
 
 ### Published path
 
@@ -73,14 +74,20 @@ cargo add pyne
 cargo add pyne --features jit
 cargo add pyne --features parallel
 cargo add pyne --features jit,parallel
+
+# the CLI:
+cargo install pyne --locked
+pyne --version
 ```
+
+See [Command line](/pyne-rust/docs/enduser/cli) for `pyne check` / `pyne eval`.
 
 ### From source
 
 ```sh
 git clone https://github.com/hoox-sh/pyne-rust.git
 cd pyne-rust
-rustup show          # reads rust-toolchain.toml (1.95.0)
+rustup show          # reads rust-toolchain.toml (1.100.1)
 cargo build
 cargo test
 ./scripts/verify.sh all
@@ -113,6 +120,7 @@ pyne = { path = "../pyne-rust" }
 ```sh
 # Default build: interpreter + IR VM, no optional dependencies.
 cargo build
+cargo run --bin pyne -- --version   # run the CLI from a checkout
 
 # Compiled backend and parallel sweeps.
 cargo build --features jit,parallel
@@ -123,19 +131,20 @@ cargo build --features jit,parallel
 
 ## Invariants & edge cases
 
-1. `rust-version = "1.95.0"` is the minimum; `rust-toolchain.toml` pins the
+1. `rust-version = "1.100.1"` is the minimum; `rust-toolchain.toml` pins the
    exact toolchain used by CI.
 2. Cranelift and `target-lexicon` are pinned with `=` in `Cargo.toml`
    (`0.135.10` and `0.13.6`); `rayon` is `1`.
 3. The crate is dual-licensed; see [Licensing](/pyne-rust/docs/devops/licensing).
-4. `pyne-bench` is built from `src/bin/pyne-bench.rs`; it is not installed as a
-   general-purpose command.
+4. `pyne` is built from `src/bin/pyne.rs` and is the user-facing CLI;
+   `pyne-bench` is built from `src/bin/pyne-bench.rs` and is the benchmark
+   harness. Both ship in the crate; neither runs the JIT by default.
 
 ## Failure modes
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `rustc 1.xx is not supported` | Toolchain older than 1.95.0 | `rustup update` or let `rust-toolchain.toml` select 1.95.0 |
+| `rustc 1.xx is not supported` | Toolchain older than 1.100.1 | `rustup update` or let `rust-toolchain.toml` select 1.100.1 |
 | `no matching package named pyne` | 0.1.0 is not on crates.io yet | Use a path or git dependency |
 | `feature jit is required` | `Backend::Compiled` without the feature | Build with `--features jit`, or use `Backend::Vm` |
 | Linker errors from Cranelift | Unsupported host target | The compiled backend is native-target only; use the VM |

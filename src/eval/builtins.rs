@@ -1187,7 +1187,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
     const MATH_CONSTS: &[(&str, f64)] = &[
         ("pi", std::f64::consts::PI),
         ("e", std::f64::consts::E),
-        ("phi", 1.618_033_988_749_895),
+        ("phi", std::f64::consts::GOLDEN_RATIO),
         ("rphi", 0.618_033_988_749_894_8),
     ];
     const STR_FNS: &[&str] = &[

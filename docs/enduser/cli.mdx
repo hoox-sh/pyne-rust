@@ -1,0 +1,189 @@
+# Copyright (c) 2026 HOOX · pyne-rust · hoox-sh (jango_blockchained)
+#
+# This file is part of pyne-rust.
+#
+# pyne-rust is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# pyne-rust is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with pyne-rust. If not, see <https://www.gnu.org/licenses/>.
+#
+# Commercial use is available under a separate license; see LICENSING.md.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Commercial
+
+---
+title: "Command line"
+description: "The pyne CLI: check and eval Pine Script v6 sources, exit codes, formats, and determinism."
+---
+
+# Command line
+
+## Abstract
+
+`pyne` is the user-facing CLI shipped in the same crate as the library. It has
+two subcommands — `pyne check` and `pyne eval` — and nothing else. It is a
+tool, not a hosted service: your bars go in, values come out. It is an
+independent, unofficial implementation of Pine Script® and is not affiliated
+with, endorsed by, or connected to TradingView, Inc.
+
+## Why this is a separate page
+
+The library is the product; the CLI is a thin, deterministic wrapper around it.
+Everything the CLI prints is a direct rendering of what the engine evaluates.
+
+## Install
+
+```sh
+cargo install pyne --locked
+```
+
+The binary is VM-only: it never selects the `jit` (compiled) backend, even
+though the crate carries one behind a feature flag. There is no system
+dependency and no configuration file.
+
+## `pyne check`
+
+Parses and statically validates a script without executing it.
+
+```sh
+pyne check path/to/script.pine
+pyne check - < script.pine        # script from stdin
+pyne check --library-path libs script.pine
+```
+
+Success prints nothing and exits `0`. Failure prints one diagnostic per line
+on stderr in the form `<file>:<line>:<col>: error: <message>` and exits `1`.
+`2` means usage or IO error (missing arguments, unreadable or non-UTF-8
+script, unknown flags).
+
+`check` validates imports statically: it resolves each `import
+namespace/name/version` against the `--library-path` search roots
+(`DIR/namespace/name/version.pine`), checks that the library file parses, and
+recurses into nested imports (cycle-safe). It does **not** execute library
+bodies, so errors that only appear when a library's top-level definitions are
+evaluated (for example `var x = 1 / 0` in a library) surface only under
+`pyne eval`.
+
+## `pyne eval`
+
+Parses and runs the script bar-by-bar over a bar series.
+
+```sh
+pyne eval script.pine --bars bars.csv
+pyne eval script.pine --bars bars.json
+pyne eval script.pine --bars-synth 100
+cat script.pine | pyne eval - --bars bars.csv
+pyne eval script.pine --bars - < bars.csv
+```
+
+Exactly one of `--bars` / `--bars-synth` is required. The output is the
+per-bar value of the script's last statement.
+
+### Flags
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--bars FILE` | — | Bars file: CSV or JSON (see below), or `-` for stdin. |
+| `--bars-synth N` | — | Deterministic synthetic bars, `1..=1,000,000`. Same generator as `pyne-bench`. For smoke tests, not for performance claims. |
+| `--timeframe TF` | `D` | Chart timeframe for `timeframe.*` (e.g. `D`, `4H`, `15`). Empty/whitespace means `D`. |
+| `--seed N` | `0x5EED5EED5EED5EED` | PRNG seed for `math.random`. Decimal, or `0x`-prefixed hex. |
+| `--format text\|json` | `text` | Output format (see below). |
+| `--library-path DIR` | none | Library search path, repeatable. Imports resolve as `DIR/<namespace>/<name>/<version>.pine`; first match wins. No network, no registry. |
+
+### Bars input
+
+**CSV** (canonical): header row required, columns case-insensitive in any
+order: `open,high,low,close,volume,time`. `time` is epoch seconds (parsed as
+float, truncated toward zero into an `i64`). Empty lines are skipped; unknown
+or duplicate columns are rejected (strict mode); non-finite numbers are
+rejected. A file is read as CSV iff its extension is `.csv`
+(case-insensitive).
+
+**JSON**: a single JSON array of bar objects with the same keys:
+
+```json
+[{"open": 10.0, "high": 12.0, "low": 9.0, "close": 11.0, "volume": 100, "time": 1700000000}]
+```
+
+`1e999`-style overflows and any other non-finite numbers are rejected.
+Anything else with a non-`.csv` extension is read as JSON.
+
+**Stdin** (`--bars -`): first non-whitespace byte `[` means JSON, otherwise
+CSV. Passing `-` for both the script and `--bars` is an error (exit `2`).
+
+Limits: 64 MiB and 1,000,000 bars, on both file and stdin paths. Larger inputs
+are rejected with exit `2` before parsing.
+
+### `--format text` (default)
+
+One line per bar: the unboxed value of the script's last statement, in the
+same order as the input bars. `na` prints as `na`; booleans as `true`/`false`;
+floats with shortest round-trip formatting; strings double-quoted with JSON
+escaping; non-finite floats print as `NaN`/`inf`/`-inf`.
+
+### `--format json`
+
+One JSON object on a single line:
+
+```json
+{"version":1,"bars":16,"timeframe":"D","seed":6840227782638526189,"values":[...],"plots":[...],"alerts":[...],"logs":[...]}
+```
+
+- `values` — one entry per bar, in input order; `na` is JSON `null`. NaN and
+  infinite floats also map to `null` (JSON cannot carry them).
+- `plots` — one object per recorded `plot()` call per bar:
+  `{"bar": 0, "kind": "plot", "title": "…", "value": 12.5}`. `title` is `null`
+  when the call had no title; `value` is the first value recorded for that
+  call on that bar (`null` when none).
+
+- `alerts` — recorded `alert()` calls: `{"bar": 12, "message": "...", "freq": "all"}`.
+- `logs` — recorded `log.*` calls: `{"bar": 3, "level": "info", "message": "..."}`.
+- The schema is stable within `0.1.x`; changes are additive-only. Anything
+  removed or renamed bumps the crate version.
+
+### Determinism
+
+Same script + same bars + same seed ⇒ byte-identical stdout, on the same
+build. The VM is deterministic; `math.random` draws from the seeded stream
+(`--seed`, default `0x5EED5EED5EED5EED`). Scripts that read wall-clock time
+(`timenow`) opt out of the guarantee; the flag cannot fix that. Bars are used
+in file order; the engine does not sort or deduplicate times.
+
+## Exit codes
+
+| Code | Meaning | Examples |
+| --- | --- | --- |
+| `0` | OK | `check` found nothing; `eval` ran to completion |
+| `1` | Script failure | Parse/validation diagnostics; `bar N: …` eval error; `PYNE_BACKEND=compiled` refusal |
+| `2` | Usage or IO error | Bad flags, missing arguments, unreadable/oversized/malformed bars, `--format` typo, both `-` arguments |
+
+No other codes exist. A panic in the CLI is a bug — file it.
+
+## stdout and stderr
+
+stdout is data and nothing else. Diagnostics (including `check` failures and
+`eval` errors) go to stderr. Piping `pyne eval ... | consumer` is safe;
+combining stderr into the pipe (`2>&1`) is your choice and breaks JSON
+consumers.
+
+## `PYNE_BACKEND`
+
+The CLI is VM-only. `PYNE_BACKEND=vm` (or empty, or unset) and
+`PYNE_BACKEND=auto` run the VM. `PYNE_BACKEND=compiled` (or `jit`) is
+**refused** with exit `1` and a message — it never selects the Cranelift
+backend. Any other value is a usage error (exit `2`). The variable can never
+make the CLI run JIT-compiled code.
+
+## See also
+
+- [Installation](/pyne-rust/docs/enduser/getting-started/installation)
+- [Benchmarking](/pyne-rust/docs/enduser/guides/benchmarking) — `pyne-bench`, the internal harness
+- [Runtime and API reference](/pyne-rust/docs/reference/runtime)

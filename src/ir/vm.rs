@@ -260,16 +260,16 @@ impl<'m> Vm<'m> {
                 Op::Const(i) => stack.push(module.consts[i as usize].clone()),
                 Op::Import(i) => {
                     let spec = &module.imports[i as usize];
-                    match crate::library::load(
-                        &spec.namespace,
-                        &spec.name,
-                        spec.version,
-                        &spec.alias,
-                        span,
-                        cx.env,
-                    ) {
-                        Ok(m) => stack.push(crate::eval::Value::Library(m)),
-                        Err(e) => return Err(e),
+                    {
+                        let m = crate::library::load(
+                            &spec.namespace,
+                            &spec.name,
+                            spec.version,
+                            &spec.alias,
+                            span,
+                            cx.env,
+                        )?;
+                        stack.push(crate::eval::Value::Library(m))
                     }
                 }
                 Op::Load(s) => stack.push(slots[frame_base(frames[cur].base) + s as usize].clone()),
@@ -671,36 +671,15 @@ impl<'m> Vm<'m> {
                             }
                             if tag.starts_with("input.") {
                                 let close = cx.env.get("close").cloned().unwrap_or(Value::Na);
-                                match crate::eval::call_input(
-                                    tag,
-                                    &positional,
-                                    named,
-                                    span,
-                                    close,
-                                    cx.env.input_overrides_opt(),
-                                ) {
-                                    Ok(v) => {
-                                        stack.push(crate::eval::maybe_wrap_series(
-                                            cx.env,
-                                            crate::eval::SiteKey::Slot(
-                                                module.site_series[ins.span as usize],
-                                            ),
-                                            any_series,
-                                            v,
-                                        ));
-                                        continue;
-                                    }
-                                    Err(e) => return Err(e),
-                                }
-                            }
-                            match crate::eval::call_builtin_named(
-                                tag,
-                                &positional,
-                                named,
-                                span,
-                                cx.env,
-                            ) {
-                                Ok(v) => {
+                                {
+                                    let v = crate::eval::call_input(
+                                        tag,
+                                        &positional,
+                                        named,
+                                        span,
+                                        close,
+                                        cx.env.input_overrides_opt(),
+                                    )?;
                                     stack.push(crate::eval::maybe_wrap_series(
                                         cx.env,
                                         crate::eval::SiteKey::Slot(
@@ -711,7 +690,24 @@ impl<'m> Vm<'m> {
                                     ));
                                     continue;
                                 }
-                                Err(e) => return Err(e),
+                            }
+                            {
+                                let v = crate::eval::call_builtin_named(
+                                    tag,
+                                    &positional,
+                                    named,
+                                    span,
+                                    cx.env,
+                                )?;
+                                stack.push(crate::eval::maybe_wrap_series(
+                                    cx.env,
+                                    crate::eval::SiteKey::Slot(
+                                        module.site_series[ins.span as usize],
+                                    ),
+                                    any_series,
+                                    v,
+                                ));
+                                continue;
                             }
                         }
                         Value::BoundBuiltin(def) => {
@@ -727,12 +723,10 @@ impl<'m> Vm<'m> {
                             let mut pos = Vec::with_capacity(positional.len() + 1);
                             pos.push(def.receiver.clone());
                             pos.extend(positional.iter().cloned());
-                            match crate::eval::call_builtin(def.name, &pos, span, cx.env) {
-                                Ok(v) => {
-                                    stack.push(v);
-                                    continue;
-                                }
-                                Err(e) => return Err(e),
+                            {
+                                let v = crate::eval::call_builtin(def.name, &pos, span, cx.env)?;
+                                stack.push(v);
+                                continue;
                             }
                         }
                         Value::Na => {
@@ -744,45 +738,39 @@ impl<'m> Vm<'m> {
                             continue;
                         }
                         Value::LibraryFn(f) => {
-                            match crate::library::call_library_fn(
+                            let v = crate::library::call_library_fn(
                                 f,
                                 span,
                                 &positional,
                                 &named,
                                 cx.env,
-                            ) {
-                                Ok(v) => {
-                                    stack.push(v);
-                                    continue;
-                                }
-                                Err(e) => return Err(e),
-                            }
+                            )?;
+                            stack.push(v);
+                            continue;
                         }
                         Value::Namespace(ns) => {
                             // Bare `input(...)` routes like the interpreter: the
                             // defval is returned unchanged.
                             if &**ns == "input" {
                                 let close = cx.env.get("close").cloned().unwrap_or(Value::Na);
-                                match crate::eval::call_input(
-                                    "input",
-                                    &positional,
-                                    named,
-                                    span,
-                                    close,
-                                    cx.env.input_overrides_opt(),
-                                ) {
-                                    Ok(v) => {
-                                        stack.push(crate::eval::maybe_wrap_series(
-                                            cx.env,
-                                            crate::eval::SiteKey::Slot(
-                                                module.site_series[ins.span as usize],
-                                            ),
-                                            any_series,
-                                            v,
-                                        ));
-                                        continue;
-                                    }
-                                    Err(e) => return Err(e),
+                                {
+                                    let v = crate::eval::call_input(
+                                        "input",
+                                        &positional,
+                                        named,
+                                        span,
+                                        close,
+                                        cx.env.input_overrides_opt(),
+                                    )?;
+                                    stack.push(crate::eval::maybe_wrap_series(
+                                        cx.env,
+                                        crate::eval::SiteKey::Slot(
+                                            module.site_series[ins.span as usize],
+                                        ),
+                                        any_series,
+                                        v,
+                                    ));
+                                    continue;
                                 }
                             }
                             return Err(EvalError {
@@ -832,18 +820,16 @@ impl<'m> Vm<'m> {
                                 None => {
                                     // A `Type` value imported from a library:
                                     // construction runs through the interpreter.
-                                    match crate::eval::construct_udt(
-                                        td,
-                                        span,
-                                        &positional,
-                                        &named,
-                                        cx.env,
-                                    ) {
-                                        Ok(v) => {
-                                            stack.push(v);
-                                            continue;
-                                        }
-                                        Err(e) => return Err(e),
+                                    {
+                                        let v = crate::eval::construct_udt(
+                                            td,
+                                            span,
+                                            &positional,
+                                            &named,
+                                            cx.env,
+                                        )?;
+                                        stack.push(v);
+                                        continue;
                                     }
                                 }
                             }
@@ -1653,15 +1639,15 @@ impl<'m> Vm<'m> {
                     match &recv {
                         Value::Namespace(ns) => {
                             if *ns == "strategy" {
-                                match crate::eval::strategy_member(cx.env, attr, span) {
-                                    Ok(v) => stack.push(v),
-                                    Err(e) => return Err(e),
+                                {
+                                    let v = crate::eval::strategy_member(cx.env, attr, span)?;
+                                    stack.push(v)
                                 }
                             } else if *ns == "timeframe" {
                                 let meta = cx.env.bar_meta_cloned();
-                                match crate::eval::timeframe::member(&meta, attr, span) {
-                                    Ok(v) => stack.push(v),
-                                    Err(e) => return Err(e),
+                                {
+                                    let v = crate::eval::timeframe::member(&meta, attr, span)?;
+                                    stack.push(v)
                                 }
                             } else if *ns == "barstate" {
                                 // PYNE host (host.py, historical replay): isnew/ishistory/
@@ -1701,9 +1687,9 @@ impl<'m> Vm<'m> {
                                 }
                             }
                             } else {
-                                match crate::eval::namespace_member(ns, attr, span) {
-                                    Ok(v) => stack.push(v),
-                                    Err(e) => return Err(e),
+                                {
+                                    let v = crate::eval::namespace_member(ns, attr, span)?;
+                                    stack.push(v)
                                 }
                             }
                         }
@@ -1938,9 +1924,9 @@ impl<'m> Vm<'m> {
                             }
                         }
                         Value::Library(lib) => {
-                            match crate::library::library_member(lib, attr, span) {
-                                Ok(v) => stack.push(v),
-                                Err(e) => return Err(e),
+                            {
+                                let v = crate::library::library_member(lib, attr, span)?;
+                                stack.push(v)
                             }
                         }
                         Value::Type(td) => {

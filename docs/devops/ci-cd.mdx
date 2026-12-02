@@ -75,7 +75,7 @@ execution, and dependency advisories.
 
 | Job | Runner | Steps | What it proves |
 | --- | --- | --- | --- |
-| `fmt` | ubuntu-latest | `cargo fmt --check` on 1.95.0 | Formatting |
+| `fmt` | ubuntu-latest | `cargo fmt --check` on 1.100.1 | Formatting |
 | `test-matrix` | ubuntu-latest | clippy `-D warnings` + `cargo test -j 2` for `""`, `jit`, `parallel`, `jit,parallel` | Four feature combinations |
 | `alloc-count` | ubuntu-latest | `cargo test --release --test alloc_count -- --nocapture` | Marginal allocations per bar |
 | `jit-verify` | ubuntu-latest | `./scripts/check-jit-verify.sh` | Release build with the Cranelift verifier on |
@@ -84,12 +84,12 @@ execution, and dependency advisories.
 | `license-headers` | ubuntu-latest | `bash scripts/check-license-headers.sh` when present | Per-file copyright and SPDX |
 | `docs-build` | ubuntu-latest | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features` | docs.rs parity |
 | `package` | ubuntu-latest | `cargo package --list`, `cargo package --no-verify` | Publishable crate contents |
-| `msrv` | ubuntu-latest | `cargo check --all-features --locked` on 1.95.0 | Declared MSRV |
+| `msrv` | ubuntu-latest | `cargo check --all-features --locked` on 1.100.1 | Declared MSRV |
 | `docs-site` | ubuntu-latest | `node scripts/check-docs.mjs --base /pyne-rust/docs docs` when `docs/docs.json` exists | Public docs tree |
 | `deny` | ubuntu-latest | `EmbarkStudios/cargo-deny-action@v2` | Advisories, licenses, bans, sources |
 | `audit` | ubuntu-latest | `rustsec/audit-check@v2` with `GITHUB_TOKEN` | Advisory DB scan |
 
-Global env: `CARGO_INCREMENTAL=0`. The toolchain is pinned to `1.95.0` via
+Global env: `CARGO_INCREMENTAL=0`. The toolchain is pinned to `1.100.1` via
 `dtolnay/rust-toolchain@stable` with an explicit `toolchain` input; the
 sanitizer job uses nightly with `rust-src`.
 

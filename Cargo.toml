@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Rust port of the PYNE Pine Script v6 toolchain (lexer, parser/AST, type specs and declarations)"
 license = "AGPL-3.0-or-later OR LicenseRef-Commercial"
-rust-version = "1.95.0"
+rust-version = "1.100.1"
 authors = ["jango-blockchained (hoox-sh)"]
 repository = "https://github.com/hoox-sh/pyne-rust"
 homepage = "https://hoox.sh/pyne-rust"
@@ -47,6 +47,10 @@ jit = ["dep:cranelift-codegen", "dep:cranelift-jit", "dep:cranelift-module", "de
 # Slower compile times; used by scripts/check-jit-verify.sh to validate
 # optimized code paths in CI, not for production builds.
 jit-verify = ["jit"]
+
+[[bin]]
+name = "pyne"
+path = "src/bin/pyne.rs"
 
 [dependencies]
 rayon = { version = "1", optional = true }

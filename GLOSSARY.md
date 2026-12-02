@@ -5,14 +5,12 @@ state, or command — and add a term here in the same change that coins it.
 
 Format: **Term** — one line. _Avoid:_ the near-synonym that causes drift.
 
-<!-- oo:glossary-seed — delete this marker once every TODO below is filled in. -->
-
 ## Project terms
 
-- **TODO** — replace this with the first domain term the team coins. _Avoid:_ TODO.
 - **pyne-rust** — pyne-rust project
-- **Product** — TODO: what the product slice owns, and what it never does.
-- **Engineering** — TODO: what the engineering slice owns, and what it never does.
+- **pyne CLI** — the `pyne` binary (`src/bin/pyne.rs`): `pyne check` (static parse + import validation) and `pyne eval` (run a script over a bar series); VM-only by design; stdout is data, stderr is diagnostics; exit 0 ok / 1 script failure / 2 usage or IO error. _Avoid:_ pyne-bench (the internal benchmark harness), pyne-cli (there is one crate, `pyne`, and one CLI binary).
+- **Product** — owns what to build and why (requirements, scope, cards, release decisions). _Avoid:_ engineering.
+- **Engineering** — owns how it's built and verified (design, implementation, tests, review). _Avoid:_ product.
 
 <!-- oo:glossary:begin -->
 ## Port vocabulary
@@ -135,13 +133,10 @@ Terms for the hardening phase (8a–8c). Use these exactly.
 - **dual-license** — the repository is offered under two licenses: `AGPL-3.0-or-later` for open-source use, or a commercial license from the copyright holder for proprietary embedding. Declared once in `Cargo.toml` as `AGPL-3.0-or-later OR LicenseRef-Commercial` and explained in [`LICENSING.md`](LICENSING.md). _Avoid:_ multi-license, relicense.
 - **LicenseRef-Commercial** — the SPDX identifier for the commercial license described in [`LICENSING.md`](LICENSING.md). It is a document-local `LicenseRef-` identifier, not a registered SPDX license id, so it only resolves together with that definition. _Avoid:_ proprietary license, commercial license id.
 
-## Maintaining this file
+## Evaluator and IR vocabulary
 
-1. Coin the term in code and here in the same change.
-2. One line per term; link the doc that owns the detail instead of growing entries.
-3. If this file and the code disagree, one of them is wrong — fix it in the same change.
-4. Reviewers: flag domain terms that appear without an entry here.
-<!-- oo:glossary:end -->
+Terms for the evaluator, the IR/VM and the library system. Use these exactly.
+
 - **Unparse** — the AST → text direction of the port: emit Pine source from an AST. Every node type that exists must either render correctly or fail with `UnparseError`; silent wrong output is a bug. _Avoid:_ pretty-print, codegen (implies evaluator).
 - **Round-trip** — `dump(parse(unparse(parse(src)))) == dump(parse(src))`. The dump-level equality is the contract; text equality is not required. _Avoid:_ round-trip stability (too weak).
 - **Value** — a scalar runtime value in the evaluator (`Value`): `int`, `float`, `bool`, `str`, `color` (`#rrggbb`), or `na`. Colors are a distinct variant, not a bare string. _Avoid:_ object, cell, cell-value.
@@ -193,6 +188,14 @@ Terms for the hardening phase (8a–8c). Use these exactly.
 - **Library export** — an `export` declaration recorded by evaluating a script: `export`ed functions, types and variable assignments register into `EvalOutput.exports` (kind Function/Type/Variable). The `library(...)` declaration itself is recorded once per run. A loaded library's exports bind through its namespace (`alias.member`); a library's own exports are not re-reported on the importing script's `EvalOutput.exports`. _Avoid:_ module, export entry.
 - **Library import** — `import namespace/name/version [as alias]` resolved against local files only (slice 9a): each entry of `EvalOptions::library_paths` is searched as `<path>/<namespace>/<name>/<version>.pine`, first match wins; no registry, no network. Default alias is the library `name`. Duplicate alias bound to a *different* library is an error; re-binding the same library is idempotent. _Avoid:_ install, fetch, require.
 - **Library module** — the loaded, cached representation of a `.pine` library (`library::LibraryModule`): namespace/name/version, source path, exported members in declaration order, and the frame-0 snapshot used to run exported functions in isolation (library-global `var` persists via the caller's session). One `Rc` per `(namespace, name, version)` per run. _Avoid:_ package, dependency.
-- **Library search path** — an entry of `EvalOptions::library_paths` (wired into `pyne-bench` as the repeatable `--library-path <dir>`; the library call-sites are `eval_bars*_with_options`, `eval_script_with_options`, `eval_bars_ir_with_options`). Empty by default: imports error with "no library search paths configured". Querying and version-mismatch errors list what was searched and which versions exist. _Avoid:_ library path (ambiguous with a single path), package path.
+- **Library search path** — an entry of `EvalOptions::library_paths` (wired into the `pyne` CLI and `pyne-bench` as the repeatable `--library-path <dir>`; the library call-sites are `eval_bars*_with_options`, `eval_script_with_options`, `eval_bars_ir_with_options`). Empty by default: imports error with "no library search paths configured". Querying and version-mismatch errors list what was searched and which versions exist. _Avoid:_ library path (ambiguous with a single path), package path.
 - **Script declaration** — the `indicator(...)`/`study(...)`/`strategy(...)`/`library(...)` header call that names a script and sets its chart behavior. Recorded once per run in `EvalOutput.library` (field kept for back-compat; it carries *any* script declaration as a `LibraryInfo`: `script_type` — `study` records as `indicator` — `name` = title, resolved `overlay`, `options` = kwargs verbatim with positional sugar folded in). Unknown kwargs are accepted and stored, never rejected (PYNE parity); a conflicting second declaration in one run is an error. _Avoid:_ script header, script settings, config call.
 - **Collection type** — a type annotation naming a collection kind (`array<int>`, `int[]`, `map<string, float>`, `matrix<float>`). Parsed and carried; the annotation is not checked or monomorphized at evaluation time. _Avoid:_ generic, template.
+
+## Maintaining this file
+
+1. Coin the term in code and here in the same change.
+2. One line per term; link the doc that owns the detail instead of growing entries.
+3. If this file and the code disagree, one of them is wrong — fix it in the same change.
+4. Reviewers: flag domain terms that appear without an entry here.
+<!-- oo:glossary:end -->

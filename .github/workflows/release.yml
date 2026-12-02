@@ -42,7 +42,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.1
 
       - name: Verify tag matches Cargo.toml version
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}

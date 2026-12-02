@@ -37,15 +37,16 @@ example, then explains the concepts that make the rest of the API legible.
 | Step | Page | What you get |
 | --- | --- | --- |
 | 1 | [Installation](/pyne-rust/docs/enduser/getting-started/installation) | `cargo add pyne`, toolchain, feature flags, from-source build |
-| 2 | [Quick start](/pyne-rust/docs/enduser/getting-started/quick-start) | Lex, parse, unparse, evaluate, and run the IR |
-| 3 | [Core concepts](/pyne-rust/docs/enduser/getting-started/concepts) | Pipeline, `Value`, `Series`, bar loop, `na`, spans |
-| 4 | [Parsing](/pyne-rust/docs/enduser/guides/parsing) | Tokens, channels, AST, parse errors |
-| 5 | [Evaluating](/pyne-rust/docs/enduser/guides/evaluating) | `eval_bars_full`, output anatomy, options |
-| 6 | [Unparsing](/pyne-rust/docs/enduser/guides/unparsing) | AST to Pine source and the round-trip contract |
-| 7 | [Compiling](/pyne-rust/docs/enduser/guides/compiling) | IR, verifier, VM, and the optional JIT |
-| 8 | [Libraries](/pyne-rust/docs/enduser/guides/libraries) | `import` search paths, caching, cycles |
-| 9 | [Benchmarking](/pyne-rust/docs/enduser/guides/benchmarking) | `pyne-bench`, parity gate, criterion benches |
-| 10 | [Troubleshooting](/pyne-rust/docs/enduser/guides/troubleshooting) | Symptom, cause, fix |
+| 2 | [Command line](/pyne-rust/docs/enduser/cli) | `pyne check` / `pyne eval`, bars, exit codes, determinism |
+| 3 | [Quick start](/pyne-rust/docs/enduser/getting-started/quick-start) | Lex, parse, unparse, evaluate, and run the IR |
+| 4 | [Core concepts](/pyne-rust/docs/enduser/getting-started/concepts) | Pipeline, `Value`, `Series`, bar loop, `na`, spans |
+| 5 | [Parsing](/pyne-rust/docs/enduser/guides/parsing) | Tokens, channels, AST, parse errors |
+| 6 | [Evaluating](/pyne-rust/docs/enduser/guides/evaluating) | `eval_bars_full`, output anatomy, options |
+| 7 | [Unparsing](/pyne-rust/docs/enduser/guides/unparsing) | AST to Pine source and the round-trip contract |
+| 8 | [Compiling](/pyne-rust/docs/enduser/guides/compiling) | IR, verifier, VM, and the optional JIT |
+| 9 | [Libraries](/pyne-rust/docs/enduser/guides/libraries) | `import` search paths, caching, cycles |
+| 10 | [Benchmarking](/pyne-rust/docs/enduser/guides/benchmarking) | `pyne-bench`, parity gate, criterion benches |
+| 11 | [Troubleshooting](/pyne-rust/docs/enduser/guides/troubleshooting) | Symptom, cause, fix |
 
 ## The one mental model
 
@@ -67,7 +68,7 @@ records out.
 
 ## What you need
 
-- Rust **1.95.0** or newer, matching `rust-version` in `Cargo.toml`.
+- Rust **1.100.1** or newer, matching `rust-version` in `Cargo.toml`.
 - A `Script` from `pyne::parser::parse`.
 - A `&[Bar]` for the bar-loop entry points.
 - `EvalOptions` only when you need library paths, a random seed, input

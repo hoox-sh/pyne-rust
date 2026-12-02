@@ -135,8 +135,8 @@ authoritative audit. Against PYNE 0.7.6's **942** registered builtins:
 | Host-dependent | **0** |
 | Out of scope | **0** |
 | Namespace coverage | **100%** for every namespace |
-| Default tests | **3,088 passed / 0 failed / 0 ignored** |
-| `--all-features` tests | **3,168 passed / 0 failed / 3 ignored** (opt-in timing gates) |
+| Default tests | **3,150 passed / 0 failed / 0 ignored** |
+| `--all-features` tests | **3,230 passed / 0 failed / 3 ignored** (opt-in timing gates) |
 
 The flaky `jit_strategy_parity` test was fixed with a test-only mutex; it was a
 shared-counter race, not a JIT behavior change. `parity/gaps.json` carries the
@@ -149,7 +149,7 @@ of its PYNE 0.7.6 registered names.
 1. PYNE wins. Never “fix” a golden to match Rust.
 2. Goldens are regenerated only with the generator scripts, never by hand.
 3. `cargo test` runs the default feature set; `cargo test --all-features` adds
-   the compiled-backend parity suites and reports 3,168 passed / 3 ignored
+   the compiled-backend parity suites and reports 3,230 passed / 3 ignored
    (the ignored tests are opt-in timing gates).
 4. The smoke corpus is allowed to have known failures; the gate reports them
    and withholds timings.

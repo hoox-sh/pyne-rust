@@ -28,9 +28,10 @@ description: "What ships on crates.io, docs.rs, and GitHub Releases, and what de
 
 ## Abstract
 
-`pyne` is a library crate. Its only binary target is the internal benchmark
-harness `pyne-bench`, built from source. There is no user-facing CLI, no
-Homebrew tap, no shell installer, and no prebuilt binary matrix.
+`pyne` ships two binaries from the one crate, both built from source: `pyne`,
+the user-facing CLI (`pyne check` / `pyne eval`, VM-only), and `pyne-bench`,
+the internal benchmark harness. There is no prebuilt binary matrix, no
+Homebrew tap, and no shell installer.
 
 ## Conceptual model
 
@@ -50,7 +51,7 @@ crate; GitHub Releases attach the same archive and a checksum file.
 
 | Channel | What ships | What does not ship |
 | --- | --- | --- |
-| crates.io | `pyne` source crate, including `pyne-bench` source | Prebuilt binaries |
+| crates.io | `pyne` source crate, including the `pyne` and `pyne-bench` binaries as source (built by `cargo install`) | Prebuilt binaries |
 | docs.rs | API docs built with `all-features = true` | Guides, examples, or a rendered site |
 | GitHub Releases | Generated notes, `.crate`, `SHA256SUMS` | Binaries, Docker images, installers |
 | Repository | Source, tests, fixtures, goldens, docs | — |
@@ -72,6 +73,9 @@ sha256sum -c SHA256SUMS
 cargo add pyne
 cargo add pyne --features jit,parallel
 
+# Install the CLI from the published crate.
+cargo install pyne --locked
+
 # Read the API docs.
 # https://docs.rs/pyne
 ```
@@ -89,9 +93,13 @@ cargo package --list
 
 ## Invariants & edge cases
 
-1. **No user CLI.** `pyne-bench` is a benchmark harness, not a product command.
-2. **No binaries.** If prebuilt binaries are wanted later, that is a separate
-   card and a separate release job.
+1. **The CLI is VM-only.** `pyne` never selects the `jit` backend;
+   `PYNE_BACKEND=compiled` is refused with exit code 1. `pyne-bench` remains a
+   benchmark harness, not a product command. Exit codes are `0` ok, `1` script
+   failure, `2` usage or IO error; stdout carries data and stderr carries
+   diagnostics. See [the CLI guide](/pyne-rust/docs/enduser/cli).
+2. **No prebuilt binaries.** If prebuilt binaries are wanted later, that is a
+   separate card and a separate release job.
 3. **docs.rs uses all features.** `[package.metadata.docs.rs]` sets
    `all-features = true` and `rustdoc-args = ["--cfg", "docsrs"]`.
 4. **The `.crate` is the source of truth for a release.** GitHub source
@@ -110,7 +118,7 @@ cargo package --list
 | `docs.rs` build fails | A feature-gated doc error | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features` |
 | `cargo package` includes internal files | `exclude` drift | Update `Cargo.toml` `exclude` and re-run `cargo package --list` |
 | Checksum mismatch | Corrupted download or wrong asset | Re-download from the GitHub Release |
-| A binary is expected | There is no binary distribution | Build `pyne-bench` from source |
+| A binary is expected | There is no prebuilt binary distribution | `cargo install pyne --locked` (CLI) or `cargo build --release --bin pyne-bench` |
 
 ## See also
 

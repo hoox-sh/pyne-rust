@@ -37,8 +37,11 @@ data, or the TradingView platform. See the trademark line on the
 
 ## Is there a CLI?
 
-No user-facing CLI. The crate ships one binary, `pyne-bench`, which is a
-benchmark harness with a parity gate. It is documented under
+Yes. `cargo install pyne` gives you `pyne`, with two subcommands:
+`pyne check` (parse and statically validate a script) and `pyne eval` (run it
+over bars you supply). The CLI is VM-only by design and documented under
+[Command line](/pyne-rust/docs/enduser/cli). The crate also ships `pyne-bench`,
+a benchmark harness with a parity gate, documented under
 [Benchmarking](/pyne-rust/docs/enduser/guides/benchmarking).
 
 ## Is 0.1.0 production-ready?

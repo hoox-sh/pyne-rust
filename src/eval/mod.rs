@@ -2505,7 +2505,7 @@ fn eval_expr_flow(expr: &Expr, env: &mut Env) -> Result<Flow, EvalError> {
                 Value::Na => Ok(Flow::Value(Some(Value::Na))),
                 other => Err(EvalError::at(
                     call.span,
-                    format!("`{}` is not callable ({})", type_name(&other), &other),
+                    format!("`{}` is not callable ({})", type_name(&other), other),
                 )),
             }
         }

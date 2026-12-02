@@ -6,18 +6,19 @@ docs.rs, GitHub Releases, and rollback.
 
 ## Distribution scope
 
-`pyne` is a library crate. Its only binary target is the internal benchmark
-harness `pyne-bench` (`src/bin/pyne-bench.rs`), which is built from source and
-is not a user-facing CLI.
+`pyne` is a library crate that ships two binaries from source: `pyne`
+(`src/bin/pyne.rs`), the user-facing CLI (`pyne check` / `pyne eval`, VM-only),
+and `pyne-bench` (`src/bin/pyne-bench.rs`), the internal benchmark harness.
 
 | Channel | What ships |
 | --- | --- |
-| crates.io | `pyne` source crate, including `pyne-bench` source. No prebuilt binaries. |
+| crates.io | `pyne` source crate, including the `pyne` and `pyne-bench` binaries as source (`cargo install pyne` builds the CLI). No prebuilt binaries. |
 | docs.rs | API documentation built from the published crate. |
 | GitHub Releases | Auto-generated release notes, the `.crate` archive, and `SHA256SUMS`. GitHub also serves the source tarballs. |
 
-There is no CLI, Homebrew tap, shell installer, or binary matrix. If prebuilt
-binaries are wanted later, that is a separate card and a separate release job.
+There is no Homebrew tap, shell installer, or prebuilt binary matrix. If
+prebuilt binaries are wanted later, that is a separate card and a separate
+release job.
 
 `tests/fixtures/` and `tests/golden/` are included in the crate so `cargo test`
 works from the published source; they are test data and are not linked into the
@@ -175,6 +176,7 @@ Approve the `crates-io` environment when GitHub asks.
 ## After the release
 
 - Confirm the crates.io page: <https://crates.io/crates/pyne>.
+- Smoke the published CLI: `cargo install pyne --locked` then `pyne --version`.
 - Confirm the docs.rs build: <https://docs.rs/pyne>.
 - Confirm the GitHub Release has the `.crate` and `SHA256SUMS`.
 - Check `SHA256SUMS` against a downloaded asset:
@@ -190,9 +192,9 @@ Approve the `crates-io` environment when GitHub asks.
   pyne = "0.1"
   ```
 
-  Optional features are `parallel` and `jit` (default off). `pyne-bench` is a
-  binary target of the same crate; build it from source with
-  `cargo build --release --bin pyne-bench`.
+  Optional features are `parallel` and `jit` (default off). The same crate
+  carries two binaries: `pyne` (the CLI; `cargo install pyne --locked`) and
+  `pyne-bench` (benchmark harness; `cargo build --release --bin pyne-bench`).
 
 The `homepage` field points at `https://hoox.sh/pyne-rust`, which is reserved
 for the landing page. Update it once that page is live.

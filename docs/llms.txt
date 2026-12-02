@@ -22,7 +22,8 @@ pyne-rust is the Rust port of the PYNE Pine Script v6 toolchain. It exposes one 
 ## End User
 
 - [End User hub](https://hoox.sh/pyne-rust/docs/enduser): Track overview and reading order
-- [Installation](https://hoox.sh/pyne-rust/docs/enduser/getting-started/installation): cargo add pyne, Rust 1.95.0, feature flags, from-source
+- [Installation](https://hoox.sh/pyne-rust/docs/enduser/getting-started/installation): cargo add pyne, Rust 1.100.1, feature flags, from-source
+- [Command line](https://hoox.sh/pyne-rust/docs/enduser/cli): pyne check / pyne eval, exit codes, stdin, determinism
 - [Quick start](https://hoox.sh/pyne-rust/docs/enduser/getting-started/quick-start): Lex, parse, unparse, evaluate, and run the IR
 - [Core concepts](https://hoox.sh/pyne-rust/docs/enduser/getting-started/concepts): Pipeline, Value, Series, bar loop, na, spans
 - [Parsing](https://hoox.sh/pyne-rust/docs/enduser/guides/parsing): Tokens, channels, AST, parse errors
@@ -51,7 +52,7 @@ pyne-rust is the Rust port of the PYNE Pine Script v6 toolchain. It exposes one 
 - [Testing](https://hoox.sh/pyne-rust/docs/devops/testing): Unit, integration, golden, parity, alloc, perf
 - [CI and workflows](https://hoox.sh/pyne-rust/docs/devops/ci-cd): ci.yml jobs, matrix, sanitizers, aarch64, deny, audit
 - [Release](https://hoox.sh/pyne-rust/docs/devops/release): Tag, CI, crates.io, docs.rs, GitHub Release, rollback
-- [Distribution](https://hoox.sh/pyne-rust/docs/devops/distribution): crates.io, docs.rs, GitHub Releases, no user CLI
+- [Distribution](https://hoox.sh/pyne-rust/docs/devops/distribution): crates.io, docs.rs, GitHub Releases, the pyne CLI
 - [Security](https://hoox.sh/pyne-rust/docs/devops/security): Reporting, gates, untrusted scripts, JIT safety
 - [Licensing](https://hoox.sh/pyne-rust/docs/devops/licensing): Dual license, headers, NOTICE, commercial option
 

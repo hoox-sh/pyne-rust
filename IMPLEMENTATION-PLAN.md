@@ -22,7 +22,7 @@ Non-goals: bit-exact reproduction of PYNE internals (e.g. its Python object mode
 | Host-dependent | 0 — provider/record implementations, not stubs (owner ruling 2026-12-01) |
 | Out of scope | 0 — owner ruling 2026-12-01: all 942 names are in scope; the 116 formerly-`out_of_scope` and 25 formerly-`host_dependent` names are plain `missing` and phased |
 | Check: 942 + 0 + 0 + 0 + 0 = 942 | machine-checked by `parity_manifest.py --check` |
-| Test suite | `cargo test` 3088 passed/0 failed; `--all-features` 3168/0/3 ignored (timing gates) |
+| Test suite | `cargo test` 3150 passed/0 failed; `--all-features` 3230/0/3 ignored (timing gates) |
 | Smoke corpus | not runnable here (`/tmp/pyne-libs` absent); last recorded 19/20 |
 
 Verification gates that must stay green on every slice:

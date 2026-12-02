@@ -6,9 +6,29 @@ All notable changes to pyne-rust are documented here.
 
 ### Added
 
+- `pyne` CLI (`src/bin/pyne.rs`): `pyne check` (parse + static import
+  validation; no execution) and `pyne eval` (run a script over CSV/JSON bars,
+  or deterministic synthetic bars). VM-only, exit codes 0/1/2, stdout is data
+  and stderr is diagnostics, `--format text|json`, stdin via `-`, default seed
+  `0x5EED5EED5EED5EED`. See `docs/enduser/cli.mdx`.
 - Public documentation tree in `docs/` (End User, Reference, DevOps), with
   `docs.json`, `llm.txt`, `llms.txt`, and a repo-local docs checker.
 - Public product README and this changelog.
+
+### Changed
+
+- MSRV and pinned toolchain bumped from Rust 1.95.0 to 1.100.1
+  (`rust-version`, `rust-toolchain.toml`, CI/release pins).
+
+### Fixed
+
+- Hardening: `Matrix` construction is capped at 1,000,000 cells across all
+  construction paths (`Matrix::try_new`), so oversized inputs error instead
+  of aborting on length overflow.
+- `request.footprint`: `num_ticks` is capped at 1000, and a non-string
+  slot-2 argument is now a spanned error instead of being silently rebound.
+- `ticker.pointfigure`: `boxsize`/`reversal` are honored in both branches,
+  with spanned numeric coercion.
 
 ## [0.1.0] — release date not set
 
@@ -66,7 +86,7 @@ All notable changes to pyne-rust are documented here.
 - **Benchmark harness** — `pyne-bench` with corpus, JSON/CSV or synthetic bars,
   interpreter/IR backends, an opaque baseline command, a parity gate that
   withholds timings on mismatch, and JSON reports.
-- **Tests and goldens** — 3,088 tests in the default feature set and 3,168 with
+- **Tests and goldens** — 3,150 tests in the default feature set and 3,230 with
   `--all-features` (3 ignored timing gates); lexer, AST, scalar, and builtin
   goldens (244 builtin cases); allocation and
   performance suites; CI for the four feature combinations, allocation count,

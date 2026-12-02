@@ -98,10 +98,10 @@ audit; the checked-in goldens and `okf/log.md` remain the per-construct record.
 | Metric | Value |
 | --- | --- |
 | Crate | `pyne` **0.1.0** |
-| MSRV / pinned toolchain | Rust **1.95.0** |
+| MSRV / pinned toolchain | Rust **1.100.1** |
 | Builtin parity | **942 / 942** implemented · **0** stubs · **0** missing · **0** host-dependent · **0** out of scope |
 | Namespace coverage | **100%** for every PYNE 0.7.6 namespace |
-| Tests | **3,088** default · **3,168** `--all-features` (3 ignored timing gates) |
+| Tests | **3,150** default · **3,230** `--all-features` (3 ignored timing gates) |
 | Lexer goldens | **14** fixtures, token stream compared with all channels and EOF |
 | AST goldens | **30** fixtures, PYNE `dump()` compared byte-for-byte |
 | Evaluator goldens | **169** scalar cases + **244** builtin cases |
@@ -126,7 +126,7 @@ audit; the checked-in goldens and `okf/log.md` remain the per-construct record.
 | A TradingView-compatible chart | The engine records plots, lines, labels, and tables; a host renders them. |
 | A bundled market-data client | `request.security` is implemented against a host `RequestProvider`; the default no-op provider returns an `na` series. No feed or network is bundled. |
 | A script sandbox | The VM is the sandbox of record; the compiled backend is for trusted, first-party scripts only. |
-| A CLI product | `pyne-bench` is a benchmark harness shipped with the crate, not a user-facing command. |
+| A trading terminal | `pyne` is a minimal script runner (`pyne check` / `pyne eval`); it has no market data, charting, orders, or broker integration. |
 | A fork of the grammar | The grammar and goldens come from PYNE; divergence is a bug in Rust. |
 
 ## Invariants

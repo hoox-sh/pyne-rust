@@ -45,6 +45,7 @@
             "group": "Getting Started",
             "pages": [
               "enduser/getting-started/installation",
+              "enduser/cli",
               "enduser/getting-started/quick-start",
               "enduser/getting-started/concepts"
             ]

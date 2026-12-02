@@ -21,7 +21,7 @@
 
 ---
 title: "Local development"
-description: "Clone the repository, pin Rust 1.95.0, install hooks, run the full gate, and check every feature combination."
+description: "Clone the repository, pin Rust 1.100.1, install hooks, run the full gate, and check every feature combination."
 ---
 
 # Local development
@@ -36,7 +36,7 @@ clone to a green `./scripts/verify.sh all` is the target.
 
 ```mermaid
 flowchart LR
-  CLONE["git clone"] --> TOOL["rust-toolchain.toml<br/>1.95.0"]
+  CLONE["git clone"] --> TOOL["rust-toolchain.toml<br/>1.100.1"]
   TOOL --> HOOKS["./scripts/install-hooks.sh"]
   HOOKS --> GATE["./scripts/verify.sh all"]
   GATE --> FMT["cargo fmt --check"]
@@ -69,7 +69,7 @@ so the commands are visible in one place; the hook modes reuse the same runner.
 ```sh
 git clone https://github.com/hoox-sh/pyne-rust.git
 cd pyne-rust
-rustup show                  # reads rust-toolchain.toml (1.95.0)
+rustup show                  # reads rust-toolchain.toml (1.100.1)
 ./scripts/install-hooks.sh   # core.hooksPath=.githooks
 cargo build
 ./scripts/verify.sh all
@@ -103,7 +103,7 @@ cargo test
 
 ## Invariants & edge cases
 
-1. `rust-toolchain.toml` pins `1.95.0`; CI uses the same version. A newer
+1. `rust-toolchain.toml` pins `1.100.1`; CI uses the same version. A newer
    toolchain is fine locally, but the pinned one is the contract.
 2. `Cargo.toml` has no `build.rs` and no generated code; Cranelift versions are
    pinned with `=`.
@@ -120,7 +120,7 @@ cargo test
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `cargo: command not found` | Rust not installed | Install rustup and let `rust-toolchain.toml` select 1.95.0 |
+| `cargo: command not found` | Rust not installed | Install rustup and let `rust-toolchain.toml` select 1.100.1 |
 | `okn: command not found` | OKF CLI missing | Install it, or accept the skip unless `OO_STRICT=1` |
 | Hook does not run | `core.hooksPath` not set | `./scripts/install-hooks.sh` |
 | Golden check fails after a source change | Output changed | Inspect the divergence; regenerate only after review |

@@ -1,6 +1,6 @@
 # PYNE parity — completion audit
 
-**Status (2026-12-01): complete — 942/942.** All PYNE 0.7.6 registered builtin
+**Status (2026-12-02): complete — 942/942.** All PYNE 0.7.6 registered builtin
 names are implemented: **0 missing**, **0 stubs**, **0 out-of-scope**, and
 **0 host-dependent**. Every namespace is at 100%. This file records the
 completion state and the behavioral limits that remain; it is not a missing-name
@@ -28,17 +28,17 @@ list.
 | `strategy.*` | **94 of 94** |
 | `map.*` / `matrix.*` | **11 of 11** / **74 of 74** |
 | `request.*` | **11 of 11** (host `RequestProvider`) |
-| Test suite | default **3,088 passed / 0 failed / 0 ignored**; `--all-features` **3,168 passed / 0 failed / 3 ignored** (opt-in timing gates) |
+| Test suite | default **3,150 passed / 0 failed / 0 ignored**; `--all-features` **3,230 passed / 0 failed / 3 ignored** (opt-in timing gates) |
 | Golden builtin corpus | `tests/golden/eval/builtins.tsv` — **244** rows |
 | Smoke corpus | last recorded **19/20** (2026-11-30); one failure is a Markdown document; durable corpus **19/19** |
 
 ## Verification
 
-Run 2026-12-01 on this checkout:
+Run 2026-12-02 on this checkout:
 
 ```text
-cargo test                          → 3088 passed; 0 failed; 0 ignored
-cargo test --all-features           → 3168 passed; 0 failed; 3 ignored
+cargo test                          → 3150 passed; 0 failed; 0 ignored
+cargo test --all-features           → 3230 passed; 0 failed; 3 ignored
 ./scripts/verify.sh all             → exit 0 — fmt, clippy -D warnings, okf,
                                       artifact goldens, tests
 ```

@@ -7,7 +7,7 @@ in `GLOSSARY.md` and the slice handoff.
 
 ## Prerequisites
 
-- **Rust 1.95.0** via [rustup](https://rustup.rs/). `rust-toolchain.toml` pins
+- **Rust 1.100.1** via [rustup](https://rustup.rs/). `rust-toolchain.toml` pins
   the exact toolchain, so `rustup` installs it on the first `cargo` command in
   the repository.
 - **Python 3** for the golden-data checks under `scripts/`.
