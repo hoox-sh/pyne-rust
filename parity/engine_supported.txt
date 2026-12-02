@@ -894,7 +894,7 @@ ticker.kagi	implemented
 ticker.linebreak	implemented
 ticker.modify	implemented
 ticker.new	implemented
-ticker.pointfigure	implemented
+ticker.pointfigure	implemented	divergence (2026-12): unparseable source-branch param now errors with a span instead of silently defaulting boxsize to 1.0; reversal now honored in numeric branch (matches PYNE)
 ticker.renko	implemented
 ticker.standard	implemented
 tickerid	implemented

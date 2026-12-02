@@ -668,6 +668,14 @@ fn kron_known_answer() {
 }
 
 #[test]
+fn kron_over_the_cell_cap_errors_without_panicking() {
+    // 1000x1000 kron 1000x1000 = 1e12 cells; inputs sit exactly at the cap.
+    // Must fail with the spanned "too large" error, not a capacity-overflow abort.
+    let src = "matrix.kron(matrix.new<float>(1000, 1000, 0.0), matrix.new<float>(1000, 1000, 0.0))";
+    check_err(src, "too large");
+}
+
+#[test]
 fn pow_identity_square_and_errors() {
     let src = format!("{}matrix.pow(m, 0)", mat("m", 2, 2, &[1.0, 1.0, 0.0, 1.0]));
     check_mat(&src, &[&[1.0, 0.0], &[0.0, 1.0]]);

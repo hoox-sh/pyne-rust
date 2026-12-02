@@ -8839,7 +8839,7 @@
    "priority": "P2",
    "corpus_files": 16,
    "corpus_occurrences": 20,
-   "note": ""
+   "note": "divergence (2026-12): unparseable source-branch param now errors with a span instead of silently defaulting boxsize to 1.0; reversal now honored in numeric branch (matches PYNE)"
   },
   {
    "name": "ticker.renko",

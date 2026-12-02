@@ -779,10 +779,13 @@ fn ticker_constructor(tag: &str, args: &[Value], span: Span) -> Result<Value, Ev
         }
         "pointfigure" => {
             arity("ticker.pointfigure", args, 1, 5, span)?;
-            let mut boxsize = "1.0".to_string();
+            // Fallback boxsize: the args[1]-derived value in the numeric
+            // branch, 1.0 in the source branch (PYNE param default).
+            // args[3] overrides it in BOTH branches.
+            let mut boxsize = 1.0_f64;
             let mut source: Option<String> = None;
             let mut style: Option<String> = None;
-            let mut reversal: Option<String> = None;
+            let mut reversal: Option<i64> = None;
             if let Some(arg1) = args.get(1) {
                 let is_source = match arg1 {
                     Value::Str(s) => {
@@ -797,26 +800,35 @@ fn ticker_constructor(tag: &str, args: &[Value], span: Span) -> Result<Value, Ev
                 };
                 if is_source {
                     source = Some(str_of_value(arg1));
-                    if let Some(s) = args.get(2) {
-                        style = Some(str_of_value(s));
-                    }
-                    if let Some(p) = args.get(3) {
-                        boxsize = ticker_float_str(p, 1.0);
-                    }
-                    if let Some(r) = args.get(4) {
-                        reversal = ticker_int_str(r);
-                    }
                 } else {
-                    boxsize = ticker_float_str(arg1, 1.0);
-                    if let Some(s) = args.get(2) {
-                        style = Some(str_of_value(s));
-                    }
-                    if let Some(p) = args.get(3) {
-                        boxsize = ticker_float_str(p, 1.0);
-                    }
+                    boxsize = match arg1 {
+                        Value::Int(i) => *i as f64,
+                        Value::Float(f) => *f,
+                        Value::Str(s) => s.parse::<f64>().unwrap_or(1.0),
+                        _ => 1.0,
+                    };
                 }
             }
-            let mut parts = vec![sym, boxsize];
+            // Shared slot mapping (PYNE: `param` overrides boxsize, and
+            // reversal is honored, in both branches). `na` in an optional
+            // slot means "absent".
+            if let Some(s) = args.get(2) {
+                if !matches!(s, Value::Na) {
+                    style = Some(str_of_value(s));
+                }
+            }
+            if let Some(v) = args.get(3) {
+                if !matches!(v, Value::Na) {
+                    boxsize = pnf_number_arg(v, "boxsize", span)?;
+                }
+            }
+            if let Some(v) = args.get(4) {
+                if !matches!(v, Value::Na) {
+                    let f = pnf_number_arg(v, "reversal", span)?;
+                    reversal = Some(f as i64); // trunc toward zero
+                }
+            }
+            let mut parts = vec![sym, python_str(&Value::Float(boxsize))];
             if let Some(s) = source {
                 parts.push(s);
             }
@@ -824,7 +836,7 @@ fn ticker_constructor(tag: &str, args: &[Value], span: Span) -> Result<Value, Ev
                 parts.push(s);
             }
             if let Some(r) = reversal {
-                parts.push(r);
+                parts.push(r.to_string());
             }
             format!("PF({})", parts.join(","))
         }
@@ -833,26 +845,49 @@ fn ticker_constructor(tag: &str, args: &[Value], span: Span) -> Result<Value, Ev
     Ok(Value::Str(std::rc::Rc::from(out)))
 }
 
-/// PYNE `_as_float_default`: float coercion, falling back to `default`.
-fn ticker_float_str(v: &Value, default: f64) -> String {
+/// Shared coercion for the `pointfigure` numeric slots (`boxsize`,
+/// `reversal`): `Int`/`Float`/`Bool` map to `f64`; a `Str` must parse as
+/// `f64` (else a spanned error); any other type is a spanned error.
+/// Non-finite results are a spanned error too — they would truncate to a
+/// meaningless `reversal` and print as `nan`/`inf` in the symbol string.
+/// `na` is handled by the caller (it means "absent" there).
+fn pnf_number_arg(v: &Value, name: &str, span: Span) -> Result<f64, EvalError> {
     let f = match v {
         Value::Int(i) => *i as f64,
         Value::Float(f) => *f,
-        Value::Str(s) => s.parse::<f64>().unwrap_or(default),
-        _ => default,
+        Value::Bool(b) => {
+            if *b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Value::Str(s) => s.trim().parse::<f64>().map_err(|_| {
+            EvalError::at(
+                span,
+                format!("ticker.pointfigure: `{name}` must be a number, got {s:?}"),
+            )
+        })?,
+        other => {
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "ticker.pointfigure: `{name}` must be a number, got {}",
+                    crate::eval::type_name(other)
+                ),
+            ));
+        }
     };
-    python_str(&Value::Float(f))
-}
-
-/// PYNE `_as_int_or_none`: int coercion; `None` (omitted) when unparseable.
-fn ticker_int_str(v: &Value) -> Option<String> {
-    let f = match v {
-        Value::Int(i) => *i as f64,
-        Value::Float(f) => *f,
-        Value::Str(s) => s.parse::<f64>().ok()?,
-        _ => return None,
-    };
-    Some((f as i64).to_string())
+    if !f.is_finite() {
+        return Err(EvalError::at(
+            span,
+            format!(
+                "ticker.pointfigure: `{name}` must be a finite number, got {}",
+                python_str(&Value::Float(f))
+            ),
+        ));
+    }
+    Ok(f)
 }
 
 /// A `ticker.*` symbol argument. PYNE stores a `TickerInfo` whose `str()` is

@@ -248,6 +248,13 @@ impl FootprintRow {
     }
     /// A buy imbalance: buy volume is at least `imbalance_percent`% of sell
     /// volume. A row with sell volume 0 and any buy volume is imbalanced.
+    ///
+    /// The `.max(1.0)` clamp means `imbalance_percent < 100` behaves as
+    /// `100`: the ratio doubles as a ≥1 majority multiplier, and letting it
+    /// drop below 1 would invert the majority semantics (a minority-side
+    /// row would count as "imbalanced"). The true semantics for `< 100` is
+    /// unspecified — PYNE has no reference for it — and is flagged as
+    /// needing a product decision.
     pub fn has_buy_imbalance(&self) -> bool {
         let ratio = (self.imbalance_percent / 100.0).max(1.0);
         if self.sell_volume <= 0.0 {
@@ -258,6 +265,10 @@ impl FootprintRow {
     }
     /// A sell imbalance: sell volume is at least `imbalance_percent`% of buy
     /// volume. A row with buy volume 0 and any sell volume is imbalanced.
+    ///
+    /// Like [`Self::has_buy_imbalance`], the ratio is clamped at 1.0, so
+    /// `imbalance_percent < 100` behaves as `100`; the true semantics for
+    /// `< 100` is unspecified and needs a product decision.
     pub fn has_sell_imbalance(&self) -> bool {
         let ratio = (self.imbalance_percent / 100.0).max(1.0);
         if self.buy_volume <= 0.0 {
@@ -451,6 +462,13 @@ pub trait FootprintProvider: Send + Sync + std::fmt::Debug {
     ) -> Result<Vec<Option<Footprint>>, FootprintError>;
 }
 
+/// Hard ceiling on `num_ticks` for `request.footprint`. `derive_footprint`
+/// allocates `num_ticks` rows per chart bar, so an unchecked value (e.g.
+/// `1e19`) would abort the process on allocation; `call_footprint` rejects
+/// larger values with a spanned error and `derive_footprint` clamps to this
+/// cap as a second line of defense.
+pub(crate) const MAX_FOOTPRINT_ROWS: usize = 1000;
+
 /// Deterministic default provider: derives one footprint per chart bar
 /// from that bar's OHLCV+volume.
 ///
@@ -504,7 +522,7 @@ pub fn derive_footprint(
     imbalance_percent: f64,
 ) -> Footprint {
     let symbol = String::new();
-    let n = num_ticks.max(1);
+    let n = num_ticks.clamp(1, MAX_FOOTPRINT_ROWS);
     let high = bar.high.max(bar.low);
     let low = bar.low.min(bar.high);
     let range = high - low;

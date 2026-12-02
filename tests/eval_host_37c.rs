@@ -263,6 +263,62 @@ fn request_footprint_rejects_bad_arguments_with_spans() {
     }
 }
 
+#[test]
+fn request_footprint_rejects_oversized_num_ticks_with_a_span() {
+    let bars = bars3();
+    for src in [
+        "request.footprint(1e19, 70)\n",
+        "request.footprint(10000000000, 70)\n",
+        "request.footprint(1001, 70)\n",
+    ] {
+        let script = parse(src).unwrap();
+        let err = match eval_bars_full_with_options(&script, &bars, &EvalOptions::default()) {
+            Ok(_) => panic!("expected an error for {src:?}"),
+            Err(e) => e,
+        };
+        assert!(err.message.contains("at most 1000"), "{src:?}: {err}");
+        assert!(err.span.is_some(), "{src:?}: {err}");
+        let ir =
+            eval_bars_ir_with_timeframe_and_options(&script, &bars, "D", &EvalOptions::default())
+                .unwrap_err();
+        assert_eq!(err.message, ir.message, "{src:?}");
+        assert_eq!(err.span, ir.span, "{src:?}");
+    }
+}
+
+#[test]
+fn request_footprint_string_slot2_is_a_spanned_error_not_a_symbol() {
+    let bars = bars3();
+    for src in [
+        "request.footprint(2, 70, \"150\")\n",
+        "request.footprint(2, 70, imbalance_percent=\"150\")\n",
+    ] {
+        let script = parse(src).unwrap();
+        let err = match eval_bars_full_with_options(&script, &bars, &EvalOptions::default()) {
+            Ok(_) => panic!("expected an error for {src:?}"),
+            Err(e) => e,
+        };
+        assert!(err.message.contains("imbalance_percent"), "{src:?}: {err}");
+        assert!(err.span.is_some(), "{src:?}: {err}");
+        let ir =
+            eval_bars_ir_with_timeframe_and_options(&script, &bars, "D", &EvalOptions::default())
+                .unwrap_err();
+        assert_eq!(err.message, ir.message, "{src:?}");
+        assert_eq!(err.span, ir.span, "{src:?}");
+    }
+}
+
+#[test]
+fn request_footprint_positional_symbol_still_works() {
+    let (vm, ir) = run_both(
+        "request.footprint(2, 70, 300, \"AAPL\")\n",
+        &EvalOptions::default(),
+    );
+    assert!(vm.values.iter().all(|v| !matches!(v, Value::Na)));
+    assert!(ir.values.iter().all(|v| !matches!(v, Value::Na)));
+    assert_eq!(format!("{:?}", vm.values), format!("{:?}", ir.values));
+}
+
 // ─────────────────────────── provider contract ───────────────────────────
 
 #[derive(Debug)]

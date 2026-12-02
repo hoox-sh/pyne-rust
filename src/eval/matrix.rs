@@ -175,13 +175,29 @@ pub struct Matrix {
     data: Vec<Value>,
 }
 
+/// Hard ceiling on the number of cells any matrix may hold. `matrix.new`
+/// with attacker-sized dimensions used to abort the process inside
+/// `vec![default; rows * cols]`; every construction path checks against
+/// this cap instead.
+const MAX_MATRIX_CELLS: usize = 1_000_000;
+
 impl Matrix {
-    fn new(rows: usize, cols: usize, default: Value) -> Self {
-        Self {
+    /// Fallible constructor: rejects dimensions whose cell count overflows
+    /// `usize` or exceeds [`MAX_MATRIX_CELLS`].
+    fn try_new(rows: usize, cols: usize, default: Value) -> Result<Self, String> {
+        let cells = rows.checked_mul(cols).ok_or_else(|| {
+            format!("matrix is too large ({rows}x{cols}, exceeds {MAX_MATRIX_CELLS} cells)")
+        })?;
+        if cells > MAX_MATRIX_CELLS {
+            return Err(format!(
+                "matrix is too large ({rows}x{cols}, {cells} cells; limit is {MAX_MATRIX_CELLS})"
+            ));
+        }
+        Ok(Self {
             rows,
             cols,
-            data: vec![default; rows * cols],
-        }
+            data: vec![default; cells],
+        })
     }
 
     pub fn rows(&self) -> usize {
@@ -217,14 +233,14 @@ impl Matrix {
         }
     }
 
-    fn transpose(&self) -> Self {
-        let mut out = Self::new(self.cols, self.rows, Value::Na);
+    fn transpose(&self) -> Result<Self, String> {
+        let mut out = Self::try_new(self.cols, self.rows, Value::Na)?;
         for r in 0..self.rows {
             for c in 0..self.cols {
                 out.set(c, r, self.get(r, c).clone());
             }
         }
-        out
+        Ok(out)
     }
 
     /// Half-open `[r0, r1) × [c0, c1)` region fill; bounds are caller-clamped.
@@ -240,6 +256,7 @@ impl Matrix {
         self.rows == self.cols
     }
 
+    /// NaN and `na` cells count as zero (behavior kept).
     fn is_zero(&self) -> bool {
         self.cells().all(|v| match v {
             Value::Int(i) => *i == 0,
@@ -555,14 +572,20 @@ impl Matrix {
     }
 
     /// Half-open `[from_row, to_row) × [from_col, to_col)` copy.
-    fn submatrix(&self, from_row: usize, to_row: usize, from_col: usize, to_col: usize) -> Self {
-        let mut out = Self::new(to_row - from_row, to_col - from_col, Value::Na);
+    fn submatrix(
+        &self,
+        from_row: usize,
+        to_row: usize,
+        from_col: usize,
+        to_col: usize,
+    ) -> Result<Self, String> {
+        let mut out = Self::try_new(to_row - from_row, to_col - from_col, Value::Na)?;
         for (i, r) in (from_row..to_row).enumerate() {
             for (j, c) in (from_col..to_col).enumerate() {
                 out.set(i, j, self.get(r, c).clone());
             }
         }
-        out
+        Ok(out)
     }
 
     /// Same cells, new shape (row-major order preserved).
@@ -573,7 +596,7 @@ impl Matrix {
                 self.elements_count()
             ));
         }
-        let mut out = Self::new(rows, cols, Value::Na);
+        let mut out = Self::try_new(rows, cols, Value::Na)?;
         out.data = self.data.clone();
         Ok(out)
     }
@@ -586,7 +609,7 @@ impl Matrix {
             if self.cols != other.cols {
                 return Err("Column count must match for row concatenation".into());
             }
-            let mut out = Self::new(self.rows + other.rows, self.cols, Value::Na);
+            let mut out = Self::try_new(self.rows + other.rows, self.cols, Value::Na)?;
             out.data = self.data.clone();
             out.data.extend(other.data.iter().cloned());
             Ok(out)
@@ -594,7 +617,7 @@ impl Matrix {
             if self.rows != other.rows {
                 return Err("Row count must match for column concatenation".into());
             }
-            let mut out = Self::new(self.rows, self.cols + other.cols, Value::Na);
+            let mut out = Self::try_new(self.rows, self.cols + other.cols, Value::Na)?;
             for r in 0..self.rows {
                 for c in 0..self.cols {
                     out.set(r, c, self.get(r, c).clone());
@@ -890,7 +913,7 @@ fn cell_kind(v: &Value) -> CellKind {
     }
 }
 
-/// Integer/`na` index argument (PYNE `_expect_int`: fractional floats floor).
+/// Integer/`na` index argument (PYNE `_expect_int`: fractional floats truncate toward zero).
 fn int_arg(v: &Value, what: &str, span: Span) -> Result<Option<i64>, EvalError> {
     match v {
         Value::Na => Ok(None),
@@ -946,8 +969,10 @@ fn expect_matrix<'a>(
     }
 }
 
-fn new_matrix(rows: usize, cols: usize, default: Value) -> Value {
-    Value::Matrix(Rc::new(RefCell::new(Matrix::new(rows, cols, default))))
+fn new_matrix(rows: usize, cols: usize, default: Value) -> Result<Value, String> {
+    Ok(Value::Matrix(Rc::new(RefCell::new(Matrix::try_new(
+        rows, cols, default,
+    )?))))
 }
 
 fn bounds(
@@ -993,7 +1018,7 @@ fn element_wise(
     }
     let ma = a.borrow();
     let mb = b.borrow();
-    let mut out = Matrix::new(ar, ac, Value::Na);
+    let mut out = Matrix::try_new(ar, ac, Value::Na).map_err(|msg| EvalError::at(span, msg))?;
     for r in 0..ar {
         for c in 0..ac {
             out.set(r, c, combine(ma.get(r, c), mb.get(r, c), sub, span)?);
@@ -1098,16 +1123,16 @@ fn float_grid(m: &Matrix) -> Vec<Vec<f64>> {
         .collect()
 }
 
-fn from_grid(grid: Vec<Vec<f64>>) -> Matrix {
+fn from_grid(grid: Vec<Vec<f64>>) -> Result<Matrix, String> {
     let rows = grid.len();
     let cols = if rows == 0 { 0 } else { grid[0].len() };
-    let mut out = Matrix::new(rows, cols, Value::Na);
+    let mut out = Matrix::try_new(rows, cols, Value::Na)?;
     for (r, row) in grid.into_iter().enumerate() {
         for (c, x) in row.into_iter().enumerate() {
             out.set(r, c, Value::Float(x));
         }
     }
-    out
+    Ok(out)
 }
 
 fn identity_grid(n: usize) -> Vec<Vec<f64>> {
@@ -1356,10 +1381,16 @@ fn pow_grid(a: &[Vec<f64>], n: u64) -> Vec<Vec<f64>> {
 }
 
 /// Kronecker product; empty operands keep their zero dimension.
-fn kron_grid(a: &Matrix, b: &Matrix) -> Matrix {
+fn kron_grid(a: &Matrix, b: &Matrix) -> Result<Matrix, String> {
     let (ar, ac) = (a.rows(), a.cols());
     let (br, bc) = (b.rows(), b.cols());
-    let mut out = Matrix::new(ar * br, ac * bc, Value::Na);
+    let rows = ar.checked_mul(br).ok_or_else(|| {
+        format!("matrix is too large ({ar}x{br} rows exceeds {MAX_MATRIX_CELLS} cells)")
+    })?;
+    let cols = ac.checked_mul(bc).ok_or_else(|| {
+        format!("matrix is too large ({ac}x{bc} cols exceeds {MAX_MATRIX_CELLS} cells)")
+    })?;
+    let mut out = Matrix::try_new(rows, cols, Value::Na)?;
     for i in 0..ar {
         for j in 0..ac {
             let x = cell_f64(a.get(i, j)).unwrap_or(0.0);
@@ -1371,7 +1402,7 @@ fn kron_grid(a: &Matrix, b: &Matrix) -> Matrix {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 // ── eigenvalues / eigenvectors (slice 39c) ─────────────────────────────
@@ -1773,14 +1804,16 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
             arity("matrix.new", args, 0, 3, span)?;
             // Zero/one-arg forms are `matrix.new<T>()` with soft recovery.
             if args.len() < 2 {
-                return Ok(new_matrix(0, 0, Value::Na));
+                return new_matrix(0, 0, Value::Na).map_err(|msg| EvalError::at(span, msg));
             }
             let rows = int_arg(&args[0], "matrix.new rows", span)?;
             let cols = int_arg(&args[1], "matrix.new columns", span)?;
             let (rows, cols) = match (rows, cols) {
                 (Some(r), Some(c)) => (r, c),
                 // na dimensions → empty matrix (PYNE soft recovery).
-                _ => return Ok(new_matrix(0, 0, Value::Na)),
+                _ => {
+                    return new_matrix(0, 0, Value::Na).map_err(|msg| EvalError::at(span, msg));
+                }
             };
             if rows < 0 || cols < 0 {
                 return Err(EvalError::at(
@@ -1789,7 +1822,8 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
                 ));
             }
             let default = args.get(2).cloned().unwrap_or(Value::Na);
-            Ok(new_matrix(rows as usize, cols as usize, default))
+            new_matrix(rows as usize, cols as usize, default)
+                .map_err(|msg| EvalError::at(span, msg))
         }
         "get" => {
             arity("matrix.get", args, 3, 3, span)?;
@@ -1868,7 +1902,8 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
                             ),
                         ));
                     }
-                    let mut out = Matrix::new(m.rows(), other.cols(), Value::Na);
+                    let mut out = Matrix::try_new(m.rows(), other.cols(), Value::Na)
+                        .map_err(|msg| EvalError::at(span, msg))?;
                     for i in 0..m.rows() {
                         for j in 0..other.cols() {
                             let mut sum = 0.0;
@@ -1916,7 +1951,8 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
                 scalar if cell_num(scalar).is_some() => {
                     let k = cell_num(scalar).expect("guarded above");
                     let m = m.borrow();
-                    let mut out = Matrix::new(m.rows(), m.cols(), Value::Na);
+                    let mut out = Matrix::try_new(m.rows(), m.cols(), Value::Na)
+                        .map_err(|msg| EvalError::at(span, msg))?;
                     for i in 0..m.rows() {
                         for j in 0..m.cols() {
                             out.set(i, j, scale_cell(m.get(i, j), k, span)?);
@@ -1936,7 +1972,10 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
         "transpose" => {
             arity("matrix.transpose", args, 1, 1, span)?;
             let m = expect_matrix(&args[0], "matrix.transpose", span)?;
-            let out = m.borrow().transpose();
+            let out = m
+                .borrow()
+                .transpose()
+                .map_err(|msg| EvalError::at(span, msg))?;
             Ok(Value::Matrix(Rc::new(RefCell::new(out))))
         }
         "copy" => {
@@ -2349,12 +2388,14 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
                     format!("matrix.submatrix: invalid column range {from_col}:{to_col}"),
                 ));
             }
-            let out = m.submatrix(
-                from_row as usize,
-                to_row as usize,
-                from_col as usize,
-                to_col as usize,
-            );
+            let out = m
+                .submatrix(
+                    from_row as usize,
+                    to_row as usize,
+                    from_col as usize,
+                    to_col as usize,
+                )
+                .map_err(|msg| EvalError::at(span, format!("matrix.submatrix: {msg}")))?;
             Ok(Value::Matrix(Rc::new(RefCell::new(out))))
         }
         "reverse" => {
@@ -2424,7 +2465,8 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
             let out = inv_grid(&float_grid(&m)).ok_or_else(|| {
                 EvalError::at(span, "matrix.inv: matrix is singular (not invertible)")
             })?;
-            Ok(Value::Matrix(Rc::new(RefCell::new(from_grid(out)))))
+            let out = from_grid(out).map_err(|msg| EvalError::at(span, msg))?;
+            Ok(Value::Matrix(Rc::new(RefCell::new(out))))
         }
         "pinv" => {
             arity("matrix.pinv", args, 1, 1, span)?;
@@ -2432,14 +2474,13 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
             let m = m.borrow();
             // The pseudoinverse is n x m; an empty operand keeps both dims.
             if m.rows() == 0 || m.cols() == 0 {
-                return Ok(Value::Matrix(Rc::new(RefCell::new(Matrix::new(
-                    m.cols(),
-                    m.rows(),
-                    Value::Na,
-                )))));
+                let out = Matrix::try_new(m.cols(), m.rows(), Value::Na)
+                    .map_err(|msg| EvalError::at(span, msg))?;
+                return Ok(Value::Matrix(Rc::new(RefCell::new(out))));
             }
             let out = pinv_grid(&float_grid(&m));
-            Ok(Value::Matrix(Rc::new(RefCell::new(from_grid(out)))))
+            let out = from_grid(out).map_err(|msg| EvalError::at(span, msg))?;
+            Ok(Value::Matrix(Rc::new(RefCell::new(out))))
         }
         "rank" => {
             arity("matrix.rank", args, 1, 1, span)?;
@@ -2452,7 +2493,8 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
             arity("matrix.kron", args, 2, 2, span)?;
             let a = expect_matrix(&args[0], "matrix.kron", span)?;
             let b = expect_matrix(&args[1], "matrix.kron", span)?;
-            let out = kron_grid(&a.borrow(), &b.borrow());
+            let out =
+                kron_grid(&a.borrow(), &b.borrow()).map_err(|msg| EvalError::at(span, msg))?;
             Ok(Value::Matrix(Rc::new(RefCell::new(out))))
         }
         "pow" => {
@@ -2470,7 +2512,8 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
                 return Err(EvalError::at(span, "matrix.pow requires a square matrix"));
             }
             let out = pow_grid(&float_grid(&m), n as u64);
-            Ok(Value::Matrix(Rc::new(RefCell::new(from_grid(out)))))
+            let out = from_grid(out).map_err(|msg| EvalError::at(span, msg))?;
+            Ok(Value::Matrix(Rc::new(RefCell::new(out))))
         }
         // ── slice 39c: eigen kernels ────────────────────────────────────
         "eigenvalues" => {
@@ -2500,7 +2543,8 @@ pub(crate) fn call(member: &str, args: &[Value], span: Span) -> Result<Value, Ev
                 ));
             }
             let grid = eigenvectors_grid(&float_grid(&m));
-            Ok(Value::Matrix(Rc::new(RefCell::new(from_grid(grid)))))
+            let out = from_grid(grid).map_err(|msg| EvalError::at(span, msg))?;
+            Ok(Value::Matrix(Rc::new(RefCell::new(out))))
         }
         other => Err(EvalError::at(
             span,

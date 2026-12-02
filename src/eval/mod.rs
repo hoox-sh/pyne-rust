@@ -1420,9 +1420,12 @@ impl Env {
         let sess = self.session.as_ref().expect("session installed");
         std::cell::RefMut::map(sess.borrow_mut(), |s| match key {
             SiteKey::Span(start, _) => s.legacy.entry(start as u64).or_insert_with(init),
-            // Legacy indicators are interpreter-only (the IR lowerer does not
-            // know their tags), so a slot key is unreachable. Keep the API
-            // total by parking it in a reserved high range.
+            // The IR (src/ir/vm.rs) dispatches `legacy.*` and wraps the
+            // result with `maybe_wrap_series(... SiteKey::Slot(module.site_series[ins.span as usize]) ...)`;
+            // `legacy::call` still keys its own state and memo by
+            // `SiteKey::Span`. Slot keys reaching this map therefore reflect
+            // the VM wrapper's site index, not a legacy call-site key.
+            // Kept total via reserved high-range parking. No behavior change.
             SiteKey::Slot(slot) => s
                 .legacy
                 .entry(u64::MAX - u64::from(slot))

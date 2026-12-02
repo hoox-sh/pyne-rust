@@ -339,8 +339,8 @@ pub(crate) enum Audit {
 
 /// Exhaustive audit of all 65 `Op` variants. Lowered set (this slice):
 /// `Const`, `Load`, `Store`, `LoadGlobal`, `StoreGlobal`, `LoadBuiltin`,
-/// `GetAttr`, `CallDyn` (strategy family with compile-time-constant arguments,
-/// plus scalar `legacy.*` with runtime arguments), `TrackBind`, `Cmp`, `Jump`,
+/// `GetAttr` (strategy-only), `CallDyn` (strategy family with constant
+/// callee+args, plus scalar `legacy.*` with runtime args; see ~2255, ~2415-2490),
 /// `JumpIfFalse`, `TaEma`, `TaRsi`, `TaSma`, `TaCrossover`, `TaCrossunder`,
 /// `Pop`, `Halt`. Everything else bails with a specific reason. Enforced by
 /// the compiler: no wildcard arm — a new `Op` variant fails to build here
@@ -355,10 +355,10 @@ pub(crate) fn audit(op: &Op) -> Audit {
         Op::StoreGlobal(_) => Audit::Lower,
         Op::LoadBuiltin(_) => Audit::Lower, // `strategy` only; enforced in the lane pass
         Op::GetAttr(_) => Audit::Lower,     // `strategy.{entry,close,long,short}` only
-        Op::CallDyn(_, _) => Audit::Lower,  // strategy family, const callee+args only
-        Op::LoadParam(_) => Audit::Lower,   // sweep parameter block (slot bound in the verifier)
-        Op::TaSmaDyn => Audit::Lower,       // ta.sma with the length popped from the stack
-        Op::TrackBind => Audit::Lower,      // no-op (tracked-history bookkeeping lives in the VM)
+        Op::CallDyn(_, _) => Audit::Lower, // strategy family (const callee+args) + scalar legacy.* (runtime args)
+        Op::LoadParam(_) => Audit::Lower,  // sweep parameter block (slot bound in the verifier)
+        Op::TaSmaDyn => Audit::Lower,      // ta.sma with the length popped from the stack
+        Op::TrackBind => Audit::Lower,     // no-op (tracked-history bookkeeping lives in the VM)
         Op::Cmp(_) => Audit::Lower,
         Op::Jump => Audit::Lower,
         Op::JumpIfFalse => Audit::Lower,
@@ -1247,7 +1247,8 @@ impl CompiledModule {
         );
         let mut jit_module = JITModule::new(jit_builder);
 
-        // Declarations for the three runtime shims this module may call.
+        // Declarations for the four runtime shims this module may call
+        // (begin_bar, end_bar, strategy, legacy).
         // Declared unconditionally so `declare_func_in_func` works even for
         // modules that never call them.
         let mut sig_begin = Signature::new(CallConv::SystemV);

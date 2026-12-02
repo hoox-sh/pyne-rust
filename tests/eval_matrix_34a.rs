@@ -161,6 +161,17 @@ fn new_negative_dimension_errors() {
 }
 
 #[test]
+fn new_over_the_cell_cap_errors_without_panicking() {
+    // 2000 x 1001 = 2,002,000 cells > the 1,000,000 cap. Used to be a
+    // `vec![..; rows * cols]` allocation; now a spanned error.
+    check_err("matrix.new<float>(2000, 1001, 0.0)", "1000000");
+    check_err("matrix.new<int>(2000, 1001, 0)", "1000000");
+    // Exactly at the cap is still legal.
+    let at_cap = check("matrix.rows(matrix.new<float>(1000, 1000, 0.0))");
+    assert_int(&at_cap, 1000);
+}
+
+#[test]
 fn display_is_matrix_shape() {
     match check("str.tostring(matrix.new<float>(2, 3))") {
         Value::Str(s) => assert_eq!(&*s, "matrix(2x3)"),

@@ -543,6 +543,76 @@ fn ticker_constructors_build_symbol_strings() {
     );
 }
 
+fn run_bars_err_ir(src: &str, bars: &[Bar]) -> EvalError {
+    let script = parse(src).unwrap();
+    eval_bars_ir(&script, bars).unwrap_err()
+}
+
+#[test]
+fn pointfigure_arg_mapping_matches_pyne() {
+    // PYNE: `param` (args[3]) overrides boxsize in BOTH branches, and the
+    // reversal (args[4]) is honored in both. PF(symbol, boxsize[, source][, style][, reversal]).
+    for (src, want) in [
+        (
+            "pointfigure(\"AAPL\", 1.0, \"Traditional\", 2.0, 3)",
+            "PF(AAPL,2.0,Traditional,3)",
+        ),
+        (
+            "pointfigure(\"AAPL\", \"hl\", \"Traditional\", 2.0, 3)",
+            "PF(AAPL,2.0,hl,Traditional,3)",
+        ),
+        (
+            "pointfigure(\"AAPL\", \"hl\", \"Traditional\")",
+            "PF(AAPL,1.0,hl,Traditional)",
+        ),
+        (
+            "pointfigure(\"AAPL\", 1.0, \"Traditional\")",
+            "PF(AAPL,1.0,Traditional)",
+        ),
+    ] {
+        let want = Value::Str(std::rc::Rc::from(want));
+        assert_eq!(run(src), want, "interpreter {src}");
+        assert_eq!(run_ir(src), want, "IR {src}");
+    }
+}
+
+#[test]
+fn pointfigure_bad_numeric_slots_error_with_spans() {
+    let bars = bars_sym();
+    for (src, needle) in [
+        (
+            "pointfigure(\"AAPL\", \"hl\", \"Traditional\", 2.0, \"x\")",
+            "reversal",
+        ),
+        (
+            "pointfigure(\"AAPL\", \"hl\", \"Traditional\", \"x\")",
+            "boxsize",
+        ),
+        (
+            "pointfigure(\"AAPL\", 1.0, \"Traditional\", 2.0, \"x\")",
+            "reversal",
+        ),
+        (
+            "pointfigure(\"AAPL\", 1.0, \"Traditional\", \"zzz\")",
+            "boxsize",
+        ),
+    ] {
+        for (engine, err) in [
+            ("interp", run_bars_err(src, &bars)),
+            ("ir", run_bars_err_ir(src, &bars)),
+        ] {
+            assert!(
+                err.message.contains(needle),
+                "{engine}: expected {needle:?} in {err} for {src:?}"
+            );
+            assert!(
+                err.span.is_some(),
+                "{engine}: error must carry a span for {src:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn arity_and_span_errors() {
     let bars = bars_sym();

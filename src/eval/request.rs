@@ -27,11 +27,15 @@
 //!     only). A **finer** timeframe yields `na` (use `security_lower_tf`).
 //!   - Same-symbol requests are served from the chart's own bars without a
 //!     provider (PYNE's chart passthrough); foreign symbols need a provider,
-//!     otherwise `na` (or a spanned error unless `ignore_invalid_symbol`).
+//!     otherwise `na`. An unavailable foreign symbol or a provider failure is
+//!     always `na`; `ignore_invalid_symbol` only downgrades the
+//!     unrecognized-timeframe spanned error to `na` (see `call_security`).
 //! - `request.security_lower_tf(symbol, timeframe, expression,
 //!   ignore_invalid_symbol?)` — array of the field values of all provider
 //!   bars inside each chart bar's bucket, in time order. `na` when the
 //!   provider cannot supply the data (or empty array for an empty bucket).
+//!   `ignore_invalid_symbol` likewise only downgrades the
+//!   unrecognized-timeframe spanned error to `na` (see `call_security_lower_tf`).
 //!   Non-string expressions fall back to `close` (PYNE falls back to closes).
 //! - `request.dividends|earnings|splits|financial|quandl|economic`
 //!   `currency_rate` — scalar fundamentals via
@@ -138,8 +142,10 @@ pub trait RequestProvider: Send + Sync + std::fmt::Debug {
     ) -> Result<Option<f64>, RequestError>;
 }
 
-/// Default provider: refuses everything. Every request yields `na`/empty
-/// (or the caller's `ignore_invalid_symbol` behavior).
+/// Default provider: refuses everything. Every request yields `na`/empty.
+/// `ignore_invalid_symbol` never reaches this layer; it only downgrades the
+/// unrecognized-timeframe spanned error to `na` in the `call_security` /
+/// `call_security_lower_tf` entry points, before any provider is consulted.
 #[derive(Debug, Default)]
 pub struct NoopRequestProvider;
 
@@ -1017,7 +1023,18 @@ pub fn call_footprint(
 ) -> Result<Value, EvalError> {
     let args = bind("request.footprint", args, named, span)?;
     let num_ticks = match footprint_number(args.first(), "num_ticks", span)? {
-        Some(v) if v.is_finite() && v.fract() == 0.0 && v >= 1.0 => v as usize,
+        Some(v) if v.is_finite() && v.fract() == 0.0 && v >= 1.0 => {
+            if v > super::host::MAX_FOOTPRINT_ROWS as f64 {
+                return Err(EvalError::at(
+                    span,
+                    format!(
+                        "request.footprint: `num_ticks` must be at most {}, got {v}",
+                        super::host::MAX_FOOTPRINT_ROWS
+                    ),
+                ));
+            }
+            v as usize
+        }
         _ => {
             return Err(EvalError::at(
                 span,
@@ -1039,7 +1056,16 @@ pub fn call_footprint(
     let mut imbalance_percent = super::host::DEFAULT_IMBALANCE_PERCENT;
     let mut symbol = chart_symbol(env);
     match args.get(2) {
-        Some(Value::Str(s)) | Some(Value::Color(s)) => symbol = s.to_string(),
+        Some(Value::Str(_)) | Some(Value::Color(_)) => {
+            // Provenance (named vs positional) is unrecoverable after
+            // `bind`, so a string in slot 2 cannot be distinguished from a
+            // misbound `imbalance_percent`; neither is a valid number
+            // anyway, so reject it with a hint toward `symbol=`.
+            return Err(EvalError::at(
+                span,
+                "request.footprint: `imbalance_percent` must be a number; pass the symbol via the named `symbol=` argument".to_string(),
+            ));
+        }
         other => {
             if let Some(v) = footprint_number(other, "imbalance_percent", span)? {
                 imbalance_percent = v;
