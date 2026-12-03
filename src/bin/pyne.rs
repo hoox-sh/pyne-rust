@@ -709,13 +709,35 @@ fn json_value(v: &Value) -> Json {
     bars::value_to_json(v)
 }
 
+/// The plot argument as of the bar the call ran on.
+///
+/// `PlotRecord::values` stores the call's payload verbatim, and a series
+/// argument stays a series handle. `value_to_json` renders a series at its
+/// *current* (final) bar, so using it for every record would repeat the last
+/// value on every bar. Index the series back to the record's bar instead.
+/// `Series` buffers are padded to the current bar, so `len - 1 - bar` is the
+/// right offset at the end of the run.
+fn plot_value_at(v: &Value, bar: usize, bars_len: usize) -> Json {
+    match v {
+        Value::Series(sr) => {
+            let back = bars_len.saturating_sub(1).saturating_sub(bar);
+            json_value(&sr.value_at(back))
+        }
+        other => json_value(other),
+    }
+}
+
 fn build_json(out: &eval::EvalOutput, bars_len: usize, timeframe: &str, seed: u64) -> Json {
     let values: Vec<Json> = out.values.iter().map(json_value).collect();
     let plots: Vec<Json> = out
         .plots
         .iter()
         .map(|p| {
-            let value = p.values.first().map(json_value).unwrap_or(Json::Null);
+            let value = p
+                .values
+                .first()
+                .map(|v| plot_value_at(v, p.bar, bars_len))
+                .unwrap_or(Json::Null);
             Json::Object(vec![
                 ("bar".to_string(), Json::Int(p.bar as i64)),
                 ("kind".to_string(), Json::Str(p.kind.to_string())),
@@ -1319,6 +1341,57 @@ mod tests {
         let json = build_json(&out, bars.len(), "1H", 7).to_compact();
         assert!(json.contains("\"values\":[null]"));
         assert!(json.contains("\"timeframe\":\"1H\""));
+    }
+
+    #[test]
+    fn build_json_plot_value_is_per_bar() {
+        let bars: Vec<Bar> = (1..=5)
+            .map(|i| {
+                let close = i as f64;
+                Bar::new(close, close + 1.0, close - 1.0, close, 100.0, i * 1_000)
+            })
+            .collect();
+        // A raw series must be read at the record's bar, not at the run's end.
+        let script = parse("plot(close, title=\"c\")\n").unwrap();
+        let out = eval::eval_bars_full_with_timeframe_and_options(
+            &script,
+            &bars,
+            "D",
+            &EvalOptions::default(),
+        )
+        .expect("eval failed");
+        let json = build_json(&out, bars.len(), "D", 7).to_compact();
+        assert!(
+            json.contains(
+                "\"plots\":[{\"bar\":0,\"kind\":\"plot\",\"title\":\"c\",\"value\":1},\
+                 {\"bar\":1,\"kind\":\"plot\",\"title\":\"c\",\"value\":2},\
+                 {\"bar\":2,\"kind\":\"plot\",\"title\":\"c\",\"value\":3},\
+                 {\"bar\":3,\"kind\":\"plot\",\"title\":\"c\",\"value\":4},\
+                 {\"bar\":4,\"kind\":\"plot\",\"title\":\"c\",\"value\":5}]"
+            ),
+            "{json}"
+        );
+
+        // ta.sma(close, 3) is na on bars 0-1 and 2, 3, 4 afterwards.
+        let script = parse("plot(ta.sma(close, 3), title=\"s\")\n").unwrap();
+        let out = eval::eval_bars_full_with_timeframe_and_options(
+            &script,
+            &bars,
+            "D",
+            &EvalOptions::default(),
+        )
+        .expect("eval failed");
+        let json = build_json(&out, bars.len(), "D", 7).to_compact();
+        assert!(
+            json.contains(
+                "\"plots\":[{\"bar\":0,\"kind\":\"plot\",\"title\":\"s\",\"value\":null},\
+                 {\"bar\":1,\"kind\":\"plot\",\"title\":\"s\",\"value\":null},\
+                 {\"bar\":2,\"kind\":\"plot\",\"title\":\"s\",\"value\":2},\
+                 {\"bar\":3,\"kind\":\"plot\",\"title\":\"s\",\"value\":3},\
+                 {\"bar\":4,\"kind\":\"plot\",\"title\":\"s\",\"value\":4}]"
+            ),
+            "{json}"
+        );
     }
 
     // ── bars CSV/JSON parsing (shared parser, strict mode) ──────────

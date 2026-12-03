@@ -1,5 +1,5 @@
 pyne-rust — consolidated docs index for LLM consumption
-Generated: 2026-12-01
+Generated: 2026-12-03
 Source: github.com/hoox-sh/pyne-rust/docs
 Public: https://hoox.sh/pyne-rust/docs
 Repository: https://github.com/hoox-sh/pyne-rust
@@ -51,10 +51,10 @@ AUTHORITY
 - The VM is the parity oracle for the IR and the compiled backend.
 - Cargo.toml is the version/toolchain authority; CHANGELOG.md is the release history.
 
-NUMBERS (working tree 2026-12-01)
+NUMBERS (working tree 2026-12-03)
 - Crate pyne 0.1.0; Rust 1.100.1; edition 2021.
 - Builtin parity: 942 / 942 PYNE 0.7.6 registered builtins implemented; 0 registered-but-stubbed; 0 missing; 0 host-dependent; 0 out of scope. Every namespace is at 100%.
-- Default tests: 3,150 passed / 0 failed / 0 ignored. --all-features: 3,230 passed / 0 failed / 3 ignored (opt-in timing gates).
+- Default tests: 3,154 passed / 0 failed / 0 ignored. --all-features: 3,234 passed / 0 failed / 3 ignored (opt-in timing gates).
 - Goldens: 14 lexer fixtures (1,011 token rows), 30 AST fixtures, 169 scalar cases, 244 builtin cases.
 - Smoke corpus: last recorded run 19/20 on 2026-11-30; the one failure is a Markdown document, so the durable corpus is 19/19.
 - License: AGPL-3.0-or-later OR LicenseRef-Commercial.

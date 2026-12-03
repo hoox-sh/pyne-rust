@@ -92,6 +92,7 @@ pub(crate) fn apply_decl(env: &mut Env, site: &StrategySite, bars: usize) -> Res
 /// `false` on a stale/mismatched session. Checked under
 /// `cfg(debug_assertions)` at every shim boundary; a failure panics inside
 /// the shim's `catch_unwind`, surfacing as an `EvalError` instead of UB.
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
 #[inline]
 fn session_matches(
     env: &crate::eval::Env,

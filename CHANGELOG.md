@@ -22,6 +22,17 @@ All notable changes to pyne-rust are documented here.
 
 ### Fixed
 
+- Parser: `a < b and a > (c)` is no longer mistaken for a call-site template
+  (`a<b>(c)`); the `<...>` scan now accepts only tokens that can occur in a
+  type-argument list. Qualified template arguments (`array<series float>`,
+  `map<string, const int>`) now parse.
+- Parser: unknown string escapes are preserved verbatim (backslash included),
+  matching PYNE/Python `literal_eval`; scripts containing `"\T"` or `"\d"`
+  no longer fail to parse.
+- CLI `eval --format json`: `plots[].value` is now the value at that record's
+  bar. Series arguments were previously rendered at the run's final bar, so
+  every record repeated the last value; the documented per-bar contract now
+  holds.
 - Hardening: `Matrix` construction is capped at 1,000,000 cells across all
   construction paths (`Matrix::try_new`), so oversized inputs error instead
   of aborting on length overflow.
@@ -86,7 +97,7 @@ All notable changes to pyne-rust are documented here.
 - **Benchmark harness** — `pyne-bench` with corpus, JSON/CSV or synthetic bars,
   interpreter/IR backends, an opaque baseline command, a parity gate that
   withholds timings on mismatch, and JSON reports.
-- **Tests and goldens** — 3,150 tests in the default feature set and 3,230 with
+- **Tests and goldens** — 3,154 tests in the default feature set and 3,234 with
   `--all-features` (3 ignored timing gates); lexer, AST, scalar, and builtin
   goldens (244 builtin cases); allocation and
   performance suites; CI for the four feature combinations, allocation count,

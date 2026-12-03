@@ -49,7 +49,7 @@
 //!   provider derives deterministic rows from the bar's OHLCV+volume; a host
 //!   with real order-flow data wires its own provider. A provider refusal or
 //!   an empty footprint yields `na`. The returned
-//!   [`Value::Footprint`](crate::eval::Value::Footprint) exposes the
+//!   [`Value::Footprint`] exposes the
 //!   `footprint.*` methods (`poc`, `vah`, `val`, `rows`, volumes, `delta`,
 //!   `get_row_by_price`).
 //!
@@ -1011,7 +1011,7 @@ fn footprint_number(v: Option<&Value>, name: &str, span: Span) -> Result<Option<
 ///
 /// The provider returns one footprint per chart bar; the engine caches the
 /// series per request and returns the entry at `bar_index` as a
-/// [`Value::Footprint`](super::Value::Footprint). A provider refusal or an
+/// [`Value::Footprint`]. A provider refusal or an
 /// empty row list yields `na` (the `request.*` no-data contract). The
 /// default [`DerivedFootprintProvider`](super::host::DerivedFootprintProvider)
 /// derives rows from the bar's OHLCV+volume, so a plain run is never `na`.

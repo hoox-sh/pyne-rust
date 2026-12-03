@@ -16,8 +16,8 @@ is the bug.
   PYNE 0.7.6 registered builtin names are implemented, with **0** missing,
   **0** stubs, **0** out-of-scope, and **0** host-dependent. Every namespace is
   at **100%**.
-- **Tests:** **3,150 passed / 0 failed / 0 ignored** in the default feature set;
-  **3,230 passed / 0 failed / 3 ignored** with `--all-features` (the ignored
+- **Tests:** **3,154 passed / 0 failed / 0 ignored** in the default feature set;
+  **3,234 passed / 0 failed / 3 ignored** with `--all-features` (the ignored
   tests are opt-in timing gates).
 - **Smoke corpus:** last recorded **19/20** on 2026-11-30; the one failure is a
   Markdown document in the corpus, so the durable corpus is **19/19**.

@@ -119,7 +119,11 @@ fn parse_template_args(c: &mut Cursor, credit: &mut u32) -> Result<Option<Expr>,
     }
     let mut args = Vec::new();
     loop {
-        args.push(parse_type_spec(c, credit)?);
+        // A template argument is a full `type_specification`, qualifiers
+        // included: `array<series float>`, `map<string, const int>`.
+        let qualifier = take_qualifier(c);
+        let ty = parse_type_spec(c, credit)?;
+        args.push(qualify(qualifier, ty));
         if c.eat(TokenKind::COMMA).is_some() {
             continue;
         }
@@ -211,15 +215,21 @@ fn scan_balanced_angles(c: &Cursor) -> bool {
             TokenKind::LESS => depth += 1,
             TokenKind::GREATER => depth -= 1,
             TokenKind::RSHIFT => depth -= 2,
-            TokenKind::LPAR
-            | TokenKind::RPAR
-            | TokenKind::NEWLINE
-            | TokenKind::EOF
-            | TokenKind::RARROW
-            | TokenKind::EQEQUAL
-            | TokenKind::EQUAL
-            | TokenKind::COLONEQUAL => return false,
-            _ => {}
+            // Only tokens that can appear in a type-argument list. Anything
+            // else (boolean/arithmetic operators, literals, parentheses, …)
+            // means the `<` is a comparison: `a < b and a > (c)` must not be
+            // mistaken for a call-site template just because the `>` is
+            // followed by `(`.
+            TokenKind::NAME
+            | TokenKind::DOT
+            | TokenKind::COMMA
+            | TokenKind::LSQB
+            | TokenKind::RSQB
+            | TokenKind::CONST
+            | TokenKind::INPUT
+            | TokenKind::SIMPLE
+            | TokenKind::SERIES => {}
+            _ => return false,
         }
         if depth == 0 {
             return toks

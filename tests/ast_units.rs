@@ -145,6 +145,20 @@ fn string_escapes_and_quote_choice() {
         dump_src("x = 'it\\'s'\n"),
         "Script(body=[Assign(target=Name(id='x', ctx=Store()), value=Constant(value=\"it's\", kind=None), type=None, mode=None, export=None, annotations=[])], annotations=[])"
     );
+    // PYNE (Python `literal_eval`) keeps an unknown escape verbatim rather
+    // than rejecting the script; corpus scripts contain `"\T"` and `"\d"`.
+    assert_eq!(
+        dump_src("x = \"a\\Tb\"\n"),
+        "Script(body=[Assign(target=Name(id='x', ctx=Store()), value=Constant(value='a\\\\Tb', kind=None), type=None, mode=None, export=None, annotations=[])], annotations=[])"
+    );
+}
+
+#[test]
+fn list_literal_trailing_comma() {
+    assert_eq!(
+        dump_src("x = [1, 2,]\n"),
+        "Script(body=[Assign(target=Name(id='x', ctx=Store()), value=Tuple(elts=[Constant(value=1, kind=None), Constant(value=2, kind=None)], ctx=Load()), type=None, mode=None, export=None, annotations=[])], annotations=[])"
+    );
 }
 
 #[test]
@@ -772,6 +786,23 @@ fn nested_and_qualified_type_specs() {
 }
 
 #[test]
+fn qualified_template_arguments_parse() {
+    // `type_argument_list` holds full type specifications, qualifiers included.
+    assert_eq!(
+        dump_src("array<series float> xs = na\n"),
+        "Script(body=[Assign(target=Name(id='xs', ctx=Store()), value=Name(id='na', ctx=Load()), type=Specialize(value=Name(id='array', ctx=Load()), args=Qualify(qualifier=Series(), value=Name(id='float', ctx=Load()))), mode=None, export=None, annotations=[])], annotations=[])"
+    );
+    assert_eq!(
+        dump_src("array<const string> xs = na\n"),
+        "Script(body=[Assign(target=Name(id='xs', ctx=Store()), value=Name(id='na', ctx=Load()), type=Specialize(value=Name(id='array', ctx=Load()), args=Qualify(qualifier=Const(), value=Name(id='string', ctx=Load()))), mode=None, export=None, annotations=[])], annotations=[])"
+    );
+    assert_eq!(
+        dump_src("array<array<series float>> xs = na\n"),
+        "Script(body=[Assign(target=Name(id='xs', ctx=Store()), value=Name(id='na', ctx=Load()), type=Specialize(value=Name(id='array', ctx=Load()), args=Specialize(value=Name(id='array', ctx=Load()), args=Qualify(qualifier=Series(), value=Name(id='float', ctx=Load())))), mode=None, export=None, annotations=[])], annotations=[])"
+    );
+}
+
+#[test]
 fn call_site_templates() {
     assert_eq!(
         dump_src("x = array.new<int>()\n"),
@@ -788,6 +819,19 @@ fn call_site_templates() {
     // a < b is still a comparison, not a template
     let d = dump_src("y = x < y\n");
     assert!(d.contains("Compare"), "{d}");
+}
+
+#[test]
+fn comparison_with_parenthesized_operand_is_not_a_template() {
+    // The `>` before `(` looks like the close of a call-site template, but
+    // `and` cannot appear in a type-argument list. PYNE parses this as two
+    // comparisons; so must we.
+    assert_eq!(
+        dump_src("y = a < b and a > (0.0 - b)\n"),
+        "Script(body=[Assign(target=Name(id='y', ctx=Store()), value=BoolOp(op=And(), values=[Compare(left=Name(id='a', ctx=Load()), ops=[Lt()], comparators=[Name(id='b', ctx=Load())]), Compare(left=Name(id='a', ctx=Load()), ops=[Gt()], comparators=[BinOp(left=Constant(value=0.0, kind=None), op=Sub(), right=Name(id='b', ctx=Load()))])]), type=None, mode=None, export=None, annotations=[])], annotations=[])"
+    );
+    // A type-argument list still wins when it really is one.
+    assert!(dump_src("x = array.new<int>()\n").contains("Specialize"));
 }
 
 #[test]

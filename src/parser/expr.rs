@@ -529,12 +529,13 @@ fn unescape_string(raw: &str, span: Span) -> Result<String, ParseError> {
                     span,
                 })?);
             }
+            // PYNE decodes string literals with Python's `literal_eval`. An
+            // unknown escape is kept verbatim (backslash included) with a
+            // SyntaxWarning in Python 3.12+, not rejected: corpus scripts
+            // contain e.g. `"\T"` and `"\d"`. Match that so the source parses.
             other => {
-                return Err(ParseError {
-                    kind: ParseErrorKind::Syntax,
-                    message: format!("invalid escape sequence \\{other}"),
-                    span,
-                });
+                out.push('\\');
+                out.push(other);
             }
         }
     }
@@ -606,6 +607,9 @@ fn parse_atomic(c: &mut Cursor) -> Result<Expr, ParseError> {
                 loop {
                     elts.push(parse_expression(c)?);
                     if c.eat(TokenKind::COMMA).is_some() {
+                        if c.at(TokenKind::RSQB) {
+                            break; // trailing comma: `[1, 2,]`
+                        }
                         continue;
                     }
                     break;
