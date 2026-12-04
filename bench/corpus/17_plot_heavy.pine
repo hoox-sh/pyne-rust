@@ -1,0 +1,12 @@
+//@version=6
+indicator("17 Plot heavy", overlay=false)
+
+out = close
+
+plot(out, title="out")
+plot(ta.sma(close, 5), title="sma5")
+plot(ta.ema(close, 10), title="ema10")
+plot(close - open, title="body")
+plot(high - low, title="range")
+
+out

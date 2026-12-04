@@ -1,0 +1,11 @@
+//@version=6
+indicator("08 Var accumulator", overlay=false)
+
+var float acc = 0.0
+acc += close
+
+out = acc
+
+plot(out, title="out")
+
+out

@@ -1,0 +1,12 @@
+//@version=6
+indicator("11 Map ops", overlay=false)
+
+m = map.new<string, float>()
+map.put(m, "close", close)
+map.put(m, "open", open)
+
+out = map.get(m, "close") - map.get(m, "open")
+
+plot(out, title="out")
+
+out

@@ -1,0 +1,14 @@
+//@version=6
+indicator("12 Matrix ops", overlay=false)
+
+m = matrix.new<float>(2, 2)
+matrix.set(m, 0, 0, close)
+matrix.set(m, 0, 1, open)
+matrix.set(m, 1, 0, high)
+matrix.set(m, 1, 1, low)
+
+out = matrix.get(m, 0, 0) - matrix.get(m, 1, 1)
+
+plot(out, title="out")
+
+out

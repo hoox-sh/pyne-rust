@@ -1,0 +1,11 @@
+//@version=6
+indicator("18 Switch", overlay=false)
+
+out = switch bar_index % 3
+    0 => close
+    1 => open
+    => high
+
+plot(out, title="out")
+
+out

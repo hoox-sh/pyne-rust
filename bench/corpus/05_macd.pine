@@ -1,0 +1,10 @@
+//@version=6
+indicator("05 MACD histogram", overlay=false)
+
+[macdLine, signalLine, histLine] = ta.macd(close, 12, 26, 9)
+
+out = histLine
+
+plot(out, title="out")
+
+out

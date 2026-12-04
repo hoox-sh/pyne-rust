@@ -1,0 +1,8 @@
+//@version=6
+indicator("06 Scalar math", overlay=false)
+
+out = math.sqrt(close * close + open * open) + math.sin(bar_index / 10) + math.cos(close / 100)
+
+plot(out, title="out")
+
+out

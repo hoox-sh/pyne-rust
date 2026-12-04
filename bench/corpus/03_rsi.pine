@@ -1,0 +1,8 @@
+//@version=6
+indicator("03 RSI", overlay=false)
+
+out = ta.rsi(close, 14)
+
+plot(out, title="out")
+
+out

@@ -1,0 +1,12 @@
+//@version=6
+indicator("09 For loop", overlay=false)
+
+float x = 0.0
+for i = 0 to 9
+    x += close[i]
+
+out = x
+
+plot(out, title="out")
+
+out

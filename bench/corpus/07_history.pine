@@ -1,0 +1,8 @@
+//@version=6
+indicator("07 History", overlay=false)
+
+out = close[1] + close[2] + close[3]
+
+plot(out, title="out")
+
+out

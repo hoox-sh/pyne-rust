@@ -1,0 +1,14 @@
+//@version=6
+indicator("16 While loop", overlay=false)
+
+float x = 0.0
+int i = 0
+while i < 5
+    x += close[i]
+    i += 1
+
+out = x
+
+plot(out, title="out")
+
+out

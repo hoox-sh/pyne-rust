@@ -1,0 +1,8 @@
+//@version=6
+indicator("01 SMA", overlay=false)
+
+out = ta.sma(close, 20)
+
+plot(out, title="out")
+
+out

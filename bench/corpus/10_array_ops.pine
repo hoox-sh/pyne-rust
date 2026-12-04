@@ -1,0 +1,13 @@
+//@version=6
+indicator("10 Array ops", overlay=false)
+
+a = array.new_float(0)
+array.push(a, close)
+array.push(a, open)
+array.push(a, high)
+
+out = array.avg(a)
+
+plot(out, title="out")
+
+out

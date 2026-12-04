@@ -1,0 +1,8 @@
+//@version=6
+indicator("04 ATR", overlay=false)
+
+out = ta.atr(14)
+
+plot(out, title="out")
+
+out

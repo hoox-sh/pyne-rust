@@ -1,0 +1,14 @@
+//@version=6
+indicator("13 UDT", overlay=false)
+
+type Point
+    float x
+    float y
+
+p = Point.new(close, open)
+
+out = p.x - p.y
+
+plot(out, title="out")
+
+out

@@ -1,0 +1,8 @@
+//@version=6
+indicator("02 EMA", overlay=false)
+
+out = ta.ema(close, 20)
+
+plot(out, title="out")
+
+out

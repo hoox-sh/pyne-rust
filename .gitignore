@@ -35,3 +35,6 @@ Thumbs.db
 *~
 .idea/
 .vscode/
+
+# Benchmark artifacts (regenerate with bench/bars.py + bench/smoke.py)
+/bench/results/

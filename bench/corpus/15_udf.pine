@@ -1,0 +1,11 @@
+//@version=6
+indicator("15 UDF", overlay=false)
+
+f(a) =>
+    a * 2.0 + close
+
+out = f(3.0)
+
+plot(out, title="out")
+
+out
