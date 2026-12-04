@@ -499,34 +499,59 @@ fn int_seconds_arg(v: &Value, span: Span) -> Result<i64, EvalError> {
 // Namespace member + call dispatch
 // ---------------------------------------------------------------------------
 
-const SUPPORTED: &str = "`period`, `main_period`, `multiplier`, `isintraday`, `isdaily`, `isweekly`, `ismonthly`, `isseconds`, `isinseconds`, `isminutes`, `ishours`, `isdwm`, `in_seconds`, `from_seconds`, `change`";
+/// The single declaration of the `timeframe.*` member set. The membership
+/// predicate, the resolver's acceptance gate, and the `supported: …` list in
+/// the error message all derive from this — nothing else may enumerate them.
+pub(crate) const TIMEFRAME_MEMBERS: &[&str] = &[
+    "period",
+    "main_period",
+    "multiplier",
+    "isintraday",
+    "isdaily",
+    "isweekly",
+    "ismonthly",
+    "isseconds",
+    "isinseconds",
+    "isminutes",
+    "ishours",
+    "isdwm",
+    "in_seconds",
+    "from_seconds",
+    "change",
+];
+
+/// `` `period`, `main_period`, … `` — the exact `supported:` payload used in
+/// the unknown-member error. Derived from [`TIMEFRAME_MEMBERS`]; built only on
+/// the error path.
+fn supported_members() -> String {
+    TIMEFRAME_MEMBERS
+        .iter()
+        .map(|m| format!("`{m}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 /// Member probe for the PYNE qualified-path rule (`timeframe.<attr>` known
-/// to the built-in namespace, regardless of any local shadowing). Pure;
-/// must stay in sync with `member` above.
+/// to the built-in namespace, regardless of any local shadowing). Shares
+/// [`TIMEFRAME_MEMBERS`] with the resolver.
 pub(crate) fn member_known(attr: &str) -> bool {
-    matches!(
-        attr,
-        "period"
-            | "main_period"
-            | "multiplier"
-            | "isintraday"
-            | "isdaily"
-            | "isweekly"
-            | "ismonthly"
-            | "isseconds"
-            | "isinseconds"
-            | "isminutes"
-            | "ishours"
-            | "isdwm"
-            | "in_seconds"
-            | "from_seconds"
-            | "change"
-    )
+    TIMEFRAME_MEMBERS.contains(&attr)
 }
 
 /// Resolve `timeframe.<attr>` against the chart timeframe in `meta`.
+/// The accepted set is exactly [`TIMEFRAME_MEMBERS`]; the match below is
+/// total over it (any future member added to the const without a value arm
+/// trips the `unreachable!` in the equivalence test).
 pub(crate) fn member(meta: &BarMeta, attr: &str, span: Span) -> Result<Value, EvalError> {
+    if !TIMEFRAME_MEMBERS.contains(&attr) {
+        return Err(EvalError::at(
+            span,
+            format!(
+                "unknown member `timeframe.{attr}` (supported: {})",
+                supported_members()
+            ),
+        ));
+    }
     let f = period_flags(&meta.timeframe);
     let value = match attr {
         "period" => Value::Str(std::rc::Rc::from(f.period)),
@@ -544,12 +569,7 @@ pub(crate) fn member(meta: &BarMeta, attr: &str, span: Span) -> Result<Value, Ev
         "in_seconds" => Value::Builtin("timeframe.in_seconds"),
         "from_seconds" => Value::Builtin("timeframe.from_seconds"),
         "change" => Value::Builtin("timeframe.change"),
-        _ => {
-            return Err(EvalError::at(
-                span,
-                format!("unknown member `timeframe.{attr}` (supported: {SUPPORTED})"),
-            ))
-        }
+        _ => unreachable!("TIMEFRAME_MEMBERS and member() are out of sync: {attr}"),
     };
     Ok(value)
 }

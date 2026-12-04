@@ -45,6 +45,8 @@ use std::fmt;
 mod args;
 mod builtins;
 pub(crate) mod methods;
+#[cfg(test)]
+mod namespace_known_tests;
 pub(crate) use builtins::{
     call_builtin, call_builtin_named, call_input, global_builtin,
     namespace_member as builtins_namespace_member,
@@ -1954,22 +1956,16 @@ macro_rules! ev {
     };
 }
 
-/// `span` for a synthetic member probe; the span only reaches error
-/// values that are discarded by the membership probe.
-const ZERO_SPAN: Span = Span {
-    start: 0,
-    end: 0,
-    line: 0,
-    column: 0,
-};
-
 /// Pure probe: is `attr` a known member of built-in namespace `ns`?
 ///
 /// PYNE's qualified-path rule resolves `ns.member` against the built-in
 /// namespace registry *before* looking at any local binding of `ns`; this
-/// predicate is the membership question behind that rule. It never errors
-/// and never touches the environment. Keep in sync with
-/// [`resolve_namespace_member`] — a member accepted here must resolve there.
+/// predicate is the membership question behind that rule. It never errors,
+/// never touches the environment, and allocates nothing: each arm consults
+/// the same tables the resolver uses (`builtins::member_known`, the
+/// `timeframe`/`strategy` member tables). The `namespace_known_tests`
+/// module asserts this predicate agrees with resolution for every member
+/// the resolvers accept.
 pub(crate) fn namespace_member_known(ns: &str, attr: &str) -> bool {
     match ns {
         "barstate" => matches!(
@@ -1984,7 +1980,7 @@ pub(crate) fn namespace_member_known(ns: &str, attr: &str) -> bool {
         ),
         "timeframe" => timeframe::member_known(attr),
         "strategy" => strategy::member_known(attr),
-        _ => builtins::namespace_member(ns, attr, ZERO_SPAN).is_ok(),
+        _ => builtins::member_known(ns, attr),
     }
 }
 

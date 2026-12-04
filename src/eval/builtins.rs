@@ -648,7 +648,7 @@ fn replace_nth(haystack: &str, needle: &str, replacement: &str, occurrence: i64)
 /// matching its other namespace errors (`barstate`, `timeframe`, `format`,
 /// …). `session.istrading` does not exist in PYNE (not in the host class,
 /// not in the compiler stubs) and is deliberately not invented.
-enum SyminfoDefault {
+pub(crate) enum SyminfoDefault {
     Str(&'static str),
     Float(f64),
     Int(i64),
@@ -666,7 +666,7 @@ impl SyminfoDefault {
     }
 }
 
-const SYMINFO_MEMBERS: &[(&str, SyminfoDefault)] = &[
+pub(crate) const SYMINFO_MEMBERS: &[(&str, SyminfoDefault)] = &[
     ("ticker", SyminfoDefault::Str("AAPL")),
     ("tickerid", SyminfoDefault::Str("AAPL")),
     ("root", SyminfoDefault::Str("AAPL")),
@@ -955,8 +955,8 @@ fn ticker_meta(tag: &str, args: &[Value], span: Span) -> Result<Value, EvalError
 // namespace instead of leaking a fresh string per call (this used to be one
 // 6-ish byte heap allocation per `ta.*` resolution — once per bar on hot
 // paths). Leaks are bounded: one string per listed member, ever.
-const TA_FNS: &[&str] = crate::eval::ta::TA_MEMBERS;
-const LINE_FNS: &[&str] = &[
+pub(crate) const TA_FNS: &[&str] = crate::eval::ta::TA_MEMBERS;
+pub(crate) const LINE_FNS: &[&str] = &[
     "new",
     "delete",
     "copy",
@@ -981,7 +981,7 @@ const LINE_FNS: &[&str] = &[
     "get_y2",
     "get_price",
 ];
-const LABEL_FNS: &[&str] = &[
+pub(crate) const LABEL_FNS: &[&str] = &[
     "new",
     "delete",
     "copy",
@@ -1011,7 +1011,7 @@ const LABEL_FNS: &[&str] = &[
     "get_y",
     "get_text",
 ];
-const TABLE_FNS: &[&str] = &[
+pub(crate) const TABLE_FNS: &[&str] = &[
     "new",
     "delete",
     "all",
@@ -1040,7 +1040,7 @@ const TABLE_FNS: &[&str] = &[
     "set_frame_width",
 ];
 /// The `box.*` surface implemented by [`super::boxes`] (first batch).
-const BOX_FNS: &[&str] = &[
+pub(crate) const BOX_FNS: &[&str] = &[
     "new",
     "delete",
     "copy",
@@ -1074,7 +1074,7 @@ const BOX_FNS: &[&str] = &[
     "set_text_wrap",
 ];
 /// The `polyline.*` surface implemented by [`super::polylines`].
-const POLYLINE_FNS: &[&str] = &[
+pub(crate) const POLYLINE_FNS: &[&str] = &[
     "new",
     "delete",
     "copy",
@@ -1091,7 +1091,7 @@ const POLYLINE_FNS: &[&str] = &[
     "set_xloc",
 ];
 /// The `linefill.*` surface implemented by [`super::linefills`].
-const LINEFILL_FNS: &[&str] = &[
+pub(crate) const LINEFILL_FNS: &[&str] = &[
     "new",
     "delete",
     "set_color",
@@ -1100,7 +1100,373 @@ const LINEFILL_FNS: &[&str] = &[
     "all",
 ];
 /// The `chart.point.*` surface implemented by [`super::chart_points`].
-const CHART_POINT_FNS: &[&str] = &["new", "now", "from_index", "from_time", "copy"];
+pub(crate) const CHART_POINT_FNS: &[&str] = &["new", "now", "from_index", "from_time", "copy"];
+
+/// `size.*` members (PYNE `_MATH_CONSTANTS`, v6 text sizes). Used by both the
+/// resolver and the membership predicate.
+pub(crate) const SIZE_MEMBERS: &[&str] = &["auto", "tiny", "small", "normal", "large", "huge"];
+/// `display.*` bitfield members (PYNE `base.py`; none=0 … all=15).
+pub(crate) const DISPLAY_MEMBERS: &[&str] = &[
+    "none",
+    "pane",
+    "data_window",
+    "price_scale",
+    "status_line",
+    "all",
+];
+/// `xloc.*` members (PYNE `base.py`).
+pub(crate) const XLOC_MEMBERS: &[&str] = &["bar_index", "bar_time"];
+/// `yloc.*` members (PYNE `base.py`).
+pub(crate) const YLOC_MEMBERS: &[&str] = &["price", "abovebar", "belowbar"];
+/// `extend.*` members (PYNE `base.py`).
+pub(crate) const EXTEND_MEMBERS: &[&str] = &["none", "left", "right", "both"];
+/// `ticker.*` constructor names (Pine v6).
+pub(crate) const TICKER_MEMBERS: &[&str] = &[
+    "heikinashi",
+    "inherit",
+    "kagi",
+    "linebreak",
+    "modify",
+    "new",
+    "pointfigure",
+    "renko",
+    "standard",
+];
+/// `format.*` members (PYNE `_MATH_CONSTANTS`; `inherit` has no evaluator
+/// constant but the corpus uses it).
+pub(crate) const FORMAT_MEMBERS: &[&str] = &["mintick", "price", "volume", "percent", "inherit"];
+/// `color.*` function-style members (the named colors live in `NAMED_COLORS`).
+pub(crate) const COLOR_FNS: &[&str] = &["new", "rgb", "r", "g", "b", "t", "from_gradient"];
+/// `alert.freq_*` members.
+pub(crate) const ALERT_MEMBERS: &[&str] =
+    &["freq_all", "freq_once_per_bar", "freq_once_per_bar_close"];
+/// `strategy.<decl>` declaration-kwarg sentinels (PYNE `strategy_constants.py`:
+/// name sentinels plus the three nested declaration namespaces).
+pub(crate) const STRATEGY_DECL_MEMBERS: &[&str] = &[
+    "long",
+    "short",
+    "cash",
+    "fixed",
+    "percent_of_equity",
+    "avg_price_stock",
+    "avg_price_futures",
+    "avg_price_inverse",
+    "oca",
+    "direction",
+    "commission",
+];
+/// `strategy.oca.*` members.
+pub(crate) const STRATEGY_OCA_MEMBERS: &[&str] = &["none", "cancel", "reduce"];
+/// `strategy.direction.*` members.
+pub(crate) const STRATEGY_DIRECTION_MEMBERS: &[&str] = &["long", "short", "all"];
+/// `strategy.commission.*` members.
+pub(crate) const STRATEGY_COMMISSION_MEMBERS: &[&str] =
+    &["percent", "cash_per_order", "cash_per_contract"];
+/// The `chart` namespace's only member (`chart.point` namespace).
+pub(crate) const CHART_MEMBERS: &[&str] = &["point"];
+/// The `runtime` namespace's only member.
+pub(crate) const RUNTIME_MEMBERS: &[&str] = &["error"];
+/// The members of the nested `array.new_chart` namespace.
+pub(crate) const ARRAY_NEW_CHART_MEMBERS: &[&str] = &["point"];
+
+pub(crate) const PLOT_STYLE: &[&str] = &[
+    "style_line",
+    "style_linebr",
+    "style_stepline",
+    "style_steplinebr",
+    "style_stepline_diamond",
+    "style_histogram",
+    "style_columns",
+    "style_cross",
+    "style_area",
+    "style_areabr",
+    "style_circles",
+];
+
+pub(crate) const HLINE_STYLE: &[(&str, &str)] = &[
+    ("style_solid", "solid"),
+    ("style_dashed", "dashed"),
+    ("style_dotted", "dotted"),
+];
+
+pub(crate) const SHAPES: &[&str] = &[
+    "arrowup",
+    "arrowdown",
+    "circle",
+    "cross",
+    "diamond",
+    "flag",
+    "labelup",
+    "labeldown",
+    "square",
+    "triangleup",
+    "triangledown",
+    "xcross",
+];
+
+pub(crate) const LOCATIONS: &[&str] = &["abovebar", "belowbar", "top", "bottom", "absolute"];
+
+pub(crate) const TEXT_ALIGN: &[&str] = &[
+    "align_left",
+    "align_center",
+    "align_right",
+    "align_top",
+    "align_bottom",
+];
+
+pub(crate) const POSITIONS: &[&str] = &[
+    "top_left",
+    "top_center",
+    "top_right",
+    "middle_left",
+    "middle_center",
+    "middle_right",
+    "bottom_left",
+    "bottom_center",
+    "bottom_right",
+];
+
+pub(crate) const LINE_STYLE: &[(&str, &str)] = &[
+    ("style_solid", "solid"),
+    ("style_dashed", "dashed"),
+    ("style_dotted", "dotted"),
+    ("style_arrow_left", "arrow_left"),
+    ("style_arrow_right", "arrow_right"),
+];
+
+pub(crate) const LABEL_STYLE: &[(&str, &str)] = &[
+    ("style_label_up", "label_up"),
+    ("style_label_down", "label_down"),
+    ("style_label_left", "label_left"),
+    ("style_label_right", "label_right"),
+    ("style_label_center", "label_center"),
+    ("style_none", "none"),
+    ("style_xcross", "xcross"),
+    ("style_cross", "cross"),
+    ("style_circle", "circle"),
+    ("style_square", "square"),
+    ("style_diamond", "diamond"),
+    ("style_flag", "flag"),
+    ("style_arrowup", "arrowup"),
+    ("style_arrowdown", "arrowdown"),
+];
+
+pub(crate) const LOG_FNS: &[&str] = &["info", "warning", "error"];
+
+pub(crate) const REQUEST_MEMBERS: &[&str] = &[
+    "security",
+    "security_lower_tf",
+    "dividends",
+    "earnings",
+    "splits",
+    "financial",
+    "quandl",
+    "economic",
+    "currency_rate",
+    "seed",
+    "footprint",
+];
+
+/// Non-allocating membership probe for `namespace_member` — the backing for
+/// [`super::namespace_member_known`]. Consults the *same* tables the resolver
+/// uses; builds no strings. Every arm mirrors the corresponding arm of
+/// [`namespace_member`] exactly (unknown namespaces yield `false`, matching
+/// the resolver's fall-through to `Err`).
+pub(crate) fn member_known(ns: &str, member: &str) -> bool {
+    match ns {
+        "math" => MATH_FNS.contains(&member) || MATH_CONSTS.iter().any(|(n, _)| *n == member),
+        "str" => STR_FNS.contains(&member),
+        "input" => INPUT_FNS.contains(&member),
+        "array" => member == "new_chart" || ARRAY_FNS.contains(&member),
+        "array.new_chart" => ARRAY_NEW_CHART_MEMBERS.contains(&member),
+        "matrix" => super::matrix::MEMBERS.iter().any(|(m, _)| *m == member),
+        "map" => super::map::MEMBERS.iter().any(|(m, _)| *m == member),
+        "ta" => TA_FNS.contains(&member),
+        "ticker" => TICKER_MEMBERS.contains(&member),
+        "format" => FORMAT_MEMBERS.contains(&member),
+        // PYNE defines no closed currency set (the compiler folds
+        // `currency.X` to the string "X"); every member resolves.
+        "currency" => true,
+        "syminfo" => SYMINFO_MEMBERS.iter().any(|(n, _)| *n == member),
+        "color" => COLOR_FNS.contains(&member) || NAMED_COLORS.iter().any(|(n, _)| *n == member),
+        "strategy" => STRATEGY_DECL_MEMBERS.contains(&member),
+        "strategy.oca" => STRATEGY_OCA_MEMBERS.contains(&member),
+        "strategy.direction" => STRATEGY_DIRECTION_MEMBERS.contains(&member),
+        "strategy.commission" => STRATEGY_COMMISSION_MEMBERS.contains(&member),
+        "strategy.risk" => super::strategy::RISK_MEMBERS.contains(&member),
+        "plot" => {
+            PLOT_STYLE.contains(&member) || crate::eval::plots::linestyle_constant(member).is_some()
+        }
+        "hline" => HLINE_STYLE.iter().any(|(n, _)| *n == member),
+        "shape" => SHAPES.contains(&member),
+        "location" => LOCATIONS.contains(&member),
+        "size" => SIZE_MEMBERS.contains(&member),
+        "text" => TEXT_ALIGN.contains(&member),
+        "display" => DISPLAY_MEMBERS.contains(&member),
+        "xloc" => XLOC_MEMBERS.contains(&member),
+        "yloc" => YLOC_MEMBERS.contains(&member),
+        "position" => POSITIONS.contains(&member),
+        "extend" => EXTEND_MEMBERS.contains(&member),
+        "line" => LINE_FNS.contains(&member) || LINE_STYLE.iter().any(|(n, _)| *n == member),
+        "label" => LABEL_FNS.contains(&member) || LABEL_STYLE.iter().any(|(n, _)| *n == member),
+        "table" => TABLE_FNS.contains(&member),
+        "box" => BOX_FNS.contains(&member),
+        "polyline" => POLYLINE_FNS.contains(&member),
+        "chart" => CHART_MEMBERS.contains(&member),
+        "chart.point" => CHART_POINT_FNS.contains(&member),
+        "linefill" => LINEFILL_FNS.contains(&member),
+        "runtime" => RUNTIME_MEMBERS.contains(&member),
+        "alert" => ALERT_MEMBERS.contains(&member),
+        "log" => LOG_FNS.contains(&member),
+        "footprint" => super::host::FOOTPRINT_MEMBERS.contains(&member),
+        "volume_row" => super::host::VOLUME_ROW_MEMBERS.contains(&member),
+        "request" => REQUEST_MEMBERS.contains(&member),
+        _ => false,
+    }
+}
+
+pub(crate) const MATH_FNS: &[&str] = &[
+    "abs",
+    "max",
+    "min",
+    "avg",
+    "sum",
+    "round",
+    "floor",
+    "ceil",
+    "sign",
+    "sqrt",
+    "pow",
+    "log",
+    "log10",
+    "exp",
+    "sin",
+    "cos",
+    "atan",
+    "asin",
+    "acos",
+    "todegrees",
+    "toradians",
+    "random",
+    "tan",
+    "isfinite",
+    "round_to_mintick",
+];
+pub(crate) const MATH_CONSTS: &[(&str, f64)] = &[
+    ("pi", std::f64::consts::PI),
+    ("e", std::f64::consts::E),
+    ("phi", std::f64::consts::GOLDEN_RATIO),
+    ("rphi", 0.618_033_988_749_894_8),
+];
+pub(crate) const STR_FNS: &[&str] = &[
+    "tostring",
+    "length",
+    "contains",
+    "startswith",
+    "endswith",
+    "upper",
+    "lower",
+    "replace",
+    "replace_all",
+    "substring",
+    "format",
+    "split",
+    "tonumber",
+    "trim",
+    "repeat",
+    "pos",
+    "join",
+    "format_time",
+    "match",
+];
+pub(crate) const INPUT_FNS: &[&str] = &[
+    "int",
+    "float",
+    "price",
+    "bool",
+    "string",
+    "symbol",
+    "session",
+    "text_area",
+    "enum",
+    "color",
+    "source",
+    "time",
+    "timeframe",
+];
+// Scalar typed constructors (`array.new_float` …), the drawing/object
+// typed constructors (`array.new_line` …; 38c) plus the CamelCase
+// spellings PYNE accepts (`array.newfloat` …). `array.new<chart.point>`
+// is the nested `array.new_chart` namespace, resolved separately below.
+pub(crate) const ARRAY_FNS: &[&str] = &[
+    "new",
+    "from",
+    "size",
+    "get",
+    "set",
+    "push",
+    "pop",
+    "shift",
+    "unshift",
+    "join",
+    "clear",
+    "remove",
+    "insert",
+    "copy",
+    "sum",
+    "avg",
+    "min",
+    "max",
+    "covariance",
+    "stdev",
+    "median",
+    "mode",
+    "sort",
+    "sort_indices",
+    "indexof",
+    "lastindexof",
+    "includes",
+    "slice",
+    "fill",
+    "concat",
+    "first",
+    "last",
+    "reverse",
+    "percentrank",
+    "percentile_linear_interpolation",
+    "binary_search",
+    "binary_search_leftmost",
+    "binary_search_rightmost",
+    "percentile_nearest_rank",
+    "abs",
+    "every",
+    "some",
+    "standardize",
+    "range",
+    "variance",
+    "new_float",
+    "new_int",
+    "new_bool",
+    "new_string",
+    "new_color",
+    "new_line",
+    "new_box",
+    "new_label",
+    "new_table",
+    "new_linefill",
+    "new_polyline",
+    "newfloat",
+    "newint",
+    "newbool",
+    "newstring",
+    "newcolor",
+    "newline",
+    "newbox",
+    "newlabel",
+    "newtable",
+    "newlinefill",
+    "newpolyline",
+];
 
 /// `"{ns}.{member}"` as `&'static str`, interned once per member. `members`
 /// is the namespace's member list; returns `None` for unlisted members.
@@ -1140,148 +1506,6 @@ pub(crate) fn intern_const(s: &'static str) -> std::rc::Rc<str> {
 }
 
 pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, EvalError> {
-    const MATH_FNS: &[&str] = &[
-        "abs",
-        "max",
-        "min",
-        "avg",
-        "sum",
-        "round",
-        "floor",
-        "ceil",
-        "sign",
-        "sqrt",
-        "pow",
-        "log",
-        "log10",
-        "exp",
-        "sin",
-        "cos",
-        "atan",
-        "asin",
-        "acos",
-        "todegrees",
-        "toradians",
-        "random",
-        "tan",
-        "isfinite",
-        "round_to_mintick",
-    ];
-    const MATH_CONSTS: &[(&str, f64)] = &[
-        ("pi", std::f64::consts::PI),
-        ("e", std::f64::consts::E),
-        ("phi", std::f64::consts::GOLDEN_RATIO),
-        ("rphi", 0.618_033_988_749_894_8),
-    ];
-    const STR_FNS: &[&str] = &[
-        "tostring",
-        "length",
-        "contains",
-        "startswith",
-        "endswith",
-        "upper",
-        "lower",
-        "replace",
-        "replace_all",
-        "substring",
-        "format",
-        "split",
-        "tonumber",
-        "trim",
-        "repeat",
-        "pos",
-        "join",
-        "format_time",
-        "match",
-    ];
-    const INPUT_FNS: &[&str] = &[
-        "int",
-        "float",
-        "price",
-        "bool",
-        "string",
-        "symbol",
-        "session",
-        "text_area",
-        "enum",
-        "color",
-        "source",
-        "time",
-        "timeframe",
-    ];
-    // Scalar typed constructors (`array.new_float` …), the drawing/object
-    // typed constructors (`array.new_line` …; 38c) plus the CamelCase
-    // spellings PYNE accepts (`array.newfloat` …). `array.new<chart.point>`
-    // is the nested `array.new_chart` namespace, resolved separately below.
-    const ARRAY_FNS: &[&str] = &[
-        "new",
-        "from",
-        "size",
-        "get",
-        "set",
-        "push",
-        "pop",
-        "shift",
-        "unshift",
-        "join",
-        "clear",
-        "remove",
-        "insert",
-        "copy",
-        "sum",
-        "avg",
-        "min",
-        "max",
-        "covariance",
-        "stdev",
-        "median",
-        "mode",
-        "sort",
-        "sort_indices",
-        "indexof",
-        "lastindexof",
-        "includes",
-        "slice",
-        "fill",
-        "concat",
-        "first",
-        "last",
-        "reverse",
-        "percentrank",
-        "percentile_linear_interpolation",
-        "binary_search",
-        "binary_search_leftmost",
-        "binary_search_rightmost",
-        "percentile_nearest_rank",
-        "abs",
-        "every",
-        "some",
-        "standardize",
-        "range",
-        "variance",
-        "new_float",
-        "new_int",
-        "new_bool",
-        "new_string",
-        "new_color",
-        "new_line",
-        "new_box",
-        "new_label",
-        "new_table",
-        "new_linefill",
-        "new_polyline",
-        "newfloat",
-        "newint",
-        "newbool",
-        "newstring",
-        "newcolor",
-        "newline",
-        "newbox",
-        "newlabel",
-        "newtable",
-        "newlinefill",
-        "newpolyline",
-    ];
     match ns {
         "math" => {
             if let Some((_, v)) = MATH_CONSTS.iter().find(|(n, _)| *n == member) {
@@ -1307,7 +1531,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
                 return Ok(Value::Builtin(builtin_tag("array", member)));
             }
         }
-        "array.new_chart" if member == "point" => {
+        "array.new_chart" if ARRAY_NEW_CHART_MEMBERS.contains(&member) => {
             return Ok(Value::Builtin("array.new_chart.point"));
         }
         "matrix" => {
@@ -1328,41 +1552,44 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         }
         // Pine v6 ticker constructors are pure symbol-string builders.
         "ticker" => {
-            return match member {
-                "heikinashi" => Ok(Value::Builtin("ticker.heikinashi")),
-                "inherit" => Ok(Value::Builtin("ticker.inherit")),
-                "kagi" => Ok(Value::Builtin("ticker.kagi")),
-                "linebreak" => Ok(Value::Builtin("ticker.linebreak")),
-                "modify" => Ok(Value::Builtin("ticker.modify")),
-                "new" => Ok(Value::Builtin("ticker.new")),
-                "pointfigure" => Ok(Value::Builtin("ticker.pointfigure")),
-                "renko" => Ok(Value::Builtin("ticker.renko")),
-                "standard" => Ok(Value::Builtin("ticker.standard")),
-                _ => Err(EvalError::at(
-                    span,
-                    format!(
-                        "unknown member `ticker.{member}` (supported: heikinashi, inherit, kagi, linebreak, modify, new, pointfigure, renko, standard)"
-                    ),
-                )),
-            };
+            if TICKER_MEMBERS.contains(&member) {
+                return Ok(Value::Builtin(match member {
+                    "heikinashi" => "ticker.heikinashi",
+                    "inherit" => "ticker.inherit",
+                    "kagi" => "ticker.kagi",
+                    "linebreak" => "ticker.linebreak",
+                    "modify" => "ticker.modify",
+                    "new" => "ticker.new",
+                    "pointfigure" => "ticker.pointfigure",
+                    "renko" => "ticker.renko",
+                    "standard" => "ticker.standard",
+                    _ => unreachable!("TICKER_MEMBERS and ticker arm are out of sync: {member}"),
+                }));
+            }
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `ticker.{member}` (supported: {})",
+                    TICKER_MEMBERS.join(", ")
+                ),
+            ));
         }
         // ── constant namespaces (slice 7c) ──
         // PYNE `_MATH_CONSTANTS`: format.* map to their member name as a
         // string. `inherit` has no evaluator constant (compiler-only) but the
         // corpus uses it; the compiler folds it to "inherit", so we do too.
-        "format" => match member {
-            "mintick" | "price" | "volume" | "percent" | "inherit" => {
-                return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
-            }
-            _ => {
+        "format" => {
+            if !FORMAT_MEMBERS.contains(&member) {
                 return Err(EvalError::at(
                     span,
                     format!(
-                        "unknown member `format.{member}` (supported: mintick, price, volume, percent, inherit)"
+                        "unknown member `format.{member}` (supported: {})",
+                        FORMAT_MEMBERS.join(", ")
                     ),
-                ))
+                ));
             }
-        },
+            return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
+        }
         // PYNE defines no closed currency set: the compiler folds
         // `currency.X` to the string "X" (`_STUB_NS` in compiler.py), and the
         // evaluator leaves it na. We follow the compiler arm (values like
@@ -1379,108 +1606,128 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             if let Some((_, hex)) = NAMED_COLORS.iter().find(|(n, _)| *n == member) {
                 return Ok(Value::Color(std::rc::Rc::from((*hex).to_string())));
             }
-            return match member {
-                "new" => Ok(Value::Builtin("color.new")),
-                "rgb" => Ok(Value::Builtin("color.rgb")),
-                "r" => Ok(Value::Builtin("color.r")),
-                "g" => Ok(Value::Builtin("color.g")),
-                "b" => Ok(Value::Builtin("color.b")),
-                "t" => Ok(Value::Builtin("color.t")),
-                "from_gradient" => Ok(Value::Builtin("color.from_gradient")),
-                _ => Err(EvalError::at(
-                    span,
-                    format!(
-                        "unknown member `color.{member}` (supported: {}, new, rgb, r, g, b, t, from_gradient)",
-                        NAMED_COLORS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
-                    ),
-                )),
-            };
+            if COLOR_FNS.contains(&member) {
+                return Ok(Value::Builtin(match member {
+                    "new" => "color.new",
+                    "rgb" => "color.rgb",
+                    "r" => "color.r",
+                    "g" => "color.g",
+                    "b" => "color.b",
+                    "t" => "color.t",
+                    "from_gradient" => "color.from_gradient",
+                    _ => unreachable!("COLOR_FNS and color arm are out of sync: {member}"),
+                }));
+            }
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `color.{member}` (supported: {}, {})",
+                    NAMED_COLORS
+                        .iter()
+                        .map(|(n, _)| *n)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    COLOR_FNS.join(", ")
+                ),
+            ));
         }
         // PYNE `strategy_constants.py`: declaration-kwarg sentinels. No
         // strategy order/close/entry API here — constants only.
         "strategy" => {
-            return match member {
-                "long" => Ok(Value::Str(crate::eval::builtins::intern_const("long"))),
-                "short" => Ok(Value::Str(crate::eval::builtins::intern_const("short"))),
-                // PYNE registers `strategy.cash` as the free-cash series
-                // (dual-tagged for default_qty_type matching); with no
-                // strategy runtime in this engine we surface the sentinel
-                // string the strategy normalizer stores. Documented.
-                "cash" => Ok(Value::Str(crate::eval::builtins::intern_const("cash"))),
-                "fixed" => Ok(Value::Str(crate::eval::builtins::intern_const("fixed"))),
-                "percent_of_equity" => Ok(Value::Str(crate::eval::builtins::intern_const("percent_of_equity"))),
-                "avg_price_stock" => Ok(Value::Str(crate::eval::builtins::intern_const("stock"))),
-                "avg_price_futures" => Ok(Value::Str(crate::eval::builtins::intern_const("futures"))),
-                "avg_price_inverse" => Ok(Value::Str(crate::eval::builtins::intern_const("inverse"))),
-                "oca" => Ok(Value::Namespace("strategy.oca")),
-                "direction" => Ok(Value::Namespace("strategy.direction")),
-                "commission" => Ok(Value::Namespace("strategy.commission")),
-                _ => Err(EvalError::at(
-                    span,
-                    format!(
-                        "unknown member `strategy.{member}` (supported: long, short, cash, fixed, percent_of_equity, avg_price_stock, avg_price_futures, avg_price_inverse, oca.*, direction.*, commission.*)"
+            // PYNE registers `strategy.cash` as the free-cash series
+            // (dual-tagged for default_qty_type matching); with no
+            // strategy runtime in this engine we surface the sentinel
+            // string the strategy normalizer stores. Documented.
+            if STRATEGY_DECL_MEMBERS.contains(&member) {
+                return Ok(match member {
+                    "oca" => Value::Namespace("strategy.oca"),
+                    "direction" => Value::Namespace("strategy.direction"),
+                    "commission" => Value::Namespace("strategy.commission"),
+                    "avg_price_stock" => Value::Str(crate::eval::builtins::intern_const("stock")),
+                    "avg_price_futures" => {
+                        Value::Str(crate::eval::builtins::intern_const("futures"))
+                    }
+                    "avg_price_inverse" => {
+                        Value::Str(crate::eval::builtins::intern_const("inverse"))
+                    }
+                    "long" => Value::Str(crate::eval::builtins::intern_const("long")),
+                    "short" => Value::Str(crate::eval::builtins::intern_const("short")),
+                    "cash" => Value::Str(crate::eval::builtins::intern_const("cash")),
+                    "fixed" => Value::Str(crate::eval::builtins::intern_const("fixed")),
+                    "percent_of_equity" => {
+                        Value::Str(crate::eval::builtins::intern_const("percent_of_equity"))
+                    }
+                    _ => unreachable!(
+                        "STRATEGY_DECL_MEMBERS and strategy arm are out of sync: {member}"
                     ),
-                )),
-            };
+                });
+            }
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `strategy.{member}` (supported: long, short, cash, fixed, percent_of_equity, avg_price_stock, avg_price_futures, avg_price_inverse, oca.*, direction.*, commission.*)"
+                ),
+            ));
         }
         "strategy.oca" => {
-            return match member {
-                "none" => Ok(Value::Str(crate::eval::builtins::intern_const("none"))),
-                "cancel" => Ok(Value::Str(crate::eval::builtins::intern_const("cancel"))),
-                "reduce" => Ok(Value::Str(crate::eval::builtins::intern_const("reduce"))),
-                _ => Err(EvalError::at(
-                    span,
-                    format!(
-                        "unknown member `strategy.oca.{member}` (supported: none, cancel, reduce)"
+            if STRATEGY_OCA_MEMBERS.contains(&member) {
+                return Ok(Value::Str(match member {
+                    "none" => crate::eval::builtins::intern_const("none"),
+                    "cancel" => crate::eval::builtins::intern_const("cancel"),
+                    "reduce" => crate::eval::builtins::intern_const("reduce"),
+                    _ => unreachable!(
+                        "STRATEGY_OCA_MEMBERS and strategy.oca arm are out of sync: {member}"
                     ),
-                )),
-            };
+                }));
+            }
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `strategy.oca.{member}` (supported: {})",
+                    STRATEGY_OCA_MEMBERS.join(", ")
+                ),
+            ));
         }
         "strategy.direction" => {
-            return match member {
-                "long" => Ok(Value::Str(crate::eval::builtins::intern_const("long"))),
-                "short" => Ok(Value::Str(crate::eval::builtins::intern_const("short"))),
-                "all" => Ok(Value::Str(crate::eval::builtins::intern_const("all"))),
-                _ => Err(EvalError::at(
-                    span,
-                    format!(
-                        "unknown member `strategy.direction.{member}` (supported: long, short, all)"
-                    ),
-                )),
-            };
+            if STRATEGY_DIRECTION_MEMBERS.contains(&member) {
+                return Ok(Value::Str(match member {
+                    "long" => crate::eval::builtins::intern_const("long"),
+                    "short" => crate::eval::builtins::intern_const("short"),
+                    "all" => crate::eval::builtins::intern_const("all"),
+                    _ => unreachable!("STRATEGY_DIRECTION_MEMBERS and strategy.direction arm are out of sync: {member}"),
+                }));
+            }
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `strategy.direction.{member}` (supported: {})",
+                    STRATEGY_DIRECTION_MEMBERS.join(", ")
+                ),
+            ));
         }
         "strategy.commission" => {
             // PYNE has cash_per_order / cash_per_contract (no `.cash`).
-            return match member {
-                "percent" => Ok(Value::Str(crate::eval::builtins::intern_const("percent"))),
-                "cash_per_order" => Ok(Value::Str(crate::eval::builtins::intern_const("cash_per_order"))),
-                "cash_per_contract" => Ok(Value::Str(crate::eval::builtins::intern_const("cash_per_contract"))),
-                _ => Err(EvalError::at(
-                    span,
-                    format!(
-                        "unknown member `strategy.commission.{member}` (supported: percent, cash_per_order, cash_per_contract)"
-                    ),
-                )),
-            };
+            if STRATEGY_COMMISSION_MEMBERS.contains(&member) {
+                return Ok(Value::Str(match member {
+                    "percent" => crate::eval::builtins::intern_const("percent"),
+                    "cash_per_order" => crate::eval::builtins::intern_const("cash_per_order"),
+                    "cash_per_contract" => crate::eval::builtins::intern_const("cash_per_contract"),
+                    _ => unreachable!("STRATEGY_COMMISSION_MEMBERS and strategy.commission arm are out of sync: {member}"),
+                }));
+            }
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `strategy.commission.{member}` (supported: {})",
+                    STRATEGY_COMMISSION_MEMBERS.join(", ")
+                ),
+            ));
         }
         // PYNE `_plotting_builtin_map` (PlottingFunctionsMixin): the
         // plot.style_* constants resolve to the `style_*` wire tags the
         // compiler's `_coerce_folded_attr` keeps as-is on the wire, and
         // plot.linestyle_* to the `linestyle_*` names (`PlotStyle`).
         "plot" => {
-            const PLOT_STYLE: &[&str] = &[
-                "style_line",
-                "style_linebr",
-                "style_stepline",
-                "style_steplinebr",
-                "style_stepline_diamond",
-                "style_histogram",
-                "style_columns",
-                "style_cross",
-                "style_area",
-                "style_areabr",
-                "style_circles",
-            ];
             if PLOT_STYLE.contains(&member) {
                 return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
             }
@@ -1500,15 +1747,14 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // PYNE `_MATH_CONSTANTS`: hline.style_* are the plain dash-style
         // names (no prefix). PYNE defines no style_line/style_stepline here.
         "hline" => {
-            const HLINE_STYLE: &[(&str, &str)] = &[
-                ("style_solid", "solid"),
-                ("style_dashed", "dashed"),
-                ("style_dotted", "dotted"),
-            ];
             if let Some((_, v)) = HLINE_STYLE.iter().find(|(n, _)| *n == member) {
                 return Ok(Value::Str(std::rc::Rc::from((*v).to_string())));
             }
-            let supported = HLINE_STYLE.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ");
+            let supported = HLINE_STYLE
+                .iter()
+                .map(|(n, _)| *n)
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(EvalError::at(
                 span,
                 format!("unknown member `hline.{member}` (supported: {supported})"),
@@ -1516,20 +1762,6 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         }
         // PYNE `_MATH_CONSTANTS`: shape.* values are the member name.
         "shape" => {
-            const SHAPES: &[&str] = &[
-                "arrowup",
-                "arrowdown",
-                "circle",
-                "cross",
-                "diamond",
-                "flag",
-                "labelup",
-                "labeldown",
-                "square",
-                "triangleup",
-                "triangledown",
-                "xcross",
-            ];
             if SHAPES.contains(&member) {
                 return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
             }
@@ -1543,7 +1775,6 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         }
         // PYNE `_MATH_CONSTANTS`: location.* values are the member name.
         "location" => {
-            const LOCATIONS: &[&str] = &["abovebar", "belowbar", "top", "bottom", "absolute"];
             if LOCATIONS.contains(&member) {
                 return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
             }
@@ -1558,30 +1789,28 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // PYNE `_MATH_CONSTANTS`: v6 text sizes. `auto` is the string
         // "auto"; the rest are int point sizes.
         "size" => {
-            const SUPPORTED: &str = "auto, tiny, small, normal, large, huge";
-            return match member {
-                "auto" => Ok(Value::Str(crate::eval::builtins::intern_const("auto"))),
-                "tiny" => Ok(Value::Int(8)),
-                "small" => Ok(Value::Int(10)),
-                "normal" => Ok(Value::Int(12)),
-                "large" => Ok(Value::Int(16)),
-                "huge" => Ok(Value::Int(20)),
-                _ => Err(EvalError::at(
+            if !SIZE_MEMBERS.contains(&member) {
+                return Err(EvalError::at(
                     span,
-                    format!("unknown member `size.{member}` (supported: {SUPPORTED})"),
-                )),
-            };
+                    format!(
+                        "unknown member `size.{member}` (supported: {})",
+                        SIZE_MEMBERS.join(", ")
+                    ),
+                ));
+            }
+            return Ok(match member {
+                "auto" => Value::Str(crate::eval::builtins::intern_const("auto")),
+                "tiny" => Value::Int(8),
+                "small" => Value::Int(10),
+                "normal" => Value::Int(12),
+                "large" => Value::Int(16),
+                "huge" => Value::Int(20),
+                _ => unreachable!("SIZE_MEMBERS and size arm are out of sync: {member}"),
+            });
         }
         // PYNE `_MATH_CONSTANTS`: v6 text alignment constants for
         // `textalign`. Values are the member name (suffix after `text.`).
         "text" => {
-            const TEXT_ALIGN: &[&str] = &[
-                "align_left",
-                "align_center",
-                "align_right",
-                "align_top",
-                "align_bottom",
-            ];
             if TEXT_ALIGN.contains(&member) {
                 return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
             }
@@ -1596,63 +1825,61 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // PYNE `base.py` (`_MATH_CONSTANTS`): display.* is a bitfield —
         // none=0 pane=1 data_window=2 price_scale=4 status_line=8 all=15.
         // Integers so `display.pane + display.data_window` adds the bits.
-        "display" => match member {
-            "none" => return Ok(Value::Int(0)),
-            "pane" => return Ok(Value::Int(1)),
-            "data_window" => return Ok(Value::Int(2)),
-            "price_scale" => return Ok(Value::Int(4)),
-            "status_line" => return Ok(Value::Int(8)),
-            "all" => return Ok(Value::Int(15)),
-            _ => {
+        "display" => {
+            if !DISPLAY_MEMBERS.contains(&member) {
                 return Err(EvalError::at(
                     span,
                     format!(
-                        "unknown member `display.{member}` (supported: none, pane, data_window, price_scale, status_line, all)"
+                        "unknown member `display.{member}` (supported: {})",
+                        DISPLAY_MEMBERS.join(", ")
                     ),
-                ))
+                ));
             }
-        },
+            return Ok(match member {
+                "none" => Value::Int(0),
+                "pane" => Value::Int(1),
+                "data_window" => Value::Int(2),
+                "price_scale" => Value::Int(4),
+                "status_line" => Value::Int(8),
+                "all" => Value::Int(15),
+                _ => unreachable!("DISPLAY_MEMBERS and display arm are out of sync: {member}"),
+            });
+        }
         // PYNE `base.py` (`_MATH_CONSTANTS`): drawing x-axis location
         // constants. Values are the suffix after `xloc.`.
-        "xloc" => match member {
-            "bar_index" => return Ok(Value::Str(crate::eval::builtins::intern_const("bar_index"))),
-            "bar_time" => return Ok(Value::Str(crate::eval::builtins::intern_const("bar_time"))),
-            _ => {
+        "xloc" => {
+            if !XLOC_MEMBERS.contains(&member) {
                 return Err(EvalError::at(
                     span,
                     format!(
-                        "unknown member `xloc.{member}` (supported: bar_index, bar_time)"
+                        "unknown member `xloc.{member}` (supported: {})",
+                        XLOC_MEMBERS.join(", ")
                     ),
-                ))
+                ));
             }
-        },
+            return Ok(Value::Str(match member {
+                "bar_index" => crate::eval::builtins::intern_const("bar_index"),
+                "bar_time" => crate::eval::builtins::intern_const("bar_time"),
+                _ => unreachable!("XLOC_MEMBERS and xloc arm are out of sync: {member}"),
+            }));
+        }
         // PYNE `base.py` (`_MATH_CONSTANTS`): y-axis label placement
         // constants. Values are the suffix after `yloc.`.
-        "yloc" => match member {
-            "price" | "abovebar" | "belowbar" => return Ok(Value::Str(std::rc::Rc::from(member.to_string()))),
-            _ => {
+        "yloc" => {
+            if !YLOC_MEMBERS.contains(&member) {
                 return Err(EvalError::at(
                     span,
                     format!(
-                        "unknown member `yloc.{member}` (supported: price, abovebar, belowbar)"
+                        "unknown member `yloc.{member}` (supported: {})",
+                        YLOC_MEMBERS.join(", ")
                     ),
-                ))
+                ));
             }
-        },
+            return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
+        }
         // PYNE `base.py` (`_MATH_CONSTANTS`): `position.*` table placement
         // constants. Values are the member name (suffix after `position.`).
         "position" => {
-            const POSITIONS: &[&str] = &[
-                "top_left",
-                "top_center",
-                "top_right",
-                "middle_left",
-                "middle_center",
-                "middle_right",
-                "bottom_left",
-                "bottom_center",
-                "bottom_right",
-            ];
             if POSITIONS.contains(&member) {
                 return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
             }
@@ -1666,29 +1893,23 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         }
         // PYNE `base.py` (`_MATH_CONSTANTS`): line extend constants. Values
         // are the suffix after `extend.`.
-        "extend" => match member {
-            "none" | "left" | "right" | "both" => return Ok(Value::Str(std::rc::Rc::from(member.to_string()))),
-            _ => {
+        "extend" => {
+            if !EXTEND_MEMBERS.contains(&member) {
                 return Err(EvalError::at(
                     span,
                     format!(
-                        "unknown member `extend.{member}` (supported: none, left, right, both)"
+                        "unknown member `extend.{member}` (supported: {})",
+                        EXTEND_MEMBERS.join(", ")
                     ),
-                ))
+                ));
             }
-        },
+            return Ok(Value::Str(std::rc::Rc::from(member.to_string())));
+        }
         // Slice 11a: `line.*` drawing objects. `line.style_*` are the
         // dash-style constants (PYNE has no `line.style_*` entries in
         // `base.py`; Pine v6 / the card define them). Everything else is a
         // builtin tag dispatched to `lines::call`.
         "line" => {
-            const LINE_STYLE: &[(&str, &str)] = &[
-                ("style_solid", "solid"),
-                ("style_dashed", "dashed"),
-                ("style_dotted", "dotted"),
-                ("style_arrow_left", "arrow_left"),
-                ("style_arrow_right", "arrow_right"),
-            ];
             static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
             if let Some(tag) = interned_tag("line", LINE_FNS, &TAGS, member) {
                 return Ok(Value::Builtin(tag));
@@ -1712,22 +1933,6 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // values are the suffix after `style_`). Everything else is a
         // builtin tag dispatched to `labels::call`.
         "label" => {
-            const LABEL_STYLE: &[(&str, &str)] = &[
-                ("style_label_up", "label_up"),
-                ("style_label_down", "label_down"),
-                ("style_label_left", "label_left"),
-                ("style_label_right", "label_right"),
-                ("style_label_center", "label_center"),
-                ("style_none", "none"),
-                ("style_xcross", "xcross"),
-                ("style_cross", "cross"),
-                ("style_circle", "circle"),
-                ("style_square", "square"),
-                ("style_diamond", "diamond"),
-                ("style_flag", "flag"),
-                ("style_arrowup", "arrowup"),
-                ("style_arrowdown", "arrowdown"),
-            ];
             static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
             if let Some(tag) = interned_tag("label", LABEL_FNS, &TAGS, member) {
                 return Ok(Value::Builtin(tag));
@@ -1803,12 +2008,15 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // resolves to the namespace value; its five members are builtin tags
         // dispatched to `chart_points::call`.
         "chart" => {
-            if member == "point" {
+            if CHART_MEMBERS.contains(&member) {
                 return Ok(Value::Namespace("chart.point"));
             }
             return Err(EvalError::at(
                 span,
-                format!("unknown member `chart.{member}` (supported: point)"),
+                format!(
+                    "unknown member `chart.{member}` (supported: {})",
+                    CHART_MEMBERS.join(", ")
+                ),
             ));
         }
         "chart.point" => {
@@ -1847,12 +2055,15 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // Pine `runtime.error(msg)`: aborts the script with the message.
         // Engine raises `EvalError` (IR: the CallDyn propagates it).
         "runtime" => {
-            if member == "error" {
+            if RUNTIME_MEMBERS.contains(&member) {
                 return Ok(Value::Builtin("runtime.error"));
             }
             return Err(EvalError::at(
                 span,
-                format!("unknown member `runtime.{member}` (supported: error)"),
+                format!(
+                    "unknown member `runtime.{member}` (supported: {})",
+                    RUNTIME_MEMBERS.join(", ")
+                ),
             ));
         }
         // Host-provider surface (slice 37c): alert frequency constants, the
@@ -1860,24 +2071,23 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         // volume-row methods. The receiver-method forms resolve through the
         // value kinds in `eval::mod`.
         "alert" => {
-            return match member {
-                "freq_all" => Ok(Value::Str(intern_const(super::host::ALERT_FREQ_ALL))),
-                "freq_once_per_bar" => {
-                    Ok(Value::Str(intern_const(super::host::ALERT_FREQ_ONCE_PER_BAR)))
-                }
-                "freq_once_per_bar_close" => Ok(Value::Str(intern_const(
-                    super::host::ALERT_FREQ_ONCE_PER_BAR_CLOSE,
-                ))),
-                _ => Err(EvalError::at(
+            if !ALERT_MEMBERS.contains(&member) {
+                return Err(EvalError::at(
                     span,
                     format!(
-                        "unknown member `alert.{member}` (supported: freq_all, freq_once_per_bar, freq_once_per_bar_close)"
+                        "unknown member `alert.{member}` (supported: {})",
+                        ALERT_MEMBERS.join(", ")
                     ),
-                )),
-            };
+                ));
+            }
+            return Ok(Value::Str(intern_const(match member {
+                "freq_all" => super::host::ALERT_FREQ_ALL,
+                "freq_once_per_bar" => super::host::ALERT_FREQ_ONCE_PER_BAR,
+                "freq_once_per_bar_close" => super::host::ALERT_FREQ_ONCE_PER_BAR_CLOSE,
+                _ => unreachable!("ALERT_MEMBERS and alert arm are out of sync: {member}"),
+            })));
         }
         "log" => {
-            const LOG_FNS: &[&str] = &["info", "warning", "error"];
             static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
             if let Some(tag) = interned_tag("log", LOG_FNS, &TAGS, member) {
                 return Ok(Value::Builtin(tag));
@@ -1889,7 +2099,8 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
         }
         "footprint" => {
             static TAGS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-            if let Some(tag) = interned_tag("footprint", super::host::FOOTPRINT_MEMBERS, &TAGS, member)
+            if let Some(tag) =
+                interned_tag("footprint", super::host::FOOTPRINT_MEMBERS, &TAGS, member)
             {
                 return Ok(Value::Builtin(tag));
             }
@@ -1917,20 +2128,7 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             ));
         }
         "request" => {
-            const MEMBERS: &[&str] = &[
-                "security",
-                "security_lower_tf",
-                "dividends",
-                "earnings",
-                "splits",
-                "financial",
-                "quandl",
-                "economic",
-                "currency_rate",
-                "seed",
-                "footprint",
-            ];
-            if MEMBERS.contains(&member) {
+            if REQUEST_MEMBERS.contains(&member) {
                 return Ok(Value::Builtin(match member {
                     "security" => "request.security",
                     "security_lower_tf" => "request.security_lower_tf",
@@ -1948,7 +2146,8 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             return Err(EvalError::at(
                 span,
                 format!(
-                    "unknown member `request.{member}` (supported: security, security_lower_tf, dividends, earnings, splits, financial, quandl, economic, currency_rate, seed, footprint)"
+                    "unknown member `request.{member}` (supported: {})",
+                    REQUEST_MEMBERS.join(", ")
                 ),
             ));
         }
@@ -4506,7 +4705,7 @@ pub(crate) fn call_input(
 // Lowercase hex: this engine compares `Value::Color` strings byte-wise, so all
 // colors produced here are lowercase (PYNE compares colors byte-wise too, after
 // normalizing through `Color`). `grey` is PYNE's alias of `gray`.
-const NAMED_COLORS: &[(&str, &str)] = &[
+pub(crate) const NAMED_COLORS: &[(&str, &str)] = &[
     ("red", "#f23645"),
     ("green", "#22ab94"),
     ("blue", "#2962ff"),

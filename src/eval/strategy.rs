@@ -2106,72 +2106,63 @@ fn value_to_string(v: &Value) -> String {
 const SUPPORTED_MEMBERS: &str = "position_size, position_avg_price, equity, netprofit, netprofit_percent, openprofit, openprofit_percent, grossprofit, grossprofit_percent, grossloss, grossloss_percent, closedtrades, opentrades, opentrades.capital_held, wintrades, losstrades, eventrades, avg_trade, avg_trade_percent, avg_winning_trade, avg_winning_trade_percent, avg_losing_trade, avg_losing_trade_percent, max_drawdown, max_drawdown_percent, max_runup, max_runup_percent, max_contracts_held_all, max_contracts_held_long, max_contracts_held_short, margin_liquidation_price, leverage, position_entry_name, initial_capital, account_currency, risk, convert_to_account, convert_to_symbol, default_entry_qty";
 const SUPPORTED_CALLS: &str = "entry, close, close_all, exit, order, cancel, cancel_all, convert_to_account, convert_to_symbol, default_entry_qty, closedtrades.<attr>(i), opentrades.<attr>(i), risk.<gate>(…)";
 
+/// Function-member names accepted by [`member`] (built-ins plus collection
+/// state). Shared with `member_known` and the equivalence test; the state
+/// members are matched by [`member`] in its two inner matches.
+pub(crate) const KNOWN: &[&str] = &[
+    "entry",
+    "close",
+    "close_all",
+    "exit",
+    "order",
+    "cancel",
+    "cancel_all",
+    "convert_to_account",
+    "convert_to_symbol",
+    "default_entry_qty",
+    "risk",
+    "position_size",
+    "position_avg_price",
+    "equity",
+    "netprofit",
+    "netprofit_percent",
+    "openprofit",
+    "openprofit_percent",
+    "grossprofit",
+    "grossprofit_percent",
+    "grossloss",
+    "grossloss_percent",
+    "closedtrades",
+    "opentrades",
+    "wintrades",
+    "losstrades",
+    "eventrades",
+    "avg_trade",
+    "avg_trade_percent",
+    "avg_winning_trade",
+    "avg_winning_trade_percent",
+    "avg_losing_trade",
+    "avg_losing_trade_percent",
+    "max_drawdown",
+    "max_drawdown_percent",
+    "max_runup",
+    "max_runup_percent",
+    "max_contracts_held_all",
+    "max_contracts_held_long",
+    "max_contracts_held_short",
+    "margin_liquidation_price",
+    "leverage",
+    "position_entry_name",
+    "initial_capital",
+    "account_currency",
+];
+
 /// Member probe for the PYNE qualified-path rule (`strategy.<attr>` known to
-/// the built-in namespace, regardless of any local shadowing). Must stay in
-/// sync with [`member`].
+/// the built-in namespace, regardless of any local shadowing). Consults the
+/// same tables as the resolver: [`KNOWN`] plus the declaration-sentinel table
+/// in `builtins` that `declaration_constant` falls back to. Allocates nothing.
 pub(crate) fn member_known(attr: &str) -> bool {
-    const KNOWN: &[&str] = &[
-        "entry",
-        "close",
-        "close_all",
-        "exit",
-        "order",
-        "cancel",
-        "cancel_all",
-        "convert_to_account",
-        "convert_to_symbol",
-        "default_entry_qty",
-        "risk",
-        "position_size",
-        "position_avg_price",
-        "equity",
-        "netprofit",
-        "netprofit_percent",
-        "openprofit",
-        "openprofit_percent",
-        "grossprofit",
-        "grossprofit_percent",
-        "grossloss",
-        "grossloss_percent",
-        "closedtrades",
-        "opentrades",
-        "wintrades",
-        "losstrades",
-        "eventrades",
-        "avg_trade",
-        "avg_trade_percent",
-        "avg_winning_trade",
-        "avg_winning_trade_percent",
-        "avg_losing_trade",
-        "avg_losing_trade_percent",
-        "max_drawdown",
-        "max_drawdown_percent",
-        "max_runup",
-        "max_runup_percent",
-        "max_contracts_held_all",
-        "max_contracts_held_long",
-        "max_contracts_held_short",
-        "margin_liquidation_price",
-        "leverage",
-        "position_entry_name",
-        "initial_capital",
-        "account_currency",
-    ];
-    if KNOWN.contains(&attr) {
-        return true;
-    }
-    // Declaration-time constants and nested namespaces (strategy.oca, .direction, .commission).
-    super::builtins::namespace_member(
-        "strategy",
-        attr,
-        crate::lexer::Span {
-            start: 0,
-            end: 0,
-            line: 0,
-            column: 0,
-        },
-    )
-    .is_ok()
+    KNOWN.contains(&attr) || super::builtins::STRATEGY_DECL_MEMBERS.contains(&attr)
 }
 
 /// Resolve `strategy.<attr>`. Function members come back as `Value::Builtin`
@@ -2309,16 +2300,28 @@ pub(crate) fn nested_member(
     }
 }
 
+/// `strategy.risk.<gate>` member names. Shared with the membership probe and
+/// the equivalence test.
+pub(crate) const RISK_MEMBERS: &[&str] = &[
+    "allow_entry_in",
+    "max_cons_loss_days",
+    "max_drawdown",
+    "max_intraday_filled_orders",
+    "max_intraday_loss",
+    "max_position_size",
+];
+
 /// `strategy.risk.<gate>` function handles.
 fn risk_member(attr: &str, span: Span) -> Result<Value, EvalError> {
-    const KNOWN: &[&str] = &[
-        "allow_entry_in",
-        "max_cons_loss_days",
-        "max_drawdown",
-        "max_intraday_filled_orders",
-        "max_intraday_loss",
-        "max_position_size",
-    ];
+    if !RISK_MEMBERS.contains(&attr) {
+        return Err(EvalError::at(
+            span,
+            format!(
+                "unknown member `strategy.risk.{attr}` (supported: {})",
+                RISK_MEMBERS.join(", ")
+            ),
+        ));
+    }
     let tag = match attr {
         "allow_entry_in" => "strategy.risk.allow_entry_in",
         "max_cons_loss_days" => "strategy.risk.max_cons_loss_days",
@@ -2326,15 +2329,7 @@ fn risk_member(attr: &str, span: Span) -> Result<Value, EvalError> {
         "max_intraday_filled_orders" => "strategy.risk.max_intraday_filled_orders",
         "max_intraday_loss" => "strategy.risk.max_intraday_loss",
         "max_position_size" => "strategy.risk.max_position_size",
-        _ => {
-            return Err(EvalError::at(
-                span,
-                format!(
-                    "unknown member `strategy.risk.{attr}` (supported: {})",
-                    KNOWN.join(", ")
-                ),
-            ))
-        }
+        _ => unreachable!("RISK_MEMBERS and risk_member are out of sync: {attr}"),
     };
     Ok(Value::Builtin(tag))
 }
