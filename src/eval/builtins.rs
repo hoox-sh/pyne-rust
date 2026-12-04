@@ -140,26 +140,9 @@
 //!   excludes them, as the SoT does.
 //! - Nothing here mutates state; these are all pure functions.
 
-use super::args::{bind_positional, p, OptKind, ParamSpec};
+use super::args::{arity, bind_positional, p, OptKind, ParamSpec};
 use super::{Env, EvalError, Value};
 use crate::lexer::Span;
-
-/// Arity guard. Returns Err with span when the count is off.
-fn arity(name: &str, args: &[Value], min: usize, max: usize, span: Span) -> Result<(), EvalError> {
-    let n = args.len();
-    if n < min || n > max || (min == max && n != min) {
-        let expected = if min == max {
-            format!("exactly {min}")
-        } else {
-            format!("{min}–{max}")
-        };
-        return Err(EvalError::at(
-            span,
-            format!("{name} takes {expected} argument(s), got {n}"),
-        ));
-    }
-    Ok(())
-}
 
 /// Coercion for numeric positions. `Ok(None)` = `na` (propagate);
 /// `Err(_)` = non-coercible value (divergence from PYNE, see module docs).

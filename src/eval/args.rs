@@ -218,3 +218,72 @@ pub(crate) fn bind_positional(
     }
     Ok(merged)
 }
+
+/// Arity-check message dialect. The `map`/`matrix`/scalar-builtin family and
+/// the `ta.*`/`legacy` family have shipped two different wordings for the
+/// same user-facing error since their slices landed, and both wordings are
+/// pinned verbatim by error-message tests — so both are kept here instead of
+/// reworded. Do not merge the dialects without updating those tests in the
+/// same change.
+#[derive(Clone, Copy)]
+enum ArityStyle {
+    /// `{name} takes exactly {min} argument(s)` when `min == max`, else
+    /// `{name} takes {min}–{max} argument(s)` (en-dash; name printed bare).
+    Plain,
+    /// `` `{name}` takes {min} argument(s) `` when `min == max`, else
+    /// `` `{name}` takes {min}..={max} argument(s) `` (name in backticks).
+    Quoted,
+}
+
+fn arity_impl(
+    name: &str,
+    args: &[Value],
+    min: usize,
+    max: usize,
+    span: Span,
+    style: ArityStyle,
+) -> Result<(), EvalError> {
+    let n = args.len();
+    if n < min || n > max {
+        let expected = match (style, min == max) {
+            (ArityStyle::Plain, true) => format!("exactly {min}"),
+            (ArityStyle::Plain, false) => format!("{min}–{max}"),
+            (ArityStyle::Quoted, true) => format!("{min}"),
+            (ArityStyle::Quoted, false) => format!("{min}..={max}"),
+        };
+        let rendered = match style {
+            ArityStyle::Plain => name.to_string(),
+            ArityStyle::Quoted => format!("`{name}`"),
+        };
+        return Err(EvalError::at(
+            span,
+            format!("{rendered} takes {expected} argument(s), got {n}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Arity guard for the `map`/`matrix`/scalar-builtin family: bare name,
+/// `exactly {min}` for fixed arity, en-dash range otherwise.
+pub(crate) fn arity(
+    name: &str,
+    args: &[Value],
+    min: usize,
+    max: usize,
+    span: Span,
+) -> Result<(), EvalError> {
+    arity_impl(name, args, min, max, span, ArityStyle::Plain)
+}
+
+/// Arity gate for the slice-33a `ta.*`/`legacy` remainder: a spanned error
+/// naming the function (backticked) and the accepted range (`{min}..={max}`,
+/// bare `{min}` when the arity is fixed).
+pub(crate) fn check_arity(
+    args: &[Value],
+    min: usize,
+    max: usize,
+    name: &str,
+    span: Span,
+) -> Result<(), EvalError> {
+    arity_impl(name, args, min, max, span, ArityStyle::Quoted)
+}

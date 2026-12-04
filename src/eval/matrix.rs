@@ -68,6 +68,7 @@
 //!
 //! Non-numeric cells read as `0.0` in every kernel (PYNE `_as_float_grid`).
 
+use super::args::arity;
 use super::{EvalError, Slot, Value};
 use crate::lexer::Span;
 use std::cell::RefCell;
@@ -936,22 +937,6 @@ fn int_arg(v: &Value, what: &str, span: Span) -> Result<Option<i64>, EvalError> 
             ),
         )),
     }
-}
-
-fn arity(what: &str, args: &[Value], min: usize, max: usize, span: Span) -> Result<(), EvalError> {
-    let n = args.len();
-    if n < min || n > max {
-        let expected = if min == max {
-            format!("exactly {min}")
-        } else {
-            format!("{min}–{max}")
-        };
-        return Err(EvalError::at(
-            span,
-            format!("{what} takes {expected} argument(s), got {n}"),
-        ));
-    }
-    Ok(())
 }
 
 /// Hard-erroring matrix accessor (engine convention: `na` is not a matrix).

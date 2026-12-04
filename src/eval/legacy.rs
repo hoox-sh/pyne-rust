@@ -220,6 +220,7 @@
 //!   `_expect_number`/`_expect_int`/`_expect_list` would raise. A series is
 //!   `na` during warm-up; raising there would abort every script.
 
+use super::args::check_arity;
 use super::ta::{self, TaState};
 use super::{Env, EvalError, SiteKey, Value};
 use crate::lexer::Span;
@@ -5028,28 +5029,6 @@ fn hl2_value(env: &Env) -> f64 {
     let high = env.get("high").map(ta::src_val).unwrap_or(f64::NAN);
     let low = env.get("low").map(ta::src_val).unwrap_or(f64::NAN);
     (high + low) * 0.5
-}
-
-fn check_arity(
-    args: &[Value],
-    min: usize,
-    max: usize,
-    name: &str,
-    span: Span,
-) -> Result<(), EvalError> {
-    let got = args.len();
-    if got < min || got > max {
-        let expected = if min == max {
-            format!("{min}")
-        } else {
-            format!("{min}..={max}")
-        };
-        return Err(EvalError::at(
-            span,
-            format!("`{name}` takes {expected} argument(s), got {got}"),
-        ));
-    }
-    Ok(())
 }
 
 /// Integral value of a period argument, or `None` when it is `na`/fractional/

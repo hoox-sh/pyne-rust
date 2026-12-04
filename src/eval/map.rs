@@ -27,6 +27,7 @@
 //! the corpus are small per-symbol tables and `Value` has no `Hash` impl; the
 //! vector keeps Python dict iteration order for `keys`/`values` exactly.
 
+use super::args::arity;
 use super::{EvalError, Value};
 use crate::lexer::Span;
 use std::cell::RefCell;
@@ -191,22 +192,6 @@ fn key_of(v: &Value, span: Span) -> Result<Value, EvalError> {
             ),
         )),
     }
-}
-
-fn arity(what: &str, args: &[Value], min: usize, max: usize, span: Span) -> Result<(), EvalError> {
-    let n = args.len();
-    if n < min || n > max {
-        let expected = if min == max {
-            format!("exactly {min}")
-        } else {
-            format!("{min}–{max}")
-        };
-        return Err(EvalError::at(
-            span,
-            format!("{what} takes {expected} argument(s), got {n}"),
-        ));
-    }
-    Ok(())
 }
 
 /// Hard-erroring map accessor (engine convention: `na` is not a map).

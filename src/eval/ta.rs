@@ -20,6 +20,7 @@
 //! na samples count towards the warm-up, na neighbours are skipped in the
 //! confirmation scan, na center yields na.
 
+use super::args::check_arity;
 use super::{Env, EvalError, Value};
 use crate::lexer::Span;
 use std::collections::VecDeque;
@@ -6698,30 +6699,6 @@ fn period_len(v: &Value, name: &str, span: Span) -> Result<Option<usize>, EvalEr
             format!("{name}: length must be an integer"),
         )),
     }
-}
-
-/// Arity gate for the slice-33a `ta.*` remainder: a spanned error naming the
-/// function and the accepted range.
-fn check_arity(
-    args: &[Value],
-    min: usize,
-    max: usize,
-    name: &str,
-    span: Span,
-) -> Result<(), EvalError> {
-    let got = args.len();
-    if got < min || got > max {
-        let expected = if min == max {
-            format!("{min}")
-        } else {
-            format!("{min}..={max}")
-        };
-        return Err(EvalError::at(
-            span,
-            format!("`{name}` takes {expected} argument(s), got {got}"),
-        ));
-    }
-    Ok(())
 }
 
 /// Period argument at `idx`, or `default` when absent. Integral `< 1` is
