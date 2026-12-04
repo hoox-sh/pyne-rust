@@ -1138,7 +1138,7 @@ fn eval_bars_module_vm(
         }
         env.set_bar_position(i, if i > 0 { Some(bars[i - 1].time) } else { None });
 
-        let v = vm.run_bar(i, bars.len(), &mut env).map_err(|e| EvalError {
+        let v = vm.run_bar(i, &mut env).map_err(|e| EvalError {
             message: format!("bar {i}: {}", e.message),
             span: e.span,
         })?;

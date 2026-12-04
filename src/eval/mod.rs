@@ -2003,6 +2003,33 @@ pub(crate) fn namespace_member(ns: &str, attr: &str, span: Span) -> Result<Value
     builtins_namespace_member(ns, attr, span)
 }
 
+/// Resolve `barstate.<attr>` against the chart's bar metadata. Shared by the
+/// interpreter ([`resolve_namespace_member`]) and the IR VM (`Op::GetAttr`),
+/// so the two engines cannot drift on the flag definitions.
+///
+/// PYNE host (host.py, historical replay): isnew/ishistory/isconfirmed are
+/// true, isrealtime is false, and islastconfirmedhistory == islast.
+/// With no bars (`total == 0`) every bar reports `islast` — the empty chart
+/// is its own last bar.
+pub(crate) fn barstate_member(meta: &BarMeta, attr: &str, span: Span) -> Result<Value, EvalError> {
+    let is_last = meta.index + 1 >= meta.total;
+    match attr {
+        "isfirst" => Ok(Value::Bool(meta.index == 0)),
+        "islast" => Ok(Value::Bool(is_last)),
+        "isnew" => Ok(Value::Bool(true)),
+        "ishistory" => Ok(Value::Bool(true)),
+        "isconfirmed" => Ok(Value::Bool(true)),
+        "isrealtime" => Ok(Value::Bool(false)),
+        "islastconfirmedhistory" => Ok(Value::Bool(is_last)),
+        _ => Err(EvalError::at(
+            span,
+            format!(
+                "unknown member `barstate.{attr}` (supported: `isfirst`, `islast`, `isnew`, `ishistory`, `isconfirmed`, `isrealtime`, `islastconfirmedhistory`)"
+            ),
+        )),
+    }
+}
+
 /// Resolve `ns.member` against the built-in namespace `ns`.
 /// Shared by the interpreter's normal attribute path (receiver is the
 /// `Value::Namespace`) and the qualified-path shortcut for shadowed bases.
@@ -2014,29 +2041,8 @@ fn resolve_namespace_member(
 ) -> Result<Value, EvalError> {
     match ns {
         "barstate" => {
-            // PYNE host (host.py, historical replay): isnew/ishistory/
-            // isconfirmed are true, isrealtime is false, and
-            // islastconfirmedhistory == islast.
             let meta = env.bar_meta_cloned();
-            let is_last = meta.index + 1 >= meta.total;
-            let v = match attr {
-                "isfirst" => Value::Bool(meta.index == 0),
-                "islast" => Value::Bool(is_last),
-                "isnew" => Value::Bool(true),
-                "ishistory" => Value::Bool(true),
-                "isconfirmed" => Value::Bool(true),
-                "isrealtime" => Value::Bool(false),
-                "islastconfirmedhistory" => Value::Bool(is_last),
-                _ => {
-                    return Err(EvalError::at(
-                        span,
-                        format!(
-                            "unknown member `barstate.{attr}` (supported: `isfirst`, `islast`, `isnew`, `ishistory`, `isconfirmed`, `isrealtime`, `islastconfirmedhistory`)"
-                        ),
-                    ))
-                }
-            };
-            Ok(v)
+            barstate_member(&meta, attr, span)
         }
         "timeframe" => {
             // PYNE host parity: flat `timeframe.*` context keys derived

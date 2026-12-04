@@ -16,11 +16,11 @@ const MAX_CALL_DEPTH: u32 = 256;
 
 /// Per-run execution context: the interpreter environment ta.*, plots,
 /// request.security and var/varip persistence run against, plus the bar
-/// position (barstate and the series constructors).
+/// position (the ta memo). Bar-state flags read `cx.env`'s bar metadata,
+/// the same source of truth as the interpreter.
 pub(crate) struct Cx<'a> {
     pub env: &'a mut crate::eval::Env,
     pub bar_index: usize,
-    pub bar_total: usize,
 }
 
 /// Headless entry (no bar context): seeds globals and runs the script once.
@@ -44,7 +44,6 @@ pub(crate) fn run_with_options(
     let mut cx = Cx {
         env: &mut env,
         bar_index: 0,
-        bar_total: 0,
     };
     // Mirror the bar-loop boundary: script consumers see scalars, not the
     // detached series view of a tracked scalar binding.
@@ -169,20 +168,15 @@ impl<'m> Vm<'m> {
         }
     }
 
-    /// Run one bar. `bar_index`/`bar_total` feed `barstate` and the ta
-    /// memo; `env` carries the shared session (borrowed mutably per op).
+    /// Run one bar. `bar_index` feeds the ta memo; `env` carries the
+    /// shared session and the bar metadata (borrowed mutably per op).
     pub(crate) fn run_bar(
         &mut self,
         bar_index: usize,
-        bar_total: usize,
         env: &mut crate::eval::Env,
     ) -> Result<Value, EvalError> {
         self.reset();
-        let mut cx = Cx {
-            env,
-            bar_index,
-            bar_total,
-        };
+        let mut cx = Cx { env, bar_index };
         self.exec(&mut cx)
     }
 }
@@ -1650,42 +1644,11 @@ impl<'m> Vm<'m> {
                                     stack.push(v)
                                 }
                             } else if *ns == "barstate" {
-                                // PYNE host (host.py, historical replay): isnew/ishistory/
-                                // isconfirmed are true, isrealtime is false, and
-                                // islastconfirmedhistory == islast.
-                                let is_last =
-                                    cx.bar_index + 1 >= cx.bar_total.max(1) || cx.bar_total == 0;
-                                match attr {
-                                "isfirst" => {
-                                    stack.push(Value::Bool(cx.bar_index == 0));
+                                let meta = cx.env.bar_meta_cloned();
+                                {
+                                    let v = crate::eval::barstate_member(&meta, attr, span)?;
+                                    stack.push(v)
                                 }
-                                "islast" => {
-                                    stack.push(Value::Bool(is_last));
-                                }
-                                "isnew" => {
-                                    stack.push(Value::Bool(true));
-                                }
-                                "ishistory" => {
-                                    stack.push(Value::Bool(true));
-                                }
-                                "isconfirmed" => {
-                                    stack.push(Value::Bool(true));
-                                }
-                                "isrealtime" => {
-                                    stack.push(Value::Bool(false));
-                                }
-                                "islastconfirmedhistory" => {
-                                    stack.push(Value::Bool(is_last));
-                                }
-                                _ => {
-                                    return Err(EvalError {
-                                        message: format!(
-                                            "unknown member `barstate.{attr}` (supported: `isfirst`, `islast`, `isnew`, `ishistory`, `isconfirmed`, `isrealtime`, `islastconfirmedhistory`)"
-                                        ),
-                                        span: Some(span),
-                                    })
-                                }
-                            }
                             } else {
                                 {
                                     let v = crate::eval::namespace_member(ns, attr, span)?;
