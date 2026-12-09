@@ -7,7 +7,7 @@
 //! `dead_code` under `-D warnings`. Allow it here instead of per call site.
 #![allow(dead_code)]
 
-use pyne::eval::{eval_bars, Bar, Value};
+use pyne::eval::{eval_bars, eval_bars_full, Bar, EvalOutput, Value};
 use pyne::ir::eval_bars_ir;
 use pyne::parser::parse;
 
@@ -56,6 +56,17 @@ pub fn run_ir_bars(src: &str, bars: &[Bar]) -> Vec<Value> {
     eval_bars_ir(&script, bars)
         .unwrap_or_else(|e| panic!("ir eval failed for {src:?}: {e}"))
         .values
+}
+
+/// Parse `src` and evaluate it against `bars`, returning the full
+/// `EvalOutput` (plots, alerts, output values, ...).
+///
+/// Takes the fixture bars explicitly: each test file keeps its own `bars()`
+/// and calls this as `common::eval_output(src, &bars())`.
+/// Panics on parse or eval failure.
+pub fn eval_output(src: &str, bars: &[Bar]) -> EvalOutput {
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
+    eval_bars_full(&script, bars).unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"))
 }
 
 pub fn num(v: &Value) -> Option<f64> {

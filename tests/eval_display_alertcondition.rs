@@ -22,6 +22,8 @@ use pyne::eval::{eval_bars_full, eval_script, Bar, EvalOutput, Value};
 use pyne::ir::{eval_bars_ir, eval_bars_ir_with_timeframe, eval_script_ir};
 use pyne::parser::parse;
 
+mod common;
+
 fn bars() -> Vec<Bar> {
     vec![
         Bar::new(10.0, 12.0, 9.0, 11.0, 1000.0, 1000),
@@ -46,8 +48,7 @@ fn run_ir_err(src: &str) -> String {
 }
 
 fn run_bars(src: &str) -> EvalOutput {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
-    eval_bars_full(&script, &bars()).unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"))
+    common::eval_output(src, &bars())
 }
 
 fn run_bars_err(src: &str) -> String {
