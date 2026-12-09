@@ -11,6 +11,8 @@ use pyne::eval::{eval_bars_full, ChartPoint, MergeRange, Value};
 use pyne::ir::eval_bars_ir;
 use pyne::parser::parse;
 
+mod common;
+
 fn bars() -> Vec<pyne::eval::Bar> {
     vec![
         pyne::eval::Bar::new(10.0, 12.0, 9.0, 11.0, 1000.0, 100_000),
@@ -20,8 +22,7 @@ fn bars() -> Vec<pyne::eval::Bar> {
 }
 
 fn run_full(src: &str) -> pyne::eval::EvalOutput {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
-    eval_bars_full(&script, &bars()).unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"))
+    common::eval_output(src, &bars())
 }
 
 /// Run a script through both engines and return both outcomes.

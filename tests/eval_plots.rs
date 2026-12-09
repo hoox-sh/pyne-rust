@@ -6,6 +6,8 @@ use pyne::eval::{eval_bars, eval_bars_full, Bar, ExportKind, PlotKind, Value};
 use pyne::ir::eval_bars_ir;
 use pyne::parser::parse;
 
+mod common;
+
 fn all_na(v: &[Value]) -> bool {
     v.iter().all(|x| matches!(x, Value::Na))
 }
@@ -25,8 +27,7 @@ fn bars() -> Vec<Bar> {
 }
 
 fn run_full(src: &str) -> pyne::eval::EvalOutput {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
-    eval_bars_full(&script, &bars()).unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"))
+    common::eval_output(src, &bars())
 }
 
 fn run_err(src: &str) -> pyne::eval::EvalError {
