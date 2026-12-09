@@ -695,6 +695,17 @@ pub(crate) fn call_site(
     Ok(result)
 }
 
+/// Spanned error for a `ta.*` call whose per-call-site state slot holds a
+/// different [`TaState`] variant than the arm expects. Only reachable via a
+/// key collision between two `ta.*` call sites; surfacing it as an ordinary
+/// error lets the embedder report and continue instead of aborting.
+fn state_mismatch(span: Span, tag: &str, expected: &str) -> EvalError {
+    EvalError::at(
+        span,
+        format!("internal: `ta.{tag}` expected state `{expected}`, found a different variant"),
+    )
+}
+
 fn dispatch(
     tag: &str,
     args: &[Value],
@@ -755,7 +766,7 @@ fn dispatch(
                 push_window(buf, src, len);
                 return Ok(stddev_of(buf, len, biased));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Stdev"))
         }
         "highest" | "lowest" => {
             let name = if tag == "highest" {
@@ -784,7 +795,7 @@ fn dispatch(
                 };
                 return Ok(Value::Float(best));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Extreme"))
         }
         "change" => {
             let (src,) = one_source(args, "ta.change", span)?;
@@ -798,7 +809,7 @@ fn dispatch(
                 *prev = Some(src);
                 return Ok(out);
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Prev"))
         }
         "mom" => {
             let (src, len) = source_and_length(args, "ta.mom", span)?;
@@ -817,7 +828,7 @@ fn dispatch(
                     Value::Float(src - back)
                 });
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Ago"))
         }
         // PYNE `_roc_inc_update`: 100 * (src - src[len]) / src[len];
         // na when history is short, the back value is 0/na, or src is na.
@@ -838,7 +849,7 @@ fn dispatch(
                     Value::Float(100.0 * (src - back) / back)
                 });
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Ago"))
         }
         // PYNE `_cum_inc_update`: running sum; `na` contributes 0;
         // never na (all-na still yields 0.0).
@@ -851,7 +862,7 @@ fn dispatch(
                 }
                 return Ok(Value::Float(*sum));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Cum"))
         }
         "crossover" | "crossunder" | "cross" => {
             if args.len() != 2 {
@@ -887,7 +898,7 @@ fn dispatch(
                     None => Value::Na,
                 });
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "BarsSince"))
         }
         "valuewhen" => {
             if args.len() < 2 || args.len() > 3 {
@@ -927,7 +938,7 @@ fn dispatch(
                 }
                 return Ok(Value::Na);
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "ValueWhen"))
         }
         "rising" | "falling" => {
             let name = if tag == "rising" {
@@ -956,7 +967,7 @@ fn dispatch(
                 );
                 return Ok(Value::Bool(ok));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Monotonic"))
         }
         "highestbars" | "lowestbars" => {
             let want_max = tag == "highestbars";
@@ -971,7 +982,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::ExtremeIdx { buf, .. } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "ExtremeIdx"));
                 };
                 push_window(buf, src, len);
                 if buf.len() < len {
@@ -1022,7 +1033,7 @@ fn dispatch(
                 push_window(buf, src, len);
                 return Ok(to_value(wma_of(buf, len)));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Wma"))
         }
         "bb" | "bbw" => {
             let name = if tag == "bb" { "ta.bb" } else { "ta.bbw" };
@@ -1070,7 +1081,7 @@ fn dispatch(
                 }
                 return Ok(to_value((up - lo) / mid));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Bb"))
         }
         "macd" => {
             let name = "ta.macd";
@@ -1122,7 +1133,7 @@ fn dispatch(
                     vec![mk(macd), mk(sig), mk(hist)],
                 ))));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Macd"))
         }
         "stoch" => {
             // ta.stoch(length) | ta.stoch(kLength, dPeriod) | ta.stoch(source, high, low, length)
@@ -1142,7 +1153,14 @@ fn dispatch(
                                 ));
                             }
                         }
-                        _ => unreachable!(),
+                        _ => {
+                            return Err(EvalError::at(
+                                span,
+                                format!(
+                                    "internal: `ta.{tag}` unexpected argument-count sub-branch"
+                                ),
+                            ))
+                        }
                     };
                     let len = match len {
                         Some(l) => l,
@@ -1180,7 +1198,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Stoch { h, l } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Stoch"));
                 };
                 push_window(h, high, len);
                 push_window(l, low, len);
@@ -1250,7 +1268,7 @@ fn dispatch(
                 adx: Box::new(AdxLeg::default()),
             });
             let TaState::Dmi { di, adx } = &mut *st else {
-                unreachable!()
+                return Err(state_mismatch(span, tag, "Dmi"));
             };
             let di_alpha = 1.0 / di_len as f64;
             // DI leg: bar 0 / na bars contribute 0.0 DM, na TR.
@@ -1283,7 +1301,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Supertrend { seen, prev_c, atr } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Supertrend"));
                 };
                 let tr = tr_step(h, l, c, seen, prev_c);
                 let atr_v = atr.step_skip_nan(tr, atr_len, 1.0 / atr_len as f64);
@@ -1315,7 +1333,7 @@ fn dispatch(
                 seen: false,
                 prev_c: None,
             });
-            let (middle, upper, lower) = kc_core(&mut st, src, h, l, c, len, mult);
+            let (middle, upper, lower) = kc_core(&mut st, src, h, l, c, len, mult, span, tag)?;
             drop(st);
             if tag == "kcw" {
                 if middle.is_nan() || upper.is_nan() || lower.is_nan() {
@@ -1359,7 +1377,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Linreg { buf } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Linreg"));
                 };
                 push_window(buf, src, length);
                 if buf.len() < length {
@@ -1451,7 +1469,7 @@ fn dispatch(
                     na_count,
                 } = &mut *st
                 else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Vwma"));
                 };
                 let pair_na = src.is_nan() || vol.is_nan();
                 sbuf.push_back(src);
@@ -1508,7 +1526,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Alma { buf } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Alma"));
                 };
                 push_window(buf, src, length);
                 if buf.len() < length || buf.iter().any(|v| v.is_nan()) {
@@ -1555,7 +1573,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Swma { buf } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Swma"));
                 };
                 push_window(buf, src, 4);
                 if buf.len() < 4 || buf.iter().any(|v| v.is_nan()) {
@@ -1589,7 +1607,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Dema { e1, e2 } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Dema"));
                 };
                 let e1v = ema_seed_update(e1, src, len, alpha);
                 let e2v = ema_seed_update(e2, e1v, len, alpha);
@@ -1625,7 +1643,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Tema { e1, e2, e3 } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Tema"));
                 };
                 let e1v = ema_seed_update(e1, src, len, alpha);
                 let e2v = ema_seed_update(e2, e1v, len, alpha);
@@ -1669,7 +1687,7 @@ fn dispatch(
                     outer,
                 } = &mut *st
                 else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Hma"));
                 };
                 push_window(hwin, src, half);
                 push_window(full, src, len);
@@ -1730,7 +1748,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Cci { buf } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Cci"));
                 };
                 push_window(buf, tp, len);
                 let count = buf.iter().filter(|v| !v.is_nan()).count();
@@ -1787,7 +1805,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Willr { hh, ll } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Willr"));
                 };
                 push_window(hh, h, len);
                 push_window(ll, l, len);
@@ -1823,8 +1841,7 @@ fn dispatch(
                 h1: 0.0,
                 h2: 0.0,
             });
-            let out = sar_step(&mut st, high, low, start, increment, maximum);
-            Ok(out)
+            sar_step(&mut st, high, low, start, increment, maximum, span, tag)
         }
         "pivotlow" | "pivothigh" => {
             let is_high = tag == "pivothigh";
@@ -1844,8 +1861,7 @@ fn dispatch(
                 left,
                 right,
             });
-            let out = pivot_step(&mut st, src, is_high);
-            Ok(out)
+            pivot_step(&mut st, src, is_high, span, tag)
         }
         "tr" => {
             if !args.is_empty() {
@@ -1858,7 +1874,12 @@ fn dispatch(
             let tr = match tr_of_bar(env) {
                 Value::Float(f) => f,
                 Value::Na => f64::NAN,
-                _ => unreachable!(),
+                _ => {
+                    return Err(EvalError::at(
+                        span,
+                        format!("internal: `ta.{tag}` expected `tr_of_bar` to return Float or Na"),
+                    ))
+                }
             };
             let mut st = env.ta_state(key, || TaState::Atr {
                 prev_atr: None,
@@ -1874,7 +1895,7 @@ fn dispatch(
                     1.0 / len as f64,
                 )));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Atr"))
         }
         "rsi" => {
             let (x, len) = source_and_length(args, "ta.rsi", span)?;
@@ -1971,7 +1992,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Window { buf } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Window"));
                 };
                 push_window(buf, src, len);
                 if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
@@ -1994,7 +2015,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Window { buf } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Window"));
                 };
                 push_window(buf, src, len);
                 if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
@@ -2016,7 +2037,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Window { buf } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Window"));
                 };
                 push_window(buf, src, len);
                 if buf.len() < len {
@@ -2036,7 +2057,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Window { buf } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Window"));
                 };
                 push_window(buf, src, len);
                 if buf.len() < len {
@@ -2059,7 +2080,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Window { buf } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Window"));
                 };
                 push_window(buf, src, len);
                 if buf.len() < len {
@@ -2093,7 +2114,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Window { buf } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Window"));
                 };
                 push_window(buf, src, len);
                 if buf.len() < len {
@@ -2116,7 +2137,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Window { buf } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Window"));
                 };
                 push_window(buf, src, len + 1);
                 if buf.len() < len + 1 || buf.iter().any(|v| v.is_nan()) {
@@ -2157,7 +2178,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Window { buf } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Window"));
                 };
                 if buf.len() < len || src.is_nan() || buf.iter().any(|v| v.is_nan()) {
                     buf.push_back(src);
@@ -2200,7 +2221,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Window { buf } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Window"));
                 };
                 push_window(buf, src, len);
                 if buf.len() < len {
@@ -2243,7 +2264,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::TwoWindow { a: wa, b: wb } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "TwoWindow"));
                 };
                 push_window(wa, a, len);
                 push_window(wb, b, len);
@@ -2326,7 +2347,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Mfi { tps, mfs } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Mfi"));
                 };
                 mfi_step(tps, mfs, h, l, c, v, len)
             };
@@ -2377,7 +2398,7 @@ fn dispatch(
                     bars,
                 } = &mut *st
                 else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Kama"));
                 };
                 kama_step(prices, diffs, vol, kama, seeded, bars, src, len, fast, slow)
             };
@@ -2438,7 +2459,7 @@ fn dispatch(
                     value,
                 } = &mut *st
                 else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Tsi"));
                 };
                 tsi_step(prev, n, e1, e2, a1, a2, value, src, long, short)
             };
@@ -2470,7 +2491,7 @@ fn dispatch(
             let mut st = env.ta_state(key, || TaState::AccDist { ad: 0.0 });
             let out = {
                 let TaState::AccDist { ad } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "AccDist"));
                 };
                 if h.is_nan() || l.is_nan() || c.is_nan() {
                     *ad
@@ -2511,7 +2532,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Obv { obv, prev, bars } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Obv"));
                 };
                 *bars += 1;
                 if *bars < 3 {
@@ -2571,7 +2592,7 @@ fn dispatch(
                     started,
                 } = &mut *st
                 else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Wad"));
                 };
                 wad_step(wad, prev_c, started, h, l, c, v)
             };
@@ -2643,7 +2664,7 @@ fn dispatch(
                     vol_sum,
                 } = &mut *st
                 else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Wvad"));
                 };
                 let w = wad_step(wad, prev_c, started, h, l, c, v);
                 if len == 0 {
@@ -2692,7 +2713,7 @@ fn dispatch(
                     started,
                 } = &mut *st
                 else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "CumIndex"));
                 };
                 cum_index_step(value, prev_c, prev_v, started, c, v, up)
             };
@@ -2721,7 +2742,7 @@ fn dispatch(
                     started,
                 } = &mut *st
                 else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Pvt"));
                 };
                 pvt_step(value, prev_c, started, c, v)
             };
@@ -2778,7 +2799,7 @@ fn dispatch(
                     day,
                 } = &mut *st
                 else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Vwap"));
                 };
                 vwap_step(
                     cum_pv, cum_v, cum_p2v, day, src, vol, anchor, mult, time_day,
@@ -2815,7 +2836,7 @@ fn dispatch(
                 push_window(buf, src, len);
                 return Ok(to_value(strict_window_sum(buf, len)));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Window"))
         }
         // `ta.range(n)` — highest(high, n) - lowest(low, n) from the chart;
         // `ta.range(source, n)` — highest(source, n) - lowest(source, n).
@@ -2857,7 +2878,7 @@ fn dispatch(
                     window_extreme(a, len, true) - window_extreme(b, len, false),
                 ));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.max` / `ta.min` — aliases of highest/lowest. The 1-argument
         // form is PYNE's full-history extension (`ta.max(series)`): it takes
@@ -2875,7 +2896,7 @@ fn dispatch(
                         buf.push_back(src);
                         return Ok(to_value(history_extreme(buf, want_max)));
                     }
-                    unreachable!()
+                    Err(state_mismatch(span, tag, "Window"))
                 }
                 2 => {
                     let len = match period_len(&args[1], name, span)? {
@@ -2890,7 +2911,7 @@ fn dispatch(
                         push_window(buf, src, len);
                         return Ok(to_value(window_extreme(buf, len, want_max)));
                     }
-                    unreachable!()
+                    Err(state_mismatch(span, tag, "Extreme"))
                 }
                 n => Err(EvalError::at(
                     span,
@@ -2907,7 +2928,7 @@ fn dispatch(
             let mut st = env.ta_state(key, || TaState::Adx(Box::default()));
             let out = match &mut *st {
                 TaState::Adx(leg) => adx_leg_step(leg, h, l, c, len),
-                _ => unreachable!(),
+                _ => return Err(state_mismatch(span, tag, "Adx")),
             };
             drop(st);
             Ok(Value::Float(out))
@@ -2944,7 +2965,7 @@ fn dispatch(
                     strict_window_mean(a, fast) - strict_window_mean(b, slow),
                 ));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.aroon([length])` — classic Aroon pair `[aroonDown, aroonUp]`
         // over a `length + 1` high/low window. Ties pick the oldest sample
@@ -2987,7 +3008,7 @@ fn dispatch(
                 let down = 100.0 * (n - bars_since_ll as f64) / n;
                 return Ok(pair(down, up));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.uo(length1, length2, length3)` — Ultimate Oscillator
         // (PYNE `_uo_inc_update`): weighted 4/2/1 averages of buying
@@ -3019,7 +3040,7 @@ fn dispatch(
             });
             let out = {
                 let TaState::Uo { prev, pairs } = &mut *st else {
-                    unreachable!()
+                    return Err(state_mismatch(span, tag, "Uo"));
                 };
                 let p = *prev;
                 *prev = Some(c);
@@ -3106,7 +3127,7 @@ fn dispatch(
                 let mf_sum: f64 = a.iter().sum();
                 return Ok(to_value(if vol_sum > 0.0 { mf_sum / vol_sum } else { 0.0 }));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.dpo(length)` — Detrended Price Oscillator:
         // close[length/2 + 1] - sma(close, length), strict window.
@@ -3136,7 +3157,7 @@ fn dispatch(
                 let displaced = window[window.len() - disp];
                 return Ok(to_value(displaced - sma));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Window"))
         }
         // `ta.kst(length1..length4)` — Know Sure Thing: weighted sum of
         // ROC(length) over close, weights 1..4, divided by 10.
@@ -3183,7 +3204,7 @@ fn dispatch(
                 }
                 return Ok(to_value(total / 10.0));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Window"))
         }
         // ── slice 33a: Pyne indicator remainder under `ta.*` ──────────
         // `ta.bb_pct(length=20, mult=2.0)` — Bollinger %B:
@@ -3215,7 +3236,7 @@ fn dispatch(
                 let pct = 100.0 * (close - lower) / (upper - lower);
                 return Ok(to_value(pct.clamp(0.0, 100.0)));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Window"))
         }
         // `ta.apo(source, fast=12, slow=26)` — Absolute Price Oscillator:
         // ema(source, fast) - ema(source, slow), SMA-seeded.
@@ -3236,7 +3257,7 @@ fn dispatch(
                 let sv = ema_seed_update(s, src, slow, 2.0 / (slow as f64 + 1.0));
                 return Ok(to_value(fv - sv));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Apo"))
         }
         // `ta.emv(length=14)` — ease of movement, SMA-smoothed over the last
         // `length` valid samples; na/zero-volume/zero-height bars are skipped.
@@ -3290,7 +3311,7 @@ fn dispatch(
                 }
                 return Ok(to_value(window.iter().sum::<f64>() / len as f64));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Emv"))
         }
         // `ta.stochrsi(rsi_length=14, stoch_length=14)` — Wilder RSI, then
         // %K over the last `stoch_length` valid RSI values; flat range → 50.
@@ -3329,7 +3350,7 @@ fn dispatch(
                 }
                 return Ok(to_value(100.0 * (rsi_f - lo) / range));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "StochRsi"))
         }
         // `ta.klinger(fast=34, slow=55)` — classic Klinger oscillator:
         // ema(vf, fast) - ema(vf, slow) over the CM/DM volume force.
@@ -3392,7 +3413,7 @@ fn dispatch(
                 let sv = ema_seed_update(slow, vf, slow_len, 2.0 / (slow_len as f64 + 1.0));
                 return Ok(to_value(fv - sv));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Klinger"))
         }
         // `ta.donchian(length=20)` — [mid, upper, lower] over high/low;
         // na inside a full window is skipped.
@@ -3422,7 +3443,7 @@ fn dispatch(
                 let mid = (upper + lower) * 0.5;
                 return Ok(num_array(&[mid, upper, lower]));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.ichimoku(fast=9, slow=26, senkou_b=52)` — [tenkan, kijun,
         // senkou_a, senkou_b]; each component warms up independently.
@@ -3459,7 +3480,7 @@ fn dispatch(
                     senkou_b.unwrap_or(nan),
                 ]));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.garman_klass(period=20)` — sqrt(mean(per-bar GK variance)).
         "garman_klass" => {
@@ -3499,7 +3520,7 @@ fn dispatch(
                 }
                 return Ok(to_value((buf.iter().sum::<f64>() / len as f64).sqrt()));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Window"))
         }
         // `ta.parkinson(period=20)` — sqrt(mean(ln(H/L)^2 / (4 ln 2))).
         "parkinson" => {
@@ -3529,7 +3550,7 @@ fn dispatch(
                 }
                 return Ok(to_value((buf.iter().sum::<f64>() / len as f64).sqrt()));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Window"))
         }
         // `ta.atr_normalized(period=14)` — 100 * ta.atr(period) / close.
         "atr_normalized" => {
@@ -3587,7 +3608,7 @@ fn dispatch(
                 }
                 return Ok(to_value(total / wsum));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Window"))
         }
         // `ta.beta(series1, series2, length=20)` = cov(s1, s2) / var(s2).
         "beta" => {
@@ -3626,7 +3647,7 @@ fn dispatch(
                 }
                 return Ok(to_value(cov / var_b));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.r_squared(series1, series2, length=20)` = corr(s1, s2)^2 in
         // [0, 1]; zero variance → 0.
@@ -3669,7 +3690,7 @@ fn dispatch(
                 let corr = cov / (var_a * var_b).sqrt();
                 return Ok(to_value((corr * corr).clamp(0.0, 1.0)));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.kurtosis(source, period=20)` — population excess kurtosis.
         "kurtosis" => {
@@ -3696,7 +3717,7 @@ fn dispatch(
                 let fourth = buf.iter().map(|&v| (v - m).powi(4)).sum::<f64>() / len as f64;
                 return Ok(to_value(fourth / sd.powi(4) - 3.0));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Window"))
         }
         // `ta.skewness(source, period=20)` — population skewness.
         "skewness" => {
@@ -3723,7 +3744,7 @@ fn dispatch(
                 let third = buf.iter().map(|&v| (v - m).powi(3)).sum::<f64>() / len as f64;
                 return Ok(to_value(third / sd.powi(3)));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Window"))
         }
         // ── slice 34b: PYNE extension TA remainder ────────────────────
         // `ta.zigzag(deviation=5.0)` — percentage-deviation swing staircase.
@@ -3767,7 +3788,7 @@ fn dispatch(
                 }
                 return Ok(to_value(*last));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Zigzag"))
         }
         // `ta.fractal(period=2)` — Bill Williams fractal flags `[up, down]`.
         "fractal" => {
@@ -3796,7 +3817,7 @@ fn dispatch(
                     if is_low { 1.0 } else { 0.0 },
                 ]));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Fractal"))
         }
         // `ta.engulfing()` — bullish `1` / bearish `-1` engulfing, else `0`.
         "engulfing" => {
@@ -3834,7 +3855,7 @@ fn dispatch(
                 *prev_close = Some(close);
                 return Ok(to_value(result));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Engulfing"))
         }
         // `ta.hammer()` — shape-only hammer `1.0` / `0.0`.
         "hammer" => {
@@ -3911,7 +3932,7 @@ fn dispatch(
                     vec![k_v, d_v],
                 ))));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "StochSmooth"))
         }
         // `ta.atr_stop(multiplier=2.0, period=14)` — `[long, short]` stops.
         "atr_stop" => {
@@ -4003,7 +4024,7 @@ fn dispatch(
                 }
                 return Ok(Value::Float(signal));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "DoubleTopBottom"))
         }
         // `ta.inside_bar_pattern()` — inside bar `1.0` / `0.0`.
         "inside_bar_pattern" => {
@@ -4037,7 +4058,7 @@ fn dispatch(
                 *prev_low = Some(low);
                 return Ok(to_value(result));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "PrevHighLow"))
         }
         // `ta.gap_detector()` — gap up `1` / gap down `-1` / none `0`.
         "gap_detector" => {
@@ -4073,7 +4094,7 @@ fn dispatch(
                 *prev_low = Some(low);
                 return Ok(to_value(result));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "PrevHighLow"))
         }
         // `ta.cumulative_delta()` — running signed volume (close vs midpoint).
         "cumulative_delta" => {
@@ -4096,7 +4117,7 @@ fn dispatch(
                 }
                 return Ok(Value::Float(*cum));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "CumulativeDelta"))
         }
         // `ta.expected_value(returns, probabilities)` — sum(r_i*p_i)/sum(p_i).
         "expected_value" => {
@@ -4162,7 +4183,7 @@ fn dispatch(
                 let sig = ema_seed_update(ge, macd, signal, 2.0 / (signal as f64 + 1.0));
                 return Ok(to_value(sig));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Macd"))
         }
         // `ta.volume_momentum(length=14)` — volume ROC in percent.
         "volume_momentum" => {
@@ -4189,7 +4210,7 @@ fn dispatch(
                 };
                 return Ok(to_value(out));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Window"))
         }
         // `ta.volume_thrust(length=20)` — volume / SMA(volume, length); a
         // value above 1 means above-average volume.
@@ -4251,7 +4272,7 @@ fn dispatch(
                 let accel = (new - old) / old;
                 return Ok(to_value(accel.clamp(-2.0, 2.0)));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Window"))
         }
         // `ta.comovement(series1, series2, length)` — PYNE-parity percent of
         // bars where the two series move in the same direction; na if any
@@ -4287,7 +4308,7 @@ fn dispatch(
                     .count();
                 return Ok(to_value(same as f64 / (n - 1) as f64 * 100.0));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.crowd_sentiment(price, volume, time agreement)` — PYNE-parity
         // heuristic consensus score in [0, 100]; na agreement → 0.5.
@@ -4382,7 +4403,7 @@ fn dispatch(
                 let liquidity = vol_score * 0.4 + volatility_score * 0.3 + spread_score * 0.3;
                 return Ok(to_value(liquidity.clamp(0.0, 100.0)));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "ThreeWindow"))
         }
         // `ta.market_condition(close, atr, sma_period, stdev_period)` —
         // PYNE-parity regime classifier (`_market_condition_inc_update`):
@@ -4433,7 +4454,7 @@ fn dispatch(
                 }
                 return Ok(str_value(out));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "MarketCondition"))
         }
         // `ta.max_loss_level(entry, account, max_loss_pct)` — PYNE-parity
         // stop price for a fixed account-percent loss.
@@ -4498,7 +4519,7 @@ fn dispatch(
                 };
                 return Ok(to_value(score));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "MeanReversionScore"))
         }
         // `ta.momentum_filter(momentum, volume, period)` — PYNE-parity
         // volume-weighted momentum; `vol_sum` includes numeric volumes even
@@ -4537,7 +4558,7 @@ fn dispatch(
                 }
                 return Ok(to_value(num / vol_sum));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.order_flow_imbalance(high, low, close, volume, period)` —
         // PYNE-parity signed volume: close above the bar midpoint is buy
@@ -4596,7 +4617,7 @@ fn dispatch(
                 }
                 return Ok(to_value((buy - sell) / total));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "FourWindow"))
         }
         // `ta.position_sizing(account, risk_pct, entry, stop)` — PYNE-parity
         // units = account * risk% / |entry - stop|, floored at 0.
@@ -4681,7 +4702,7 @@ fn dispatch(
                 };
                 return Ok(to_value(div));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "RsiDivergence"))
         }
         // `ta.smart_money_flow(price_change, volume, time_high, time_low)` —
         // PYNE-parity heuristic signed flow scaled by volume/5000.
@@ -4763,7 +4784,7 @@ fn dispatch(
                 };
                 return Ok(str_value(out));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Window"))
         }
         // ════════════════════════════════════════════════════════════════════
         // Slice 38a — PYNE extension batch 2 (18 of the 35 remaining `ta.*`
@@ -5116,7 +5137,7 @@ fn dispatch(
                     ],
                 ));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "EmaCrossSignal"))
         }
         // `ta.rsi_oversold_overbought(rsi, oversold, overbought)` — PYNE-parity
         // strict thresholds (`<` oversold, `>` overbought; equality is
@@ -5274,7 +5295,7 @@ fn dispatch(
                     ],
                 ));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.volatility_regime_score(atr, volatility, vix, threshold)` —
         // PYNE-parity weighted volatility score and regime bands; momentum
@@ -5326,7 +5347,7 @@ fn dispatch(
                     ],
                 ));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "Prev"))
         }
         // `ta.advanced_breakout_detector(price, volume, level, lookback,
         // volume_multiplier)` — PYNE-parity gap / close / volume breakout
@@ -5418,7 +5439,7 @@ fn dispatch(
                     ],
                 ));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.pullback_bounce_level(high, low, close, trend_direction,
         // lookback)` — PYNE-parity 38.2% Fibonacci retracement of the last
@@ -5477,7 +5498,7 @@ fn dispatch(
                     ],
                 ));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // ════════════════════════════════════════════════════════════════════
         // Slice 39a — PYNE extension batch 3 (the final 17 `ta.*` names in
@@ -5705,7 +5726,7 @@ fn dispatch(
                     ],
                 ));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.economic_impact_score(price_change, volatility, volume_change)`
         // — PYNE-parity weighted impact score in [0, 100].
@@ -5766,7 +5787,7 @@ fn dispatch(
                 };
                 return Ok(str_value(out));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "ThreeWindow"))
         }
         // `ta.gdp_growth_proxy(breadth, volume, momentum)` — PYNE-parity
         // growth estimate in [-2, 4] from breadth, volume change and momentum.
@@ -5799,7 +5820,7 @@ fn dispatch(
                 let gdp = (b_score * 1.5 + v_change / 100.0 + m_score).clamp(-2.0, 4.0);
                 return Ok(to_value(gdp));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "ThreeWindow"))
         }
         // `ta.inflation_proxy_indicator(usd, commodities, yields)` — PYNE-
         // parity pressure estimate in [-100, 100] from first/last changes.
@@ -5843,7 +5864,7 @@ fn dispatch(
                 let pressure = usd_change * 0.3 + comm_change * 0.4 + yields_change * 0.3;
                 return Ok(to_value((pressure * 10.0).clamp(-100.0, 100.0)));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "ThreeWindow"))
         }
         // `ta.intelligent_strategy_synthesizer(trend, momentum, volatility,
         // volume, market_condition, risk_profile)` — PYNE-parity meta-signal
@@ -5991,7 +6012,7 @@ fn dispatch(
                     ],
                 ));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "FourWindow"))
         }
         // `ta.momentum_divergence(price, momentum_fast, momentum_slow)` —
         // PYNE-parity last-two-sample divergence across two momentum legs.
@@ -6048,7 +6069,7 @@ fn dispatch(
                     ],
                 ));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "ThreeWindow"))
         }
         // `ta.multi_timeframe_signal(sig_short, sig_mid, sig_long, w_short,
         // w_mid, w_long)` — PYNE-parity weighted alignment across timeframes.
@@ -6219,7 +6240,7 @@ fn dispatch(
                     ],
                 ));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.volume_profile_high(price, volume)` — PYNE-parity POC price: the
         // price at the first strictly-highest numeric volume in the history.
@@ -6250,7 +6271,7 @@ fn dispatch(
                 }
                 return Ok(to_value(max_price));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.volume_profile_low(close, volume, period, levels)` — PYNE-parity
         // LVN price: lower edge of the lowest-volume bucket over `period`.
@@ -6327,7 +6348,7 @@ fn dispatch(
                 }
                 return Ok(to_value(min_price + min_idx as f64 * bucket_size));
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         // `ta.volume_weighted_momentum(series, volume, length)` — PYNE-parity
         // `sum(Δprice * volume) / sum(volume)`; short window or na price -> na,
@@ -6379,7 +6400,7 @@ fn dispatch(
                     Value::Float(0.0)
                 });
             }
-            unreachable!()
+            Err(state_mismatch(span, tag, "TwoWindow"))
         }
         other => Err(EvalError::at(
             span,
@@ -6856,8 +6877,16 @@ fn smoothed(
 /// fused IR op. Keep the NaN bookkeeping exact: `sum` stays NaN-free, the
 /// `nan` counter gates the output window.
 pub(crate) fn sma_step(st: &mut TaState, src: f64, len: usize) -> Value {
+    // NOTE: shared with the fused IR path and legacy.rs, which have no span
+    // in scope here; only reachable on a call-site key collision, so fail
+    // soft with na instead of aborting the host.
     let TaState::Sma { buf, sum, nan } = st else {
-        unreachable!()
+        debug_assert!(
+            false,
+            "internal: `sma_step` expected state `Sma`, found a different variant"
+        );
+        // release fallback: no span channel available here (legacy.rs / fused IR callers)
+        return Value::Na;
     };
     let evicted = push_window(buf, src, len);
     // Keep `sum` NaN-free: add/subtract only non-na samples; the `nan`
@@ -6883,8 +6912,15 @@ pub(crate) fn sma_step(st: &mut TaState, src: f64, len: usize) -> Value {
 /// Shared ta math step for EMA/RMA — used by both the generic dispatch and
 /// the fused IR op. `ema_like` selects alpha = 2/(len+1); otherwise alpha = 1/len.
 pub(crate) fn smoothed_step(st: &mut TaState, src: f64, len: usize, ema_like: bool) -> Value {
+    // No span in scope (shared with the fused IR path and legacy.rs); fail
+    // soft with na instead of aborting. See `sma_step`.
     let TaState::Smoothed { prev, seed } = st else {
-        unreachable!()
+        debug_assert!(
+            false,
+            "internal: `smoothed_step` expected state `Smoothed`, found a different variant"
+        );
+        // release fallback: no span channel available here (legacy.rs / fused IR callers)
+        return Value::Na;
     };
     let alpha = if ema_like {
         2.0 / (len as f64 + 1.0)
@@ -6903,8 +6939,15 @@ pub(crate) fn rsi_step(st: &mut TaState, src: f64, len: usize) -> Value {
         seed_gain,
         seed_loss,
     } = st
+    // No span in scope (shared with the fused IR path and legacy.rs); fail
+    // soft with na instead of aborting. See `sma_step`.
     else {
-        unreachable!()
+        debug_assert!(
+            false,
+            "internal: `rsi_step` expected state `Rsi`, found a different variant"
+        );
+        // release fallback: no span channel available here (legacy.rs / fused IR callers)
+        return Value::Na;
     };
     let Some(p) = *prev else {
         *prev = Some(src);
@@ -6943,8 +6986,15 @@ pub(crate) fn rsi_step(st: &mut TaState, src: f64, len: usize) -> Value {
 /// Shared ta math step for crossover/crossunder/cross. Returns the boolean
 /// result; same semantics as the generic dispatch arm.
 pub(crate) fn cross_step(st: &mut TaState, a: f64, b: f64, kind: CrossKind) -> bool {
+    // No span in scope (shared with the fused IR path and legacy.rs); soft
+    // `false` instead of aborting. See `sma_step`.
     let TaState::Cross { prev_a, prev_b } = st else {
-        unreachable!()
+        debug_assert!(
+            false,
+            "internal: `cross_step` expected state `Cross`, found a different variant"
+        );
+        // release fallback: no span channel available here (legacy.rs / fused IR callers)
+        return false;
     };
     let over = |pa: f64, pb: f64, a: f64, b: f64| pa <= pb && a > b;
     let under = |pa: f64, pb: f64, a: f64, b: f64| pa >= pb && a < b;
@@ -7297,7 +7347,16 @@ fn pivot_bars_arg(v: &Value, name: &str, span: Span, which: &str) -> Result<i64,
 /// `ta.sar` kernel — mirrors PYNE `_sar_inc_update` bar for bar. `h`/`l`
 /// NaN is a na bar. See the `Sar` variant docs for the state machine.
 #[allow(clippy::too_many_arguments)]
-fn sar_step(st: &mut TaState, h: f64, l: f64, start: f64, increment: f64, maximum: f64) -> Value {
+fn sar_step(
+    st: &mut TaState,
+    h: f64,
+    l: f64,
+    start: f64,
+    increment: f64,
+    maximum: f64,
+    span: Span,
+    tag: &str,
+) -> Result<Value, EvalError> {
     let TaState::Sar {
         started,
         emitted,
@@ -7311,11 +7370,11 @@ fn sar_step(st: &mut TaState, h: f64, l: f64, start: f64, increment: f64, maximu
         h2,
     } = st
     else {
-        unreachable!()
+        return Err(state_mismatch(span, tag, "Sar"));
     };
     if !*started {
         if h.is_nan() || l.is_nan() {
-            return Value::Na;
+            return Ok(Value::Na);
         }
         *sar = l;
         *ep = h;
@@ -7326,7 +7385,7 @@ fn sar_step(st: &mut TaState, h: f64, l: f64, start: f64, increment: f64, maximu
         *h1 = h;
         *h2 = h;
         *started = true;
-        return Value::Na;
+        return Ok(Value::Na);
     }
     if !*emitted {
         // PYNE quirk: an na sample on the second bar still emits the seed
@@ -7343,11 +7402,11 @@ fn sar_step(st: &mut TaState, h: f64, l: f64, start: f64, increment: f64, maximu
         *h2 = *h1;
         *h1 = emit_h;
         *emitted = true;
-        return to_value(*sar);
+        return Ok(to_value(*sar));
     }
     if h.is_nan() || l.is_nan() {
         // na bar: hold the previous sar; the clamp window is not rolled.
-        return to_value(*sar);
+        return Ok(to_value(*sar));
     }
     let prev = *sar;
     let mut s = prev + *af * (*ep - prev);
@@ -7389,7 +7448,7 @@ fn sar_step(st: &mut TaState, h: f64, l: f64, start: f64, increment: f64, maximu
     *ep = new_ep;
     *trend = new_trend;
     *af = new_af;
-    to_value(s)
+    Ok(to_value(s))
 }
 
 /// `ta.pivotlow` / `ta.pivothigh` confirmation kernel (PYNE
@@ -7398,7 +7457,13 @@ fn sar_step(st: &mut TaState, h: f64, l: f64, start: f64, increment: f64, maximu
 /// left neighbours strictly exceed/are-below it (ties allowed on the left)
 /// and the right neighbours strictly clear it (ties rejected on the right).
 /// na neighbours are skipped; a na center yields na.
-fn pivot_step(st: &mut TaState, sample: f64, is_high: bool) -> Value {
+fn pivot_step(
+    st: &mut TaState,
+    sample: f64,
+    is_high: bool,
+    span: Span,
+    tag: &str,
+) -> Result<Value, EvalError> {
     let TaState::Pivot {
         window,
         n,
@@ -7406,7 +7471,7 @@ fn pivot_step(st: &mut TaState, sample: f64, is_high: bool) -> Value {
         right,
     } = st
     else {
-        unreachable!()
+        return Err(state_mismatch(span, tag, "Pivot"));
     };
     window.push_back(sample);
     let (l, r) = (*left as i128, *right as i128);
@@ -7415,12 +7480,12 @@ fn pivot_step(st: &mut TaState, sample: f64, is_high: bool) -> Value {
     }
     *n += 1;
     if (*n as i128) <= l + r {
-        return Value::Na;
+        return Ok(Value::Na);
     }
     let center = *left as usize;
     let val = window[center];
     if val.is_nan() {
-        return Value::Na;
+        return Ok(Value::Na);
     }
     for (j, &other) in window.iter().enumerate() {
         if j == center || other.is_nan() {
@@ -7438,10 +7503,10 @@ fn pivot_step(st: &mut TaState, sample: f64, is_high: bool) -> Value {
             other <= val
         };
         if reject {
-            return Value::Na;
+            return Ok(Value::Na);
         }
     }
-    to_value(val)
+    Ok(to_value(val))
 }
 
 // ──────────────────────────── slice 4l helpers ────────────────────────────
@@ -7699,6 +7764,7 @@ fn adx_args(
 /// `source` argument); `(h, l, c)` feed the ATR (context OHLC for the
 /// reference 3-arg form, the passed series for the legacy 4-arg form).
 /// Returns `(middle, upper, lower)`; all three are NaN until the EMA seeds.
+#[allow(clippy::too_many_arguments)]
 fn kc_core(
     st: &mut TaState,
     ema_src: f64,
@@ -7707,7 +7773,9 @@ fn kc_core(
     c: f64,
     len: usize,
     mult: f64,
-) -> (f64, f64, f64) {
+    span: Span,
+    tag: &str,
+) -> Result<(f64, f64, f64), EvalError> {
     let TaState::Kc {
         ema,
         atr: atr_state,
@@ -7715,12 +7783,12 @@ fn kc_core(
         prev_c,
     } = st
     else {
-        unreachable!()
+        return Err(state_mismatch(span, tag, "Kc"));
     };
     let middle = ema.step(ema_src, len, 2.0 / (len as f64 + 1.0));
     let tr = tr_step(h, l, c, seen, prev_c);
     let atr = atr_state.step_skip_nan(tr, len, 1.0 / len as f64);
-    match middle {
+    Ok(match middle {
         None => (f64::NAN, f64::NAN, f64::NAN),
         Some(m) => {
             // PYNE: atr still warming up (None) → zero-width channel around
@@ -7731,7 +7799,7 @@ fn kc_core(
             };
             (m, m + width, m - width)
         }
-    }
+    })
 }
 
 /// Parse the KC argument list. Returns `(ema_src, atr_h, atr_l, atr_c, len, mult)`.
