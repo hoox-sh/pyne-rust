@@ -65,8 +65,8 @@
 
 use super::args::{p, parse_args, OptKind, ParamSpec};
 use super::chart_points::ChartPoint;
-use super::plots::handle_int;
-use super::{BarSession, Env, EvalError, Value};
+use super::drawing::{bound, ensure_session, id_value_spec, label_resolve as resolve};
+use super::{Env, EvalError, Value};
 use crate::eval::type_name;
 use crate::lexer::Span;
 use std::rc::Rc;
@@ -181,17 +181,6 @@ const SET_XY: &[ParamSpec] = &[
     p("x", OptKind::Any, true),
     p("y", OptKind::Any, true),
 ];
-
-fn id_value_spec(pname: &'static str) -> [ParamSpec; 2] {
-    [p("id", OptKind::Any, true), p(pname, OptKind::Any, true)]
-}
-
-fn ensure_session(env: &mut Env) -> std::rc::Rc<std::cell::RefCell<BarSession>> {
-    let rc = env
-        .session
-        .get_or_insert_with(|| std::rc::Rc::new(std::cell::RefCell::new(BarSession::default())));
-    std::rc::Rc::clone(rc)
-}
 
 /// PYNE `_snapshot_scalar`: a series argument stores its current scalar, a
 /// plain value passes through.
@@ -320,47 +309,6 @@ fn width_arg(
             ),
         )),
     }
-}
-
-/// Resolve the `id` argument to a live label index in the run's table.
-/// Unknown, out-of-range or already-deleted handles are errors (see module
-/// docs — PYNE silently no-ops; this engine errors).
-fn resolve(sess: &BarSession, v: &Value, fname: &str, span: Span) -> Result<usize, EvalError> {
-    let raw = handle_int(v).ok_or_else(|| {
-        EvalError::at(
-            span,
-            format!(
-                "`{fname}` expects a label handle (the int returned by `label.new`), got {}",
-                type_name(v)
-            ),
-        )
-    })?;
-    if raw < 0 || raw as usize >= sess.labels.len() {
-        return Err(EvalError::at(
-            span,
-            format!("`{fname}`: label handle {raw} was not created in this run"),
-        ));
-    }
-    let idx = raw as usize;
-    if sess.labels[idx].deleted {
-        return Err(EvalError::at(
-            span,
-            format!("`{fname}`: label {raw} has been deleted"),
-        ));
-    }
-    Ok(idx)
-}
-
-/// The value bound to parameter `name` — positional if present, else named.
-/// Required-ness was already enforced by [`parse_args`].
-fn bound<'a>(
-    args: &'a [Value],
-    named: &'a [(String, Value)],
-    pos: usize,
-    name: &str,
-) -> Option<&'a Value> {
-    args.get(pos)
-        .or_else(|| named.iter().find(|(n, _)| n == name).map(|(_, v)| v))
 }
 
 fn label_new(

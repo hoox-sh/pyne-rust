@@ -41,6 +41,7 @@
 //! in place (`updated_bar` records the bar of the last mutation).
 
 use super::args::{p, parse_args, OptKind, ParamSpec};
+use super::drawing::{bound, ensure_session, linefill_resolve as resolve};
 use super::plots::handle_int;
 use super::{BarSession, Env, EvalError, Value};
 use crate::eval::type_name;
@@ -75,13 +76,6 @@ const NEW: &[ParamSpec] = &[
 ];
 const ID_ONLY: &[ParamSpec] = &[p("id", OptKind::Any, true)];
 
-fn ensure_session(env: &mut Env) -> std::rc::Rc<std::cell::RefCell<BarSession>> {
-    let rc = env
-        .session
-        .get_or_insert_with(|| std::rc::Rc::new(std::cell::RefCell::new(BarSession::default())));
-    std::rc::Rc::clone(rc)
-}
-
 /// PYNE `_snapshot_scalar`: a series argument stores its current scalar, a
 /// plain value passes through.
 fn snapshot(v: Value) -> Value {
@@ -89,18 +83,6 @@ fn snapshot(v: Value) -> Value {
         Value::Series(s) => s.current_value(),
         other => other,
     }
-}
-
-/// The value bound to parameter `name` — positional if present, else named.
-/// Required-ness was already enforced by [`parse_args`].
-fn bound<'a>(
-    args: &'a [Value],
-    named: &'a [(String, Value)],
-    pos: usize,
-    name: &str,
-) -> Option<&'a Value> {
-    args.get(pos)
-        .or_else(|| named.iter().find(|(n, _)| n == name).map(|(_, v)| v))
 }
 
 /// Validate a `line1`/`line2` argument against the run's line table: it must
@@ -135,37 +117,6 @@ fn line_arg(
         ));
     }
     Ok(Value::Int(raw))
-}
-
-/// Resolve the `id` argument to a live linefill index in the run's table.
-/// Unknown, out-of-range or already-deleted handles are errors (see module
-/// docs — PYNE silently no-ops; this engine errors).
-fn resolve(sess: &BarSession, v: &Value, fname: &str, span: Span) -> Result<usize, EvalError> {
-    let raw = match v {
-        Value::Linefill(h) => *h,
-        other => {
-            return Err(EvalError::at(
-                span,
-                format!(
-                    "`{fname}` expects a linefill handle (the linefill returned by `linefill.new`), got {}",
-                    type_name(other)
-                ),
-            ))
-        }
-    };
-    if raw >= sess.linefills.len() {
-        return Err(EvalError::at(
-            span,
-            format!("`{fname}`: linefill handle {raw} was not created in this run"),
-        ));
-    }
-    if sess.linefills[raw].deleted {
-        return Err(EvalError::at(
-            span,
-            format!("`{fname}`: linefill {raw} has been deleted"),
-        ));
-    }
-    Ok(raw)
 }
 
 fn linefill_new(

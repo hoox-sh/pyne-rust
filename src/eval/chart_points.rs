@@ -43,6 +43,7 @@
 //! Records are values: there is no GC and no per-run table.
 
 use super::args::{p, parse_args, OptKind, ParamSpec};
+use super::drawing::bound;
 use super::{Env, EvalError, Value};
 use crate::eval::type_name;
 use crate::lexer::Span;
@@ -118,17 +119,6 @@ fn point_arg(v: Value, fname: &str, name: &str, span: Span) -> Result<Rc<ChartPo
             ),
         )),
     }
-}
-
-/// The value bound to parameter `name` — positional if present, else named.
-fn bound<'a>(
-    args: &'a [Value],
-    named: &'a [(String, Value)],
-    pos: usize,
-    name: &str,
-) -> Option<&'a Value> {
-    args.get(pos)
-        .or_else(|| named.iter().find(|(n, _)| n == name).map(|(_, v)| v))
 }
 
 fn make(time: Value, index: Value, price: Value) -> Value {

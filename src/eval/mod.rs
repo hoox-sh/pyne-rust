@@ -58,6 +58,7 @@ pub use rng::DEFAULT_RANDOM_SEED;
 mod alerts;
 mod boxes;
 pub(crate) mod chart_points;
+mod drawing;
 pub mod host;
 mod labels;
 pub(crate) mod legacy;

@@ -59,7 +59,8 @@
 //! mutation).
 
 use super::args::{p, parse_args, OptKind, ParamSpec};
-use super::{BarSession, Env, EvalError, Value};
+use super::drawing::{bound, ensure_session, id_value_spec, polyline_resolve as resolve};
+use super::{Env, EvalError, Value};
 use crate::eval::type_name;
 use crate::lexer::Span;
 
@@ -121,17 +122,6 @@ const NEW: &[ParamSpec] = &[
     p("line_style", OptKind::Str, false),
 ];
 const ID_ONLY: &[ParamSpec] = &[p("id", OptKind::Any, true)];
-
-fn id_value_spec(pname: &'static str) -> [ParamSpec; 2] {
-    [p("id", OptKind::Any, true), p(pname, OptKind::Any, true)]
-}
-
-fn ensure_session(env: &mut Env) -> std::rc::Rc<std::cell::RefCell<BarSession>> {
-    let rc = env
-        .session
-        .get_or_insert_with(|| std::rc::Rc::new(std::cell::RefCell::new(BarSession::default())));
-    std::rc::Rc::clone(rc)
-}
 
 /// PYNE `_snapshot_scalar`: a series argument stores its current scalar, a
 /// plain value passes through.
@@ -294,49 +284,6 @@ fn bool_arg(
             ),
         )),
     }
-}
-
-/// Resolve the `id` argument to a live polyline index in the run's table.
-/// Unknown, out-of-range or already-deleted handles are errors (see module
-/// docs — PYNE silently no-ops; this engine errors).
-fn resolve(sess: &BarSession, v: &Value, fname: &str, span: Span) -> Result<usize, EvalError> {
-    let raw = match v {
-        Value::Polyline(h) => *h,
-        other => {
-            return Err(EvalError::at(
-                span,
-                format!(
-                    "`{fname}` expects a polyline handle (the polyline returned by `polyline.new`), got {}",
-                    type_name(other)
-                ),
-            ))
-        }
-    };
-    if raw >= sess.polylines.len() {
-        return Err(EvalError::at(
-            span,
-            format!("`{fname}`: polyline handle {raw} was not created in this run"),
-        ));
-    }
-    if sess.polylines[raw].deleted {
-        return Err(EvalError::at(
-            span,
-            format!("`{fname}`: polyline {raw} has been deleted"),
-        ));
-    }
-    Ok(raw)
-}
-
-/// The value bound to parameter `name` — positional if present, else named.
-/// Required-ness was already enforced by [`parse_args`].
-fn bound<'a>(
-    args: &'a [Value],
-    named: &'a [(String, Value)],
-    pos: usize,
-    name: &str,
-) -> Option<&'a Value> {
-    args.get(pos)
-        .or_else(|| named.iter().find(|(n, _)| n == name).map(|(_, v)| v))
 }
 
 fn polyline_new(

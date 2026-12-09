@@ -42,7 +42,8 @@
 //!   other declarations return `na`.
 
 use super::args::{p, parse_args, OptKind, ParamSpec};
-use super::{BarSession, Env, EvalError, Value};
+use super::drawing::ensure_session;
+use super::{Env, EvalError, Value};
 use crate::lexer::Span;
 
 /// What produced the record.
@@ -312,13 +313,6 @@ fn script_declaration(
 }
 
 // ---------------------------------------------------------------- helpers
-
-fn ensure_session(env: &mut Env) -> std::rc::Rc<std::cell::RefCell<BarSession>> {
-    let rc = env
-        .session
-        .get_or_insert_with(|| std::rc::Rc::new(std::cell::RefCell::new(BarSession::default())));
-    std::rc::Rc::clone(rc)
-}
 
 /// A plot/hline handle passed via a tracked int scalar binding
 /// (`p = plot(close)`) reads as a series whose current slot is the handle.
