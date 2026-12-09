@@ -226,6 +226,19 @@ use super::{Env, EvalError, SiteKey, Value};
 use crate::lexer::Span;
 use std::collections::VecDeque;
 
+/// Spanned error for a `legacy.*` call whose per-call-site state slot holds a
+/// different [`LegacyState`] variant than the arm expects. Message shape
+/// mirrors `ta::state_mismatch` so embedders see one uniform internal-error
+/// wording across the interpreter. Only reachable via a key collision between
+/// two `legacy.*` call sites; surfacing it as an ordinary error lets the
+/// embedder report and continue instead of aborting.
+fn legacy_state_mismatch(span: Span, tag: &str, expected: &str) -> EvalError {
+    EvalError::at(
+        span,
+        format!("internal: `legacy.{tag}` expected state `{expected}`, found a different variant"),
+    )
+}
+
 /// The bare legacy indicator names (batches 1–6).
 pub(crate) const LEGACY_NAMES: &[&str] = &[
     "ao",
@@ -433,6 +446,9 @@ pub(crate) fn builtin_tag(name: &str) -> Option<&'static str> {
         "rsi_oversold_overbought" => "legacy.rsi_oversold_overbought",
         "signal_confluence" => "legacy.signal_confluence",
         "volatility_regime_score" => "legacy.volatility_regime_score",
+        // Every name in LEGACY_NAMES is asserted to resolve through this
+        // table by the `tag_table_matches_names` unit test; this arm fires
+        // only if the two are edited out of sync.
         _ => unreachable!("LEGACY_NAMES and the tag table must stay in sync"),
     })
 }
@@ -830,7 +846,7 @@ fn ao(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, 
         slow: slow_state,
     } = &mut *st
     else {
-        unreachable!("legacy.ao state must be Ao")
+        return Err(legacy_state_mismatch(span, "ao", "Ao"));
     };
     let fast_v = ta::sma_step(fast_state, hl2, fast);
     let slow_v = ta::sma_step(slow_state, hl2, slow);
@@ -854,7 +870,7 @@ fn apo(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value,
         slow: slow_state,
     } = &mut *st
     else {
-        unreachable!("legacy.apo state must be Apo")
+        return Err(legacy_state_mismatch(span, "apo", "Apo"));
     };
     let fast_v = ta::smoothed_step(fast_state, src, fast, true);
     let slow_v = ta::smoothed_step(slow_state, src, slow, true);
@@ -875,7 +891,7 @@ fn aroon(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Valu
         lows: VecDeque::new(),
     });
     let LegacyState::Aroon { highs, lows } = &mut *st else {
-        unreachable!("legacy.aroon state must be Aroon")
+        return Err(legacy_state_mismatch(span, "aroon", "Aroon"));
     };
     push_window(highs, high, window);
     push_window(lows, low, window);
@@ -920,7 +936,7 @@ fn bb_pct(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Val
         buf: VecDeque::new(),
     });
     let LegacyState::BbPct { buf } = &mut *st else {
-        unreachable!("legacy.bb_pct state must be BbPct")
+        return Err(legacy_state_mismatch(span, "bb_pct", "BbPct"));
     };
     push_window(buf, close, len);
     if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
@@ -950,7 +966,7 @@ fn cmo(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value,
         buf: VecDeque::new(),
     });
     let LegacyState::Cmo { buf } = &mut *st else {
-        unreachable!("legacy.cmo state must be Cmo")
+        return Err(legacy_state_mismatch(span, "cmo", "Cmo"));
     };
     push_window(buf, src, window);
     if buf.len() < window || buf.iter().any(|v| v.is_nan()) {
@@ -984,7 +1000,7 @@ fn dev(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value,
         buf: VecDeque::new(),
     });
     let LegacyState::Dev { buf } = &mut *st else {
-        unreachable!("legacy.dev state must be Dev")
+        return Err(legacy_state_mismatch(span, "dev", "Dev"));
     };
     push_window(buf, src, len);
     if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
@@ -1012,7 +1028,7 @@ fn dpo(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value,
         buf: VecDeque::new(),
     });
     let LegacyState::Dpo { buf } = &mut *st else {
-        unreachable!("legacy.dpo state must be Dpo")
+        return Err(legacy_state_mismatch(span, "dpo", "Dpo"));
     };
     push_window(buf, close, cap);
     if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
@@ -1056,7 +1072,7 @@ fn emv(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value,
         window,
     } = &mut *st
     else {
-        unreachable!("legacy.emv state must be Emv")
+        return Err(legacy_state_mismatch(span, "emv", "Emv"));
     };
     let box_height = high - low;
     let sample = match (*prev_h, *prev_l) {
@@ -1113,7 +1129,7 @@ fn stochrsi(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<V
         ring: VecDeque::new(),
     });
     let LegacyState::StochRsi { rsi, ring } = &mut *st else {
-        unreachable!("legacy.stochrsi state must be StochRsi")
+        return Err(legacy_state_mismatch(span, "stochrsi", "StochRsi"));
     };
     let rsi_f = match ta::rsi_step(rsi, close, rsi_len) {
         Value::Float(f) => f,
@@ -1160,7 +1176,7 @@ fn uo(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value, 
         window: VecDeque::new(),
     });
     let LegacyState::Uo { prev_close, window } = &mut *st else {
-        unreachable!("legacy.uo state must be Uo")
+        return Err(legacy_state_mismatch(span, "uo", "Uo"));
     };
     let pair = match *prev_close {
         Some(pc) if !pc.is_nan() && !high.is_nan() && !low.is_nan() && !close.is_nan() => {
@@ -1221,7 +1237,7 @@ fn kst(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value,
         buf: VecDeque::new(),
     });
     let LegacyState::Kst { buf } = &mut *st else {
-        unreachable!("legacy.kst state must be Kst")
+        return Err(legacy_state_mismatch(span, "kst", "Kst"));
     };
     push_window(buf, close, keep);
     if buf.len() < keep || close.is_nan() {
@@ -1288,7 +1304,7 @@ fn klinger(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Va
         slow,
     } = &mut *st
     else {
-        unreachable!("legacy.klinger state must be Klinger")
+        return Err(legacy_state_mismatch(span, "klinger", "Klinger"));
     };
     let hlc = (high + low + close) / 3.0;
     let dm = high - low;
@@ -1338,7 +1354,7 @@ fn donchian(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<V
         lows: VecDeque::new(),
     });
     let LegacyState::Donchian { highs, lows } = &mut *st else {
-        unreachable!("legacy.donchian state must be Donchian")
+        return Err(legacy_state_mismatch(span, "donchian", "Donchian"));
     };
     push_window(highs, high, len);
     push_window(lows, low, len);
@@ -1376,7 +1392,7 @@ fn ichimoku(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<V
         lows: VecDeque::new(),
     });
     let LegacyState::Ichimoku { highs, lows } = &mut *st else {
-        unreachable!("legacy.ichimoku state must be Ichimoku")
+        return Err(legacy_state_mismatch(span, "ichimoku", "Ichimoku"));
     };
     push_window(highs, high, keep);
     push_window(lows, low, keep);
@@ -1448,7 +1464,7 @@ fn cmf(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value,
         window: VecDeque::new(),
     });
     let LegacyState::Cmf { window } = &mut *st else {
-        unreachable!("legacy.cmf state must be Cmf")
+        return Err(legacy_state_mismatch(span, "cmf", "Cmf"));
     };
     push_pair_window(window, (clv * vol, vol), period);
     let mut mf_sum = 0.0;
@@ -1509,7 +1525,7 @@ fn garman_klass(
         window: VecDeque::new(),
     });
     let LegacyState::GarmanKlass { window } = &mut *st else {
-        unreachable!("legacy.garman_klass state must be GarmanKlass")
+        return Err(legacy_state_mismatch(span, "garman_klass", "GarmanKlass"));
     };
     if let Some(x) = sample {
         push_window(window, x, len);
@@ -1548,7 +1564,7 @@ fn parkinson(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<
         window: VecDeque::new(),
     });
     let LegacyState::Parkinson { window } = &mut *st else {
-        unreachable!("legacy.parkinson state must be Parkinson")
+        return Err(legacy_state_mismatch(span, "parkinson", "Parkinson"));
     };
     if let Some(x) = sample {
         push_window(window, x, len);
@@ -1583,7 +1599,11 @@ fn atr_normalized(
         atr: new_smoothed(),
     });
     let LegacyState::AtrNormalized { atr } = &mut *st else {
-        unreachable!("legacy.atr_normalized state must be AtrNormalized")
+        return Err(legacy_state_mismatch(
+            span,
+            "atr_normalized",
+            "AtrNormalized",
+        ));
     };
     let atr_v = ta::smoothed_step(atr, tr, len, false);
     if close.is_nan() || close == 0.0 {
@@ -1619,7 +1639,7 @@ fn sma_weighted(
         buf: VecDeque::new(),
     });
     let LegacyState::SmaWeighted { buf } = &mut *st else {
-        unreachable!("legacy.sma_weighted state must be SmaWeighted")
+        return Err(legacy_state_mismatch(span, "sma_weighted", "SmaWeighted"));
     };
     push_window(buf, src, len);
     if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
@@ -1656,7 +1676,7 @@ fn beta(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Value
         b: VecDeque::new(),
     });
     let LegacyState::Beta { a: wa, b: wb } = &mut *st else {
-        unreachable!("legacy.beta state must be Beta")
+        return Err(legacy_state_mismatch(span, "beta", "Beta"));
     };
     push_window(wa, a, len);
     push_window(wb, b, len);
@@ -1695,7 +1715,7 @@ fn r_squared(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<
         b: VecDeque::new(),
     });
     let LegacyState::RSquared { a: wa, b: wb } = &mut *st else {
-        unreachable!("legacy.r_squared state must be RSquared")
+        return Err(legacy_state_mismatch(span, "r_squared", "RSquared"));
     };
     push_window(wa, a, len);
     push_window(wb, b, len);
@@ -1733,7 +1753,7 @@ fn kurtosis(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<V
         buf: VecDeque::new(),
     });
     let LegacyState::Kurtosis { buf } = &mut *st else {
-        unreachable!("legacy.kurtosis state must be Kurtosis")
+        return Err(legacy_state_mismatch(span, "kurtosis", "Kurtosis"));
     };
     push_window(buf, src, len);
     if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
@@ -1764,7 +1784,7 @@ fn skewness(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<V
         buf: VecDeque::new(),
     });
     let LegacyState::Skewness { buf } = &mut *st else {
-        unreachable!("legacy.skewness state must be Skewness")
+        return Err(legacy_state_mismatch(span, "skewness", "Skewness"));
     };
     push_window(buf, src, len);
     if buf.len() < len || buf.iter().any(|v| v.is_nan()) {
@@ -1851,7 +1871,7 @@ fn stoch_smooth(
         d: new_sma(),
     });
     let LegacyState::StochSmooth { highs, lows, k, d } = &mut *st else {
-        unreachable!("legacy.stoch_smooth state must be StochSmooth")
+        return Err(legacy_state_mismatch(span, "stoch_smooth", "StochSmooth"));
     };
     push_window(highs, high, period);
     push_window(lows, low, period);
@@ -1912,7 +1932,11 @@ fn rsi_divergence(
         track: PivotTrack::default(),
     });
     let LegacyState::RsiDivergence { rsi, track } = &mut *st else {
-        unreachable!("legacy.rsi_divergence state must be RsiDivergence")
+        return Err(legacy_state_mismatch(
+            span,
+            "rsi_divergence",
+            "RsiDivergence",
+        ));
     };
     let osc = match ta::rsi_step(rsi, src, rsi_len) {
         Value::Float(f) => f,
@@ -1958,7 +1982,11 @@ fn momentum_divergence(
         track: PivotTrack::default(),
     });
     let LegacyState::MomentumDivergence { src_ring, track } = &mut *st else {
-        unreachable!("legacy.momentum_divergence state must be MomentumDivergence")
+        return Err(legacy_state_mismatch(
+            span,
+            "momentum_divergence",
+            "MomentumDivergence",
+        ));
     };
     push_window(src_ring, src, mom_len + 1);
     let osc = if src_ring.len() > mom_len {
@@ -2033,7 +2061,7 @@ fn fractal(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Va
         track: PivotTrack::default(),
     });
     let LegacyState::Fractal { track } = &mut *st else {
-        unreachable!("legacy.fractal state must be Fractal")
+        return Err(legacy_state_mismatch(span, "fractal", "Fractal"));
     };
     push_triple(&mut track.ring, (high, low, 0.0), need);
     if track.ring.len() < need {
@@ -2072,7 +2100,7 @@ fn zigzag(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Val
         last: f64::NAN,
     });
     let LegacyState::Zigzag { dir, extreme, last } = &mut *st else {
-        unreachable!("legacy.zigzag state must be Zigzag")
+        return Err(legacy_state_mismatch(span, "zigzag", "Zigzag"));
     };
     if close.is_nan() {
         return Ok(Value::Na);
@@ -2117,7 +2145,7 @@ fn engulfing(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<
         prev_close,
     } = &mut *st
     else {
-        unreachable!("legacy.engulfing state must be Engulfing")
+        return Err(legacy_state_mismatch(span, "engulfing", "Engulfing"));
     };
     if open.is_nan() || close.is_nan() {
         return Ok(Value::Na);
@@ -2189,7 +2217,11 @@ fn inside_bar_pattern(
         prev_low,
     } = &mut *st
     else {
-        unreachable!("legacy.inside_bar_pattern state must be InsideBar")
+        return Err(legacy_state_mismatch(
+            span,
+            "inside_bar_pattern",
+            "InsideBar",
+        ));
     };
     if high.is_nan() || low.is_nan() {
         return Ok(Value::Na);
@@ -2241,7 +2273,11 @@ fn double_top_bottom(
         track: PivotTrack::default(),
     });
     let LegacyState::DoubleTopBottom { track } = &mut *st else {
-        unreachable!("legacy.double_top_bottom state must be DoubleTopBottom")
+        return Err(legacy_state_mismatch(
+            span,
+            "double_top_bottom",
+            "DoubleTopBottom",
+        ));
     };
     push_triple(&mut track.ring, (high, low, 0.0), need);
     if track.ring.len() < need {
@@ -2294,7 +2330,7 @@ fn gap_detector(
         prev_low,
     } = &mut *st
     else {
-        unreachable!("legacy.gap_detector state must be GapDetector")
+        return Err(legacy_state_mismatch(span, "gap_detector", "GapDetector"));
     };
     if high.is_nan() || low.is_nan() {
         return Ok(Value::Na);
@@ -2335,7 +2371,11 @@ fn cumulative_delta(
     let volume = context_value(env, "volume");
     let mut st = env.legacy_state(key, || LegacyState::CumulativeDelta { cum: 0.0 });
     let LegacyState::CumulativeDelta { cum } = &mut *st else {
-        unreachable!("legacy.cumulative_delta state must be CumulativeDelta")
+        return Err(legacy_state_mismatch(
+            span,
+            "cumulative_delta",
+            "CumulativeDelta",
+        ));
     };
     if high.is_nan() || low.is_nan() || close.is_nan() || volume.is_nan() {
         return Ok(Value::Na);
@@ -2374,7 +2414,7 @@ fn atr_stop(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<V
         atr: new_smoothed(),
     });
     let LegacyState::AtrStop { atr } = &mut *st else {
-        unreachable!("legacy.atr_stop state must be AtrStop")
+        return Err(legacy_state_mismatch(span, "atr_stop", "AtrStop"));
     };
     let atr_v = ta::smoothed_step(atr, tr, period, false);
     match atr_v {
@@ -2432,7 +2472,7 @@ fn fixnan(args: &[Value], span: Span, env: &mut Env, key: SiteKey) -> Result<Val
     };
     let mut st = env.legacy_state(key, || LegacyState::FixNan { last: None });
     let LegacyState::FixNan { last } = &mut *st else {
-        unreachable!("legacy.fixnan state must be FixNan")
+        return Err(legacy_state_mismatch(span, "fixnan", "FixNan"));
     };
     match raw {
         Value::Na => Ok(last.clone().unwrap_or(Value::Na)),
@@ -2543,7 +2583,11 @@ fn liquidity_score(
         spread: spread_window,
     } = &mut *st
     else {
-        unreachable!("legacy.liquidity_score state must be LiquidityScore")
+        return Err(legacy_state_mismatch(
+            span,
+            "liquidity_score",
+            "LiquidityScore",
+        ));
     };
     push_window(vol_window, volume, period);
     push_window(vola_window, volatility, period);
@@ -2583,7 +2627,11 @@ fn volume_momentum(
         window: VecDeque::new(),
     });
     let LegacyState::VolumeMomentum { window } = &mut *st else {
-        unreachable!("legacy.volume_momentum state must be VolumeMomentum")
+        return Err(legacy_state_mismatch(
+            span,
+            "volume_momentum",
+            "VolumeMomentum",
+        ));
     };
     if !volume.is_nan() {
         push_window(window, volume, period + 1);
@@ -2631,7 +2679,11 @@ fn momentum_filter(
         volume: vol_window,
     } = &mut *st
     else {
-        unreachable!("legacy.momentum_filter state must be MomentumFilter")
+        return Err(legacy_state_mismatch(
+            span,
+            "momentum_filter",
+            "MomentumFilter",
+        ));
     };
     push_window(mom_window, momentum, period);
     push_window(vol_window, volume, period);
@@ -2726,7 +2778,11 @@ fn order_flow_imbalance(
         volume: v_window,
     } = &mut *st
     else {
-        unreachable!("legacy.order_flow_imbalance state must be OrderFlowImbalance")
+        return Err(legacy_state_mismatch(
+            span,
+            "order_flow_imbalance",
+            "OrderFlowImbalance",
+        ));
     };
     push_window(h_window, high, period);
     push_window(l_window, low, period);
@@ -2830,7 +2886,11 @@ fn mean_reversion_score(
     }
     let mut st = env.legacy_state(key, || LegacyState::MeanReversionScore { seen: 0 });
     let LegacyState::MeanReversionScore { seen } = &mut *st else {
-        unreachable!("legacy.mean_reversion_score state must be MeanReversionScore")
+        return Err(legacy_state_mismatch(
+            span,
+            "mean_reversion_score",
+            "MeanReversionScore",
+        ));
     };
     *seen += 1;
     if *seen < period {
@@ -2910,7 +2970,11 @@ fn acceleration_factor(
         window: VecDeque::new(),
     });
     let LegacyState::AccelerationFactor { window } = &mut *st else {
-        unreachable!("legacy.acceleration_factor state must be AccelerationFactor")
+        return Err(legacy_state_mismatch(
+            span,
+            "acceleration_factor",
+            "AccelerationFactor",
+        ));
     };
     push_window(window, momentum, period + 1);
     if window.len() < period + 1 {
@@ -3018,7 +3082,11 @@ fn pullback_bounce_level(
         lows: VecDeque::new(),
     });
     let LegacyState::PullbackBounce { highs, lows } = &mut *st else {
-        unreachable!("legacy.pullback_bounce_level state must be PullbackBounce")
+        return Err(legacy_state_mismatch(
+            span,
+            "pullback_bounce_level",
+            "PullbackBounce",
+        ));
     };
     let high_hist = hist_or_array(&args[0], highs);
     let low_hist = hist_or_array(&args[1], lows);
@@ -3111,7 +3179,11 @@ fn spread_analysis(
         ask: VecDeque::new(),
     });
     let LegacyState::SpreadAnalysis { bid, ask } = &mut *st else {
-        unreachable!("legacy.spread_analysis state must be SpreadAnalysis")
+        return Err(legacy_state_mismatch(
+            span,
+            "spread_analysis",
+            "SpreadAnalysis",
+        ));
     };
     let bid_hist = hist_or_array(&args[0], bid);
     let ask_hist = hist_or_array(&args[1], ask);
@@ -3220,7 +3292,11 @@ fn volume_profile_high(
         volume: VecDeque::new(),
     });
     let LegacyState::VolumeProfileHigh { price, volume } = &mut *st else {
-        unreachable!("legacy.volume_profile_high state must be VolumeProfileHigh")
+        return Err(legacy_state_mismatch(
+            span,
+            "volume_profile_high",
+            "VolumeProfileHigh",
+        ));
     };
     let prices = hist_or_array(&args[0], price);
     let volumes = hist_or_array(&args[1], volume);
@@ -3261,7 +3337,11 @@ fn volume_profile_low(
         volume: VecDeque::new(),
     });
     let LegacyState::VolumeProfileLow { close, volume } = &mut *st else {
-        unreachable!("legacy.volume_profile_low state must be VolumeProfileLow")
+        return Err(legacy_state_mismatch(
+            span,
+            "volume_profile_low",
+            "VolumeProfileLow",
+        ));
     };
     let closes = hist_or_array(&args[0], close);
     let volumes = hist_or_array(&args[1], volume);
@@ -3374,7 +3454,11 @@ fn divergence_detector(
         indicator: VecDeque::new(),
     });
     let LegacyState::DivergenceDetector { price, indicator } = &mut *st else {
-        unreachable!("legacy.divergence_detector state must be DivergenceDetector")
+        return Err(legacy_state_mismatch(
+            span,
+            "divergence_detector",
+            "DivergenceDetector",
+        ));
     };
     let prices = hist_or_array(&args[0], price);
     let indicators = hist_or_array(&args[1], indicator);
@@ -3432,7 +3516,11 @@ fn ema_cross_signal(
         count,
     } = &mut *st
     else {
-        unreachable!("legacy.ema_cross_signal state must be EmaCrossSignal")
+        return Err(legacy_state_mismatch(
+            span,
+            "ema_cross_signal",
+            "EmaCrossSignal",
+        ));
     };
     *count += 1;
     let neutral = || mixed_array(vec![str_value("neutral"), to_value(0.0), Value::Int(0)]);
@@ -3551,7 +3639,11 @@ fn volume_weighted_momentum(
         volume: VecDeque::new(),
     });
     let LegacyState::VolumeWeightedMomentum { price, volume } = &mut *st else {
-        unreachable!("legacy.volume_weighted_momentum state must be VolumeWeightedMomentum")
+        return Err(legacy_state_mismatch(
+            span,
+            "volume_weighted_momentum",
+            "VolumeWeightedMomentum",
+        ));
     };
     push_window(price, ta::src_val(&args[0]), n + 1);
     push_window(volume, ta::src_val(&args[1]), n);
@@ -3612,7 +3704,7 @@ fn volume_thrust(
         closes: VecDeque::new(),
     });
     let LegacyState::VolumeThrust { closes } = &mut *st else {
-        unreachable!("legacy.volume_thrust state must be VolumeThrust")
+        return Err(legacy_state_mismatch(span, "volume_thrust", "VolumeThrust"));
     };
     push_window(closes, close, 2);
     let current = closes[closes.len() - 1];
@@ -3711,7 +3803,11 @@ fn advanced_breakout_detector(
         volume: VecDeque::new(),
     });
     let LegacyState::AdvancedBreakout { price, volume } = &mut *st else {
-        unreachable!("legacy.advanced_breakout_detector state must be AdvancedBreakout")
+        return Err(legacy_state_mismatch(
+            span,
+            "advanced_breakout_detector",
+            "AdvancedBreakout",
+        ));
     };
     let price_hist = hist_or_array(&args[0], price);
     let volume_hist = hist_or_array(&args[1], volume);
@@ -3934,7 +4030,11 @@ fn employment_cycle_indicator(
         unemployment,
     } = &mut *st
     else {
-        unreachable!("legacy.employment_cycle_indicator state must be EmploymentCycle")
+        return Err(legacy_state_mismatch(
+            span,
+            "employment_cycle_indicator",
+            "EmploymentCycle",
+        ));
     };
     let cyclical = hist_or_array(&args[0], cyclical);
     let defensive = hist_or_array(&args[1], defensive);
@@ -3999,7 +4099,11 @@ fn gdp_growth_proxy(
         momentum,
     } = &mut *st
     else {
-        unreachable!("legacy.gdp_growth_proxy state must be GdpGrowthProxy")
+        return Err(legacy_state_mismatch(
+            span,
+            "gdp_growth_proxy",
+            "GdpGrowthProxy",
+        ));
     };
     let breadth = hist_or_array(&args[0], breadth);
     let volume = hist_or_array(&args[1], volume);
@@ -4054,7 +4158,11 @@ fn inflation_proxy_indicator(
         yields,
     } = &mut *st
     else {
-        unreachable!("legacy.inflation_proxy_indicator state must be InflationProxy")
+        return Err(legacy_state_mismatch(
+            span,
+            "inflation_proxy_indicator",
+            "InflationProxy",
+        ));
     };
     let usd = hist_or_array(&args[0], usd);
     let commodities = hist_or_array(&args[1], commodities);
@@ -4127,7 +4235,11 @@ fn intelligent_strategy_synthesizer(
         volume,
     } = &mut *st
     else {
-        unreachable!("legacy.intelligent_strategy_synthesizer state must be StrategySynthesizer")
+        return Err(legacy_state_mismatch(
+            span,
+            "intelligent_strategy_synthesizer",
+            "StrategySynthesizer",
+        ));
     };
     let trend = numeric_only(&hist_or_array(&args[0], trend));
     let momentum = numeric_only(&hist_or_array(&args[1], momentum));
@@ -4272,7 +4384,11 @@ fn market_structure_pivot(
         lows: VecDeque::new(),
     });
     let LegacyState::MarketStructurePivot { highs, lows } = &mut *st else {
-        unreachable!("legacy.market_structure_pivot state must be MarketStructurePivot")
+        return Err(legacy_state_mismatch(
+            span,
+            "market_structure_pivot",
+            "MarketStructurePivot",
+        ));
     };
     let high_hist = hist_or_array(&args[0], highs);
     let low_hist = hist_or_array(&args[1], lows);
@@ -4646,7 +4762,11 @@ fn volatility_regime_score(
         prev_atr: None,
     });
     let LegacyState::VolatilityRegimeScore { prev_atr } = &mut *st else {
-        unreachable!("legacy.volatility_regime_score state must be VolatilityRegimeScore")
+        return Err(legacy_state_mismatch(
+            span,
+            "volatility_regime_score",
+            "VolatilityRegimeScore",
+        ));
     };
     let momentum = match *prev_atr {
         Some(previous) if !previous.is_nan() => {
@@ -5094,6 +5214,11 @@ fn number_arg(
 mod tests {
     use super::{builtin_tag, LEGACY_NAMES};
 
+    /// Pins the `builtin_tag` tag table against `LEGACY_NAMES`: every name
+    /// the engine reports as a legacy builtin must resolve through the
+    /// table. If the two drift, this fails — which is what makes the
+    /// sync guard in `builtin_tag` an unreachable path in practice
+    /// rather than a silent gap.
     #[test]
     fn tag_table_matches_names() {
         assert_eq!(LEGACY_NAMES.len(), 97);
@@ -5198,7 +5323,10 @@ mod tests {
                     "rsi_oversold_overbought" => "legacy.rsi_oversold_overbought",
                     "signal_confluence" => "legacy.signal_confluence",
                     "volatility_regime_score" => "legacy.volatility_regime_score",
-                    _ => unreachable!(),
+                    // This test is the check that keeps the sync guard in
+                    // `builtin_tag` honest: any drift between LEGACY_NAMES
+                    // and the tag table fails here.
+                    other => panic!("LEGACY_NAMES entry {other:?} missing from tag table"),
                 })
             );
         }
