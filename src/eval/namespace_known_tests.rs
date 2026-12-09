@@ -159,7 +159,10 @@ fn known_agrees_with_resolver_for_every_accepted_member() {
         );
     }
     eprintln!("equivalence: {total} (namespace, member) pairs checked against resolvers");
-    assert!(total >= 400, "expected at least 400 pairs, got {total}");
+    assert_eq!(
+        total, 791,
+        "namespace table size changed: expected 791 pairs, got {total} — if this is intentional, update the expected count and add an anchor for the changed namespace"
+    );
 }
 
 #[test]
@@ -209,6 +212,7 @@ fn anchor_members_stay_accepted() {
         ("color", "rgb"),
         ("syminfo", "ticker"),
         ("size", "normal"),
+        ("display", "status_line"),
         ("position", "top_left"),
         ("request", "security"),
         ("line", "new"),
