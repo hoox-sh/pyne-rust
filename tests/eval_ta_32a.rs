@@ -32,6 +32,9 @@ use pyne::eval::{eval_bars, Bar, EvalError, Value};
 use pyne::ir::eval_bars_ir;
 use pyne::parser::parse;
 
+mod common;
+use common::num;
+
 fn bars_sym() -> Vec<Bar> {
     let closes = [10.0f64, 20.0, 30.0, 40.0, 35.0, 15.0, 25.0, 30.0];
     let vols = [100.0f64, 200.0, 300.0, 400.0, 500.0, 600.0, 700.0, 800.0];
@@ -106,14 +109,6 @@ fn run_ir_bars(src: &str, bars: &[Bar]) -> Vec<Value> {
     eval_bars_ir(&script, bars)
         .unwrap_or_else(|e| panic!("ir eval failed for {src:?}: {e}"))
         .values
-}
-
-fn num(v: &Value) -> Option<f64> {
-    match v {
-        Value::Float(f) => Some(*f),
-        Value::Int(i) => Some(*i as f64),
-        _ => None,
-    }
 }
 
 /// na-aware equality, recursing into Pine tuples (arrays).

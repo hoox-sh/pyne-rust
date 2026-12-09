@@ -20,6 +20,9 @@ use pyne::eval::{eval_bars, Bar, EvalError, Value};
 use pyne::ir::eval_bars_ir;
 use pyne::parser::parse;
 
+mod common;
+use common::num;
+
 fn bars8() -> Vec<Bar> {
     let closes = [10.0f64, 20.0, 30.0, 40.0, 35.0, 15.0, 25.0, 30.0];
     closes
@@ -118,14 +121,6 @@ fn run_ir(src: &str) -> Vec<Value> {
 fn run_err(src: &str) -> EvalError {
     let script = parse(src).unwrap();
     eval_bars(&script, &bars8()).unwrap_err()
-}
-
-fn num(v: &Value) -> Option<f64> {
-    match v {
-        Value::Float(f) => Some(*f),
-        Value::Int(i) => Some(*i as f64),
-        _ => None,
-    }
 }
 
 fn val_eq(a: &Value, b: &Value) -> bool {

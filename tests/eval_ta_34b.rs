@@ -37,6 +37,9 @@ use pyne::eval::{eval_bars, Bar, Value};
 use pyne::ir::eval_bars_ir;
 use pyne::parser::parse;
 
+mod common;
+use common::num;
+
 fn make(rows: &[(f64, f64, f64, f64)], volume: f64) -> Vec<Bar> {
     rows.iter()
         .enumerate()
@@ -234,14 +237,6 @@ fn run_ir_bars(src: &str, bars: &[Bar]) -> Vec<Value> {
     eval_bars_ir(&script, bars)
         .unwrap_or_else(|e| panic!("ir eval failed for {src:?}: {e}"))
         .values
-}
-
-fn num(v: &Value) -> Option<f64> {
-    match v {
-        Value::Float(f) => Some(*f),
-        Value::Int(i) => Some(*i as f64),
-        _ => None,
-    }
 }
 
 /// na-aware equality, recursing into Pine tuples (arrays).

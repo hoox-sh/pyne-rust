@@ -23,6 +23,9 @@
 use pyne::eval::{eval_bars, eval_bars_full, Bar, EvalError, Value};
 use pyne::parser::parse;
 
+mod common;
+use common::num;
+
 fn bars() -> Vec<Bar> {
     let closes = [10.0f64, 20.0, 30.0, 40.0, 35.0, 15.0, 25.0, 30.0];
     closes
@@ -60,14 +63,6 @@ fn run_bars(src: &str, bars: &[Bar]) -> Vec<Value> {
 fn run_err(src: &str) -> EvalError {
     let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
     eval_bars(&script, &bars()).unwrap_err()
-}
-
-fn num(v: &Value) -> Option<f64> {
-    match v {
-        Value::Float(f) => Some(*f),
-        Value::Int(i) => Some(*i as f64),
-        _ => None,
-    }
 }
 
 fn assert_series(actual: &[Value], expected: &[&str]) {

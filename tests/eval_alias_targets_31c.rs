@@ -101,6 +101,9 @@ fn val_eq(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// Superset of `common::num`: also unwraps `Value::Series` to its current slot.
+/// `assert_series`/`assert_array` below pass eval outputs here, so the `Series`
+/// arm is load-bearing — do not fold into the shared helper without changing them.
 fn num(v: &Value) -> Option<f64> {
     match v {
         Value::Float(f) => Some(*f),
