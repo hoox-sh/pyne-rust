@@ -7,6 +7,8 @@ use pyne::eval::{eval_bars_full, Bar, EvalOutput, Value};
 use pyne::ir::eval_bars_ir;
 use pyne::parser::parse;
 
+mod common;
+
 fn bars() -> Vec<Bar> {
     // open=100+10i, high=open+5, low=open-5, close=open+2
     (0..6)
@@ -25,8 +27,7 @@ fn bars() -> Vec<Bar> {
 }
 
 fn run(src: &str) -> EvalOutput {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
-    eval_bars_full(&script, &bars()).unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"))
+    common::eval_output(src, &bars())
 }
 
 fn run_err(src: &str) -> String {
