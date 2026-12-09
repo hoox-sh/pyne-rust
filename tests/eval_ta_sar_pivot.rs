@@ -79,12 +79,12 @@ fn bars_with_deltas(closes: &[f64], delta: f64) -> Vec<Bar> {
 }
 
 fn run(src: &str) -> Vec<Value> {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
     eval_bars(&script, &bars()).unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"))
 }
 
 fn run_on(src: &str, b: &[Bar]) -> Vec<Value> {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
     eval_bars(&script, b).unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"))
 }
 

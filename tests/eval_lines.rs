@@ -35,7 +35,7 @@ fn expect_err(src: &str, needle: &str) {
 
 /// Run a script through both engines and return both outcomes.
 fn both(src: &str) -> (pyne::eval::EvalOutput, pyne::eval::EvalOutput) {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
     let a = eval_bars_full(&script, &bars())
         .unwrap_or_else(|e| panic!("interp failed for {src:?}: {e}"));
     let b = eval_bars_ir(&script, &bars()).unwrap_or_else(|e| panic!("ir failed for {src:?}: {e}"));

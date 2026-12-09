@@ -36,7 +36,7 @@ fn run_err(src: &str) -> pyne::eval::EvalError {
 }
 
 fn run_ir(src: &str) -> pyne::eval::EvalOutput {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
     eval_bars_ir(&script, &bars()).unwrap_or_else(|e| panic!("IR eval failed for {src:?}: {e}"))
 }
 

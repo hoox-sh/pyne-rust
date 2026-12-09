@@ -42,19 +42,19 @@ fn bars_at(times: &[i64]) -> Vec<Bar> {
 }
 
 fn run(src: &str) -> Vec<Value> {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
     eval_bars(&script, &bars_at(&[APR_01]))
         .unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"))
 }
 
 fn run_tf(src: &str, timeframe: &str) -> Vec<Value> {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
     eval_bars_with_timeframe(&script, &bars_at(&[APR_01]), timeframe)
         .unwrap_or_else(|e| panic!("eval failed for {src:?} @{timeframe}: {e}"))
 }
 
 fn run_bars(src: &str, times: &[i64]) -> Vec<Value> {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
     eval_bars(&script, &bars_at(times)).unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"))
 }
 

@@ -348,7 +348,7 @@ fn set01_style_script_runs() {
                slow = ta.sma(close, 6)\n\
                plot(fast, \"Fast\")\n\
                plot(slow, \"Slow\")\n";
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
     // The slice's headline: this used to fail with
     // `unknown function 'indicator'`.
     let out = eval_bars(&script, &bars()).expect("eval_bars failed");

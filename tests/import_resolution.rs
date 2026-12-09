@@ -66,7 +66,7 @@ fn write_lib(tree: &TempTree, rel: &str, body: &str) {
 
 /// Run the same source through both engines and return both outputs.
 fn run_both(src: &str, tree: &TempTree) -> (pyne::eval::EvalOutput, pyne::eval::EvalOutput) {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
     let options = opts(tree);
     let interp = eval_bars_full_with_options(&script, &bars(), &options)
         .unwrap_or_else(|e| panic!("interpreter failed: {e}"));

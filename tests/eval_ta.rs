@@ -30,7 +30,7 @@ fn bars8() -> Vec<Bar> {
 }
 
 fn run(src: &str) -> Vec<Value> {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
     eval_bars(&script, &bars8()).unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"))
 }
 

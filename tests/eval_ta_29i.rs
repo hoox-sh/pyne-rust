@@ -102,17 +102,17 @@ fn flat_bars() -> Vec<Bar> {
 }
 
 fn run(src: &str) -> Vec<Value> {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
     eval_bars(&script, &bars8()).unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"))
 }
 
 fn run_bars(src: &str, bars: &[Bar]) -> Vec<Value> {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
     eval_bars(&script, bars).unwrap_or_else(|e| panic!("eval failed for {src:?}: {e}"))
 }
 
 fn run_ir(src: &str) -> Vec<Value> {
-    let script = parse(src).unwrap_or_else(|e| panic!("parse failed: {e}"));
+    let script = parse(src).unwrap_or_else(|e| panic!("parse failed for {src:?}: {e}"));
     eval_bars_ir(&script, &bars8())
         .unwrap_or_else(|e| panic!("ir eval failed for {src:?}: {e}"))
         .values
