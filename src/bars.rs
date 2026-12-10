@@ -618,3 +618,40 @@ pub(crate) fn value_to_json(v: &Value) -> Json {
         other => Json::Str(format!("{other}")),
     }
 }
+
+/// Fallible twin of [`value_to_json`] for the CLI's `--format json` output.
+///
+/// The approved CLI scope requires non-finite floats to be **rejected**, not
+/// mapped to `null` (which would be indistinguishable from `na`). This variant
+/// returns `Err` naming a non-finite float instead of writing a `null`.
+/// Keep it in sync with `value_to_json`; they differ only on non-finite
+/// floats. (`value_to_json` keeps the map-to-`null` behaviour for the
+/// internal pyne-bench harness, which does not call this — hence the allow.)
+#[allow(dead_code)]
+pub(crate) fn value_to_json_checked(v: &Value) -> Result<Json, String> {
+    fn finite(f: f64) -> Result<Json, String> {
+        if f.is_finite() {
+            Ok(Json::Float(f))
+        } else {
+            Err(format!(
+                "non-finite value ({f}) cannot be represented in JSON"
+            ))
+        }
+    }
+    match v {
+        Value::Na => Ok(Json::Null),
+        Value::Bool(b) => Ok(Json::Bool(*b)),
+        Value::Int(i) => Ok(Json::Int(*i)),
+        Value::Float(f) => finite(*f),
+        Value::Str(s) | Value::Color(s) => Ok(Json::Str(s.to_string())),
+        Value::Array(items) => Ok(Json::Array(
+            items
+                .borrow()
+                .iter()
+                .map(value_to_json_checked)
+                .collect::<Result<Vec<_>, _>>()?,
+        )),
+        Value::Series(sr) => finite(sr.current()),
+        other => Ok(Json::Str(format!("{other}"))),
+    }
+}

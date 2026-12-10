@@ -79,7 +79,9 @@ EVAL OPTIONS:
                          the same keys; time is epoch seconds). '-' reads
                          stdin; stdin format is sniffed ('[' = JSON, else
                          CSV). A file is treated as CSV iff its extension is
-                         .csv, otherwise as JSON. Max 64 MiB / 1,000,000 bars.
+                         .csv, and as JSON iff it is .json (case-insensitive);
+                         any other extension (or none) is an error. Max 64 MiB
+                         / 1,000,000 bars.
     --bars-synth N       Deterministic synthetic bars (1..=1,000,000).
                          Same generator as pyne-bench. For smoke tests, not
                          for performance claims.
@@ -118,8 +120,9 @@ OUTPUT:
             --format json: one JSON object on a single line:
             {\"version\":1,\"bars\":N,\"timeframe\":\"D\",\"seed\":123,
              \"values\":[...],\"plots\":[...],\"alerts\":[...],\"logs\":[...]}
-            na maps to null; NaN/inf never appear (mapped to null). The
-            schema is stable within 0.1.x; additive changes only.
+            na maps to null; NaN/inf are rejected (the run fails with
+            exit 1 before any JSON is printed). The schema is unstable
+            until 1.0 and may change in any 0.x release.
 
     stdout is data; stderr is diagnostics; nothing else is written to stdout.
 ";
@@ -154,7 +157,8 @@ OPTIONS:
     --bars FILE          Bars file: CSV (header open,high,low,close,volume,time,
                          any order, case-insensitive) or JSON array of bar
                          objects. '-' reads stdin ('[' => JSON, else CSV).
-                         Extension decides for files: .csv => CSV, else JSON.
+                         A file must use the .csv (CSV) or .json (JSON)
+                         extension; any other extension is an error.
                          Unknown columns are rejected. Max 64 MiB / 1,000,000 bars.
     --bars-synth N       Deterministic synthetic bars, 1..=1,000,000.
     --timeframe TF       Chart timeframe for timeframe.* (default: D;
@@ -190,7 +194,7 @@ fn run() -> i32 {
             print!("{HELP}");
             0
         }
-        Some("-V") | Some("--version") | Some("version") => {
+        Some("-V") | Some("--version") => {
             println!("{}", version_line());
             0
         }
@@ -355,10 +359,23 @@ fn bars_from_bytes(
         // Sniffer: first non-whitespace byte `[` means JSON, anything else CSV.
         !matches!(text.bytes().find(|b| !b.is_ascii_whitespace()), Some(b'['))
     } else {
-        std::path::Path::new(label)
+        match std::path::Path::new(label)
             .extension()
             .and_then(|e| e.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+        {
+            Some(ext) if ext.eq_ignore_ascii_case("csv") => true,
+            Some(ext) if ext.eq_ignore_ascii_case("json") => false,
+            Some(ext) => {
+                return Err(format!(
+                    "{label}: unsupported bars extension `.{ext}` (use .csv or .json)"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "{label}: cannot tell bars format from the file name (expected a .csv or .json extension)"
+                ));
+            }
+        }
     };
     let bars = if is_csv {
         bars::parse_bars_csv(text, CsvMode::Strict)?
@@ -435,6 +452,9 @@ fn cmd_check(args: &[String]) -> u8 {
                 _ => {
                     if arg.starts_with('-') && arg != "-" {
                         eprintln!("pyne check: unknown option `{key}`");
+                        eprintln!(
+                            "usage: pyne check [options] <script.pine|-> (see 'pyne check --help')"
+                        );
                         return EXIT_USAGE;
                     }
                     positionals.push(arg.to_string());
@@ -575,6 +595,9 @@ fn cmd_eval(args: &[String]) -> u8 {
                 _ => {
                     if arg.starts_with('-') && arg != "-" {
                         eprintln!("pyne eval: unknown option `{key}`");
+                        eprintln!(
+                            "usage: pyne eval [options] <script.pine|-> (see 'pyne eval --help')"
+                        );
                         return EXIT_USAGE;
                     }
                     positionals.push(arg.to_string());
@@ -705,8 +728,8 @@ fn write_text_output(out: &eval::EvalOutput) -> u8 {
     EXIT_OK
 }
 
-fn json_value(v: &Value) -> Json {
-    bars::value_to_json(v)
+fn json_value(v: &Value) -> Result<Json, String> {
+    bars::value_to_json_checked(v)
 }
 
 /// The plot argument as of the bar the call ran on.
@@ -717,7 +740,7 @@ fn json_value(v: &Value) -> Json {
 /// value on every bar. Index the series back to the record's bar instead.
 /// `Series` buffers are padded to the current bar, so `len - 1 - bar` is the
 /// right offset at the end of the run.
-fn plot_value_at(v: &Value, bar: usize, bars_len: usize) -> Json {
+fn plot_value_at(v: &Value, bar: usize, bars_len: usize) -> Result<Json, String> {
     match v {
         Value::Series(sr) => {
             let back = bars_len.saturating_sub(1).saturating_sub(bar);
@@ -727,18 +750,32 @@ fn plot_value_at(v: &Value, bar: usize, bars_len: usize) -> Json {
     }
 }
 
-fn build_json(out: &eval::EvalOutput, bars_len: usize, timeframe: &str, seed: u64) -> Json {
-    let values: Vec<Json> = out.values.iter().map(json_value).collect();
+fn build_json(
+    out: &eval::EvalOutput,
+    bars_len: usize,
+    timeframe: &str,
+    seed: u64,
+) -> Result<Json, String> {
+    let values: Vec<Json> = out
+        .values
+        .iter()
+        .enumerate()
+        .map(|(i, v)| json_value(v).map_err(|e| format!("values[{i}]: {e}")))
+        .collect::<Result<Vec<_>, _>>()?;
     let plots: Vec<Json> = out
         .plots
         .iter()
-        .map(|p| {
+        .enumerate()
+        .map(|(i, p)| {
             let value = p
                 .values
                 .first()
-                .map(|v| plot_value_at(v, p.bar, bars_len))
+                .map(|v| {
+                    plot_value_at(v, p.bar, bars_len).map_err(|e| format!("plots[{i}].value: {e}"))
+                })
+                .transpose()?
                 .unwrap_or(Json::Null);
-            Json::Object(vec![
+            Ok(Json::Object(vec![
                 ("bar".to_string(), Json::Int(p.bar as i64)),
                 ("kind".to_string(), Json::Str(p.kind.to_string())),
                 (
@@ -746,9 +783,9 @@ fn build_json(out: &eval::EvalOutput, bars_len: usize, timeframe: &str, seed: u6
                     p.title.clone().map(Json::Str).unwrap_or(Json::Null),
                 ),
                 ("value".to_string(), value),
-            ])
+            ]))
         })
-        .collect();
+        .collect::<Result<Vec<_>, String>>()?;
     let alerts: Vec<Json> = out
         .alert_events
         .iter()
@@ -771,7 +808,7 @@ fn build_json(out: &eval::EvalOutput, bars_len: usize, timeframe: &str, seed: u6
             ])
         })
         .collect();
-    Json::Object(vec![
+    Ok(Json::Object(vec![
         ("version".to_string(), Json::Int(1)),
         ("bars".to_string(), Json::Int(bars_len as i64)),
         ("timeframe".to_string(), Json::Str(timeframe.to_string())),
@@ -780,11 +817,19 @@ fn build_json(out: &eval::EvalOutput, bars_len: usize, timeframe: &str, seed: u6
         ("plots".to_string(), Json::Array(plots)),
         ("alerts".to_string(), Json::Array(alerts)),
         ("logs".to_string(), Json::Array(logs)),
-    ])
+    ]))
 }
 
 fn write_json_output(out: &eval::EvalOutput, bars_len: usize, timeframe: &str, seed: u64) -> u8 {
-    let line = build_json(out, bars_len, timeframe, seed);
+    let line = match build_json(out, bars_len, timeframe, seed) {
+        Ok(line) => line,
+        Err(e) => {
+            // The script produced a value with no JSON representation
+            // (non-finite float). Exit 1: a script failure, not a usage error.
+            eprintln!("pyne eval: {e}");
+            return EXIT_SCRIPT_FAILURE;
+        }
+    };
     let mut stdout = std::io::stdout().lock();
     if let Err(e) = writeln!(stdout, "{}", line.to_compact()) {
         eprintln!("pyne: failed to write to stdout: {e}");
@@ -1317,7 +1362,9 @@ mod tests {
             &EvalOptions::default(),
         )
         .expect("eval failed");
-        let json = build_json(&out, bars.len(), "D", 42).to_compact();
+        let json = build_json(&out, bars.len(), "D", 42)
+            .expect("json must build")
+            .to_compact();
         assert!(json.starts_with("{\"version\":1,\"bars\":2,\"timeframe\":\"D\",\"seed\":42,"));
         assert!(json.contains("\"values\":[11,12]"));
         assert!(!json.contains("NaN"));
@@ -1338,7 +1385,9 @@ mod tests {
             &EvalOptions::default(),
         )
         .expect("eval failed");
-        let json = build_json(&out, bars.len(), "1H", 7).to_compact();
+        let json = build_json(&out, bars.len(), "1H", 7)
+            .expect("json must build")
+            .to_compact();
         assert!(json.contains("\"values\":[null]"));
         assert!(json.contains("\"timeframe\":\"1H\""));
     }
@@ -1360,7 +1409,9 @@ mod tests {
             &EvalOptions::default(),
         )
         .expect("eval failed");
-        let json = build_json(&out, bars.len(), "D", 7).to_compact();
+        let json = build_json(&out, bars.len(), "D", 7)
+            .expect("json must build")
+            .to_compact();
         assert!(
             json.contains(
                 "\"plots\":[{\"bar\":0,\"kind\":\"plot\",\"title\":\"c\",\"value\":1},\
@@ -1381,7 +1432,9 @@ mod tests {
             &EvalOptions::default(),
         )
         .expect("eval failed");
-        let json = build_json(&out, bars.len(), "D", 7).to_compact();
+        let json = build_json(&out, bars.len(), "D", 7)
+            .expect("json must build")
+            .to_compact();
         assert!(
             json.contains(
                 "\"plots\":[{\"bar\":0,\"kind\":\"plot\",\"title\":\"s\",\"value\":null},\
@@ -1392,6 +1445,27 @@ mod tests {
             ),
             "{json}"
         );
+    }
+
+    #[test]
+    fn value_to_json_checked_rejects_non_finite() {
+        assert!(bars::value_to_json_checked(&Value::Float(f64::NAN)).is_err());
+        assert!(bars::value_to_json_checked(&Value::Float(f64::INFINITY)).is_err());
+        assert!(bars::value_to_json_checked(&Value::Float(f64::NEG_INFINITY)).is_err());
+        assert!(bars::value_to_json_checked(&Value::Float(1.5)).is_ok());
+        // na stays null — it is not a non-finite float.
+        assert_eq!(
+            bars::value_to_json_checked(&Value::Na)
+                .unwrap()
+                .to_compact(),
+            "null"
+        );
+        // Non-finite nested inside an array is rejected too, with a path.
+        let nested = Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vec![
+            Value::Int(1),
+            Value::Float(f64::INFINITY),
+        ])));
+        assert!(bars::value_to_json_checked(&nested).is_err());
     }
 
     // ── bars CSV/JSON parsing (shared parser, strict mode) ──────────
@@ -1501,9 +1575,14 @@ mod tests {
         let csv = format!("{CSV_HEADER}\n1,2,0.5,1.5,10,1000\n");
         let bars = bars_from_bytes("<stdin>", csv.as_bytes(), true).unwrap();
         assert_eq!(bars.len(), 1);
-        // Files: extension decides, not content.
+        // Files: extension decides, not content. Anything but .csv/.json is an error.
         assert!(bars_from_bytes("/tmp/x.json", json, false).is_ok());
+        assert!(bars_from_bytes("/tmp/x.JSON", json, false).is_ok());
         assert!(bars_from_bytes("/tmp/x.csv", json, false).is_err());
+        let err = bars_from_bytes("/tmp/x.txt", json, false).unwrap_err();
+        assert!(err.contains("unsupported bars extension"), "{err}");
+        let err = bars_from_bytes("/tmp/x", json, false).unwrap_err();
+        assert!(err.contains("extension"), "{err}");
         // Empty input is an error, never a panic or an empty Ok.
         let err = bars_from_bytes("<stdin>", b"   ", true).unwrap_err();
         assert!(err.contains("bars"), "{err}");
