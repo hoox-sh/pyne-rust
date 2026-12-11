@@ -41,6 +41,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.1
+          components: clippy
       - name: clippy -D warnings
         run: cargo clippy --all-targets ${{ matrix.combo && format('--features {0}', matrix.combo) || '' }} -- -D warnings
       - name: test
