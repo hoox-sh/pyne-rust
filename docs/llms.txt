@@ -5,7 +5,7 @@
 # pyne-rust
 > Rust library for the PYNE Pine Script v6 toolchain — lex, parse, unparse, evaluate, and compile
 
-pyne-rust is the Rust port of the PYNE Pine Script v6 toolchain. It exposes one library surface: lexer, parser and AST, unparser, bar-loop interpreter, stack-machine IR, optional Cranelift backend, local library imports, strategy and drawing records, and parameter sweeps. The Python pynescript package and its ANTLR grammar are the source of truth; the VM is the parity oracle. Crate: pyne 0.1.0.
+pyne-rust is the Rust port of the PYNE Pine Script v6 toolchain. It exposes one library surface: lexer, parser and AST, unparser, bar-loop interpreter, stack-machine IR, optional Cranelift backend, local library imports, strategy and drawing records, and parameter sweeps. The Python pynescript package and its ANTLR grammar are the source of truth; the VM is the parity oracle. Crate: pyne 0.1.1.
 
 ## Primary
 

@@ -28,7 +28,7 @@ description: "Add the pyne crate, pin Rust 1.100.1, choose feature flags, and bu
 
 ## Abstract
 
-The package is `pyne` (version **0.1.0**, edition 2021). It is a library crate
+The package is `pyne` (version **0.1.1**, edition 2021). It is a library crate
 with two binaries: `pyne`, the user-facing CLI (`pyne check` / `pyne eval`), and
 `pyne-bench`, the internal benchmark harness. Neither has a system dependency
 in the default build.
@@ -57,7 +57,7 @@ are not enabled by default and they do not change the public API shape.
 | Item | Value |
 | --- | --- |
 | Crate name | `pyne` |
-| Version | `0.1.0` |
+| Version | `0.1.1` |
 | Edition | 2021 |
 | MSRV | Rust **1.100.1** (`rust-version` in `Cargo.toml`) |
 | Pinned toolchain | `rust-toolchain.toml` pins `1.100.1` |
@@ -67,7 +67,7 @@ are not enabled by default and they do not change the public API shape.
 
 ### Published path
 
-Once the 0.1.0 release is on crates.io:
+Once the 0.1.1 release is on crates.io:
 
 ```sh
 cargo add pyne
@@ -145,7 +145,7 @@ cargo build --features jit,parallel
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `rustc 1.xx is not supported` | Toolchain older than 1.100.1 | `rustup update` or let `rust-toolchain.toml` select 1.100.1 |
-| `no matching package named pyne` | 0.1.0 is not on crates.io yet | Use a path or git dependency |
+| `no matching package named pyne` | Stale local crates.io index | Retry after `cargo update`, or use a path or git dependency |
 | `feature jit is required` | `Backend::Compiled` without the feature | Build with `--features jit`, or use `Backend::Vm` |
 | Linker errors from Cranelift | Unsupported host target | The compiled backend is native-target only; use the VM |
 

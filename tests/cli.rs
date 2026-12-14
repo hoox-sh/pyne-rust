@@ -534,7 +534,9 @@ fn help_and_version_are_zero_and_unknown_command_is_two() {
 
     let (code, stdout, _) = run(&["--version"], None);
     assert_eq!(code, 0);
-    assert!(String::from_utf8(stdout).unwrap().starts_with("pyne 0.1.0"));
+    assert!(String::from_utf8(stdout)
+        .unwrap()
+        .starts_with(concat!("pyne ", env!("CARGO_PKG_VERSION"))));
 
     let (code, _stdout, _) = run(&["bogus-command"], None);
     assert_eq!(code, 2);

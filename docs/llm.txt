@@ -7,7 +7,7 @@ Repository: https://github.com/hoox-sh/pyne-rust
 pyne-rust is the Rust port of the PYNE Pine Script v6 toolchain: lexer, parser
 and AST, unparser, bar-loop interpreter, stack-machine IR, optional Cranelift
 backend, local library imports, strategy and drawing records, and parameter
-sweeps. Crate: pyne 0.1.0. Rust 1.100.1. Python pynescript and its ANTLR grammar
+sweeps. Crate: pyne 0.1.1. Rust 1.100.1. Python pynescript and its ANTLR grammar
 are the source of truth; when semantics disagree, Python wins. The VM is the
 parity oracle. Not a TradingView product, not a chart renderer, not a sandbox.
 
@@ -52,7 +52,7 @@ AUTHORITY
 - Cargo.toml is the version/toolchain authority; CHANGELOG.md is the release history.
 
 NUMBERS (working tree 2026-12-03)
-- Crate pyne 0.1.0; Rust 1.100.1; edition 2021.
+- Crate pyne 0.1.1; Rust 1.100.1; edition 2021.
 - Builtin parity: 942 / 942 PYNE 0.7.6 registered builtins implemented; 0 registered-but-stubbed; 0 missing; 0 host-dependent; 0 out of scope. Every namespace is at 100%.
 - Default tests: 3,154 passed / 0 failed / 0 ignored. --all-features: 3,234 passed / 0 failed / 3 ignored (opt-in timing gates).
 - Goldens: 14 lexer fixtures (1,011 token rows), 30 AST fixtures, 169 scalar cases, 244 builtin cases.

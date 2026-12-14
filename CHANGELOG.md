@@ -4,6 +4,8 @@ All notable changes to pyne-rust are documented here.
 
 ## [Unreleased]
 
+## [0.1.1] — 2026-12-15
+
 ### Added
 
 - `pyne` CLI (`src/bin/pyne.rs`): `pyne check` (parse + static import
@@ -14,6 +16,13 @@ All notable changes to pyne-rust are documented here.
 - Public documentation tree in `docs/` (End User, Reference, DevOps), with
   `docs.json`, `llm.txt`, `llms.txt`, and a repo-local docs checker.
 - Public product README and this changelog.
+- PYNE 0.7.7 sync: `time()` / `time_close()` with `bars_back` (chart-bar
+  shift) and `timeframe_bars_back` (bucket shift) arguments, in both engines
+  (`session`/`timezone` accepted and ignored).
+- Host columns `aggressor_side` (`1T`-gated, values `1`/`2`) and
+  `bid`/`ask` (any timeframe, carry-forward, `na` reset on non-numeric),
+  with the `aggressor.buy`/`aggressor.sell` constants; CSV/JSON bar
+  ingestion and the `pyne` CLI accept all three columns.
 
 ### Changed
 
@@ -42,6 +51,10 @@ All notable changes to pyne-rust are documented here.
   with spanned numeric coercion.
 
 ## [0.1.0] — release date not set
+
+0.1.0 was an internal milestone tag (`v0.1.0`), never published to
+crates.io; 0.1.1 is the first published version and includes everything
+in this section.
 
 ### Added
 

@@ -8,7 +8,7 @@
 Rust library for the **PYNE Pine Script v6 toolchain**: lex, parse, unparse,
 evaluate, and compile to a verified stack IR or the optional Cranelift backend.
 
-**0.1.0** · crate `pyne` · unpublished
+**0.1.1** · crate `pyne` · first release on crates.io
 
 <div align="center">
 
@@ -29,7 +29,7 @@ evaluate, and compile to a verified stack IR or the optional Cranelift backend.
 
 pyne-rust is the **Rust engine** member of the [PYNE](https://github.com/hoox-sh/pyne) toolchain. [HOOX](https://github.com/hoox-sh/hoox) is the execution mesh; [AXIS](https://github.com/hoox-sh/axis) is the charting PWA. All three publish under [hoox.sh](https://hoox.sh).
 
-The crate is `pyne` (**0.1.0**). It is a library, not a charting platform, not a
+The crate is `pyne` (**0.1.1**). It is a library, not a charting platform, not a
 market-data client, and not a sandbox for untrusted scripts. The Python
 [`pynescript`](https://github.com/hoox-sh/pyne) package and its ANTLR grammar
 are the source of truth; when semantics disagree, Python wins and the Rust side
@@ -39,7 +39,7 @@ is the bug.
 
 ## Status
 
-- **0.1.0**, pre-1.0. The public API is not frozen.
+- **0.1.1**, pre-1.0. The public API is not frozen.
 - **Parity:** [`PARITY.md`](PARITY.md) is the authoritative audit: **942 / 942**
   PYNE 0.7.6 registered builtin names are implemented, with **0** missing,
   **0** stubs, **0** out-of-scope, and **0** host-dependent. Every namespace is
@@ -54,7 +54,7 @@ is the bug.
 
 ## Install
 
-Once 0.1.0 is on crates.io:
+Once 0.1.1 is on crates.io:
 
 ```sh
 cargo add pyne
@@ -139,12 +139,12 @@ a sandbox. Untrusted Pine stays on the VM.
 ## Command-line interface
 
 The crate also carries a `pyne` CLI for running scripts without a Rust host.
-It ships as source only — `cargo install pyne --locked` works once the 0.1.0
-release is tagged and on crates.io; nothing is published yet. Until then,
-build it from source (`cargo build --release --bin pyne`):
+It ships as source only — `cargo install pyne --locked` works once the 0.1.1
+release is tagged and on crates.io. It can also be built from source
+(`cargo build --release --bin pyne`):
 
 ```sh
-cargo install pyne --locked        # VM-only build; works after the 0.1.0 tag is published
+cargo install pyne --locked        # VM-only build; works after the 0.1.1 tag is published
 pyne check script.pine             # parse + static import check; silent on success
 pyne eval script.pine --bars bars.csv
 pyne eval script.pine --bars bars.csv --format json

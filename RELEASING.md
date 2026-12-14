@@ -116,7 +116,7 @@ docs site (once `docs/docs.json` exists), cargo-deny, and audit.
 ## Version and changelog
 
 1. Choose the next SemVer version. Before 1.0, breaking changes bump the minor
-   version. The crate is currently `0.1.0`.
+   version. The crate is currently `0.1.1`.
 2. Edit `version` in `Cargo.toml`.
 3. Move the `[Unreleased]` entries in `CHANGELOG.md` under a dated heading:
 
@@ -258,13 +258,12 @@ release process.
   `AGPL-3.0-or-later` and keep the commercial option in `LICENSING.md` and
   `NOTICE`; record the decision on the release card.
 - **First publish.** crates.io trusted publishing requires an existing crate,
-  so the first `0.1.0` publish uses the `CARGO_REGISTRY_TOKEN` fallback. After
+  so the first publish (`0.1.1`) uses the `CARGO_REGISTRY_TOKEN` fallback. After
   that, configure trusted publishing and remove the token.
 - **Homepage.** `https://hoox.sh/pyne-rust` is not live yet. The metadata is in
   place; update the URL when the landing page ships.
 - **Package README.** `readme = "README.md"` publishes the repository README,
-  which still contains the OpenOrchestrate team section. The hygiene and
-  documentation cards own that file; replace it with a public-facing README
-  before the first publish if the team section should not be on crates.io.
+  which is the public product README; the OpenOrchestrate team section was
+  replaced before the first publish.
 - **Binaries.** No prebuilt binaries are published. If that changes, add a
   separate binary-release job rather than growing this workflow.

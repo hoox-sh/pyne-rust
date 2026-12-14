@@ -20,14 +20,14 @@ public disclosure.
 
 ## Supported versions
 
-pyne-rust is pre-release software (`0.1.0`). Security fixes are made on the
+pyne-rust is pre-release software (`0.1.1`). Security fixes are made on the
 latest commit of the `main` branch only. There are no maintained release
 branches and no backports yet.
 
 | Version                | Supported |
 | ---------------------- | --------- |
 | `main` (latest commit) | Yes       |
-| `0.1.0`                | Yes, only as the current `main` |
+| `0.1.1`                | Yes, only as the current `main` |
 | older commits          | No        |
 
 ## Secrets
