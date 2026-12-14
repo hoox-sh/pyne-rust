@@ -129,6 +129,7 @@ fn accepted_pairs() -> Vec<(&'static str, &'static str)> {
     add(&mut p, "footprint", super::host::FOOTPRINT_MEMBERS);
     add(&mut p, "volume_row", super::host::VOLUME_ROW_MEMBERS);
     add(&mut p, "request", builtins::REQUEST_MEMBERS);
+    add(&mut p, "aggressor", builtins::AGGRESSOR_MEMBERS);
     p
 }
 
@@ -160,8 +161,8 @@ fn known_agrees_with_resolver_for_every_accepted_member() {
     }
     eprintln!("equivalence: {total} (namespace, member) pairs checked against resolvers");
     assert_eq!(
-        total, 791,
-        "namespace table size changed: expected 791 pairs, got {total} — if this is intentional, update the expected count and add an anchor for the changed namespace"
+        total, 793,
+        "namespace table size changed: expected 793 pairs, got {total} — if this is intentional, update the expected count and add an anchor for the changed namespace"
     );
 }
 
@@ -226,6 +227,8 @@ fn anchor_members_stay_accepted() {
         ("strategy.oca", "reduce"),
         ("chart.point", "new"),
         ("runtime", "error"),
+        ("aggressor", "buy"),
+        ("aggressor", "sell"),
     ];
     for (ns, member) in ANCHORS {
         assert!(

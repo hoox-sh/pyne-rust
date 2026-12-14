@@ -13,7 +13,32 @@
 //! columns ignored, non-finite numbers tolerated); `CsvMode::Strict` is what
 //! the CLI uses (unknown columns rejected, non-finite numbers rejected).
 
-use pyne::eval::{Bar, Value};
+use pyne::eval::{Bar, HostColumnValue, HostColumns, Value};
+
+/// Classify a JSON host-column value: numbers become `Number`, everything
+/// else (null, bool, string, array, non-finite float) is `NonNumeric`.
+fn host_json(item: &json::Json, name: &str) -> Option<HostColumnValue> {
+    match item.get(name)? {
+        json::Json::Int(i) => Some(HostColumnValue::Number(*i as f64)),
+        json::Json::UInt(u) => Some(HostColumnValue::Number(*u as f64)),
+        json::Json::Float(f) if f.is_finite() => Some(HostColumnValue::Number(*f)),
+        _ => Some(HostColumnValue::NonNumeric),
+    }
+}
+
+/// Classify a CSV host-column cell: a finite number is `Number`, anything
+/// else present (including an empty cell) is `NonNumeric`.
+fn host_cell(fields: &[&str], idx: Option<usize>) -> Option<HostColumnValue> {
+    let raw = fields.get(idx?)?.trim();
+    match raw.parse::<f64>() {
+        Ok(f) if f.is_finite() => Some(HostColumnValue::Number(f)),
+        _ => Some(HostColumnValue::NonNumeric),
+    }
+}
+
+/// The fixed host-column names accepted at the parsing layer (SoT
+/// `host_columns.py` — the three names, no open-ended set).
+const HOST_COLUMNS: [&str; 3] = ["aggressor_side", "bid", "ask"];
 
 /// How strictly to treat the CSV/JSON bars payload.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -512,7 +537,12 @@ pub(crate) fn parse_bars_json(text: &str, mode: CsvMode) -> Result<Vec<Bar>, Str
             CsvMode::Strict => time_i64(time, &format!("bar {i}"))?,
             CsvMode::Lenient => time as i64,
         };
-        bars.push(Bar::new(open, high, low, close, volume, time));
+        let host = HostColumns {
+            aggressor_side: host_json(item, "aggressor_side"),
+            bid: host_json(item, "bid"),
+            ask: host_json(item, "ask"),
+        };
+        bars.push(Bar::new(open, high, low, close, volume, time).with_host(host));
     }
     Ok(bars)
 }
@@ -534,11 +564,14 @@ pub(crate) fn parse_bars_csv(text: &str, mode: CsvMode) -> Result<Vec<Bar>, Stri
         let unknown: Vec<&str> = cols
             .iter()
             .map(String::as_str)
-            .filter(|c| !matches!(*c, "open" | "high" | "low" | "close" | "volume" | "time"))
+            .filter(|c| {
+                !matches!(*c, "open" | "high" | "low" | "close" | "volume" | "time")
+                    && !HOST_COLUMNS.contains(c)
+            })
             .collect();
         if !unknown.is_empty() {
             return Err(format!(
-                "bars CSV: unknown column(s): {} (allowed: open, high, low, close, volume, time)",
+                "bars CSV: unknown column(s): {} (allowed: open, high, low, close, volume, time, aggressor_side, bid, ask)",
                 unknown.join(", ")
             ));
         }
@@ -556,6 +589,9 @@ pub(crate) fn parse_bars_csv(text: &str, mode: CsvMode) -> Result<Vec<Bar>, Stri
         index("volume")?,
         index("time")?,
     );
+    let host_idx = |name: &str| cols.iter().position(|c| c == name);
+    let (i_aggressor, i_bid, i_ask) =
+        (host_idx("aggressor_side"), host_idx("bid"), host_idx("ask"));
     let mut bars = Vec::new();
     for (lineno, line) in lines.enumerate() {
         let lineno = lineno + 2;
@@ -586,7 +622,12 @@ pub(crate) fn parse_bars_csv(text: &str, mode: CsvMode) -> Result<Vec<Bar>, Stri
             CsvMode::Strict => time_i64(time, &format!("bars CSV line {lineno}"))?,
             CsvMode::Lenient => time as i64,
         };
-        bars.push(Bar::new(open, high, low, close, volume, time));
+        let host = HostColumns {
+            aggressor_side: host_cell(&fields, i_aggressor),
+            bid: host_cell(&fields, i_bid),
+            ask: host_cell(&fields, i_ask),
+        };
+        bars.push(Bar::new(open, high, low, close, volume, time).with_host(host));
     }
     Ok(bars)
 }

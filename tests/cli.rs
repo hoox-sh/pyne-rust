@@ -621,3 +621,65 @@ fn fuzz_lite_random_bytes_as_bars() {
         assert_not_a_crash(code, &stderr);
     }
 }
+
+#[test]
+fn eval_host_columns_from_json() {
+    let tmp = TempTree::new("host-cols-json");
+    for (name, expected) in [
+        ("aggressor_side", "1\nna\nna\n2\n"),
+        ("bid", "10.5\n10.5\nna\n42\n"),
+        ("ask", "20.5\n20.5\nna\nna\n"),
+    ] {
+        let script = tmp.write(
+            format!("{name}.pine").as_str(),
+            format!("{name}\n").as_bytes(),
+        );
+        let p = script.to_str().unwrap().to_string();
+        let json = br#"[
+            {"open":1,"high":2,"low":0.5,"close":1.5,"volume":10,"time":1700000000,"bid":10.5,"ask":20.5,"aggressor_side":1},
+            {"open":2,"high":3,"low":1.5,"close":2.5,"volume":11,"time":1700000060,"ask":20.5},
+            {"open":3,"high":4,"low":2.5,"close":3.5,"volume":12,"time":1700000120,"bid":null,"ask":null},
+            {"open":4,"high":5,"low":3.5,"close":4.5,"volume":13,"time":1700000180,"bid":42.0,"aggressor_side":2}
+        ]"#;
+        let (code, stdout, stderr) = run(
+            &["eval", &p, "--bars", "-", "--timeframe", "1T"],
+            Some(json),
+        );
+        assert_eq!(
+            code,
+            0,
+            "{name}: stderr: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        assert_eq!(String::from_utf8(stdout).unwrap(), expected, "{name}");
+    }
+}
+
+#[test]
+fn eval_host_columns_from_csv() {
+    let tmp = TempTree::new("host-cols-csv");
+    let csv = b"open,high,low,close,volume,time,bid,ask,aggressor_side\n\
+1,2,0.5,1.5,10,1700000000,10.5,20.5,1\n\
+2,3,1.5,2.5,11,1700000060,15.5,,2\n\
+3,4,2.5,3.5,12,1700000120,,,,3\n";
+    for (src, expected) in [
+        ("aggressor_side", "1\n2\nna\n"),
+        ("bid", "10.5\n15.5\nna\n"),
+        ("ask", "20.5\nna\nna\n"),
+    ] {
+        let script = tmp.write(
+            format!("{src}.pine").as_str(),
+            format!("{src}\n").as_bytes(),
+        );
+        let p = script.to_str().unwrap().to_string();
+        let (code, stdout, stderr) =
+            run(&["eval", &p, "--bars", "-", "--timeframe", "1T"], Some(csv));
+        assert_eq!(
+            code,
+            0,
+            "{src}: stderr: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        assert_eq!(String::from_utf8(stdout).unwrap(), expected, "{src}");
+    }
+}

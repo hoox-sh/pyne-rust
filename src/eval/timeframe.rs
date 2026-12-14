@@ -650,3 +650,345 @@ pub(crate) fn call(rest: &str, args: &[Value], span: Span, env: &Env) -> Result<
         )),
     }
 }
+
+// ───────────────────────────────────────────────────────────────────────────
+// `time()` / `time_close()` — PYNE 0.7.7 `builtins/utility.py::_eval_time_builtin`
+// and `builtins/timeframe.py::_eval_time_call`. Session/timezone are accepted
+// and ignored (they do not change the bucket and never abort the run).
+// ───────────────────────────────────────────────────────────────────────────
+
+/// Fixed-width bucket width in the same unit as *ts* — SoT `_bucket_width_units`.
+/// Epoch-second stamps (< 1e11) get the millisecond bucket divided by 1000;
+/// millisecond stamps keep it. Result is truncated toward zero like Python's
+/// `int()` (bucket widths are positive here).
+pub(crate) fn bucket_width_units(ts: i64, bucket_ms: f64) -> i64 {
+    let width = if (ts as f64).abs() < 1.0e11 {
+        bucket_ms / 1000.0
+    } else {
+        bucket_ms
+    };
+    width as i64
+}
+
+/// Fixed-width bucket width in milliseconds, or `None` when *tf* is unusable
+/// (SoT `timeframe_bucket_ms`).
+pub(crate) fn timeframe_bucket_ms(tf: &str) -> Option<f64> {
+    let sec = in_seconds(Some(tf)).ok()?;
+    if sec <= 0 {
+        return None;
+    }
+    Some(sec as f64 * 1000.0)
+}
+
+/// SoT `timeframes_equivalent`: either side empty (chart-equivalent) → true,
+/// else case-insensitive string equality, else equal bucket widths.
+pub(crate) fn timeframes_equivalent(a: Option<&str>, b: &str) -> bool {
+    let sa = a.map(str::trim).unwrap_or("");
+    let sb = b.trim();
+    if sa.is_empty() || sb.is_empty() {
+        return true;
+    }
+    if sa.eq_ignore_ascii_case(sb) {
+        return true;
+    }
+    match (in_seconds(Some(sa)), in_seconds(Some(sb))) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => sa.to_uppercase() == sb.to_uppercase(),
+    }
+}
+
+fn time_feed_error(func: &str, detail: &str, span: Span) -> EvalError {
+    EvalError::at(
+        span,
+        format!("{func}() cannot use {detail} on this bar feed"),
+    )
+}
+
+/// Coerce a context number (`time` / `time_close` globals): NaN passes
+/// through (the `as_epoch_int` step rejects it), unparseable values fall
+/// back to *default* (PYNE `_coerce_ctx_number`).
+fn ctx_number(env: &Env, key: &str, default: f64) -> f64 {
+    match env.get(key) {
+        Some(Value::Int(i)) => *i as f64,
+        Some(Value::Float(f)) => *f,
+        Some(Value::Bool(b)) => {
+            if *b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Some(Value::Str(s)) => s.trim().parse::<f64>().unwrap_or(default),
+        Some(Value::Series(s)) => s.current(),
+        _ => default,
+    }
+}
+
+/// SoT `_as_epoch_int`: NaN / non-finite / non-numeric bar time is a runtime
+/// error on this feed.
+fn as_epoch_int(f: f64, func: &str, span: Span) -> Result<i64, EvalError> {
+    if f.is_nan() || f.is_infinite() {
+        return Err(time_feed_error(func, "bar time", span));
+    }
+    Ok(f as i64)
+}
+
+/// SoT `_coerce_scalar` unwrapped to a number, or `None` for na.
+/// Non-finite floats are kept here; callers apply the na check.
+fn scalar_f64(v: &Value) -> Option<f64> {
+    match v {
+        Value::Int(i) => Some(*i as f64),
+        Value::Float(f) => Some(*f),
+        Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        Value::Str(s) => s.trim().parse::<f64>().ok(),
+        Value::Series(s) => Some(s.current()),
+        Value::Na => None,
+        _ => None,
+    }
+}
+
+/// SoT `_coerce_bars_back`: integer count, `None` for na/non-numeric.
+/// Non-finite floats are treated as na (documented divergence: PYNE raises
+/// `OverflowError` for `int(inf)`).
+fn coerce_bars_back(v: &Value) -> Option<i64> {
+    let f = scalar_f64(v)?;
+    if f.is_nan() || f.is_infinite() {
+        return None;
+    }
+    Some(f as i64)
+}
+
+/// Na check for an argument before timeframe-text extraction
+/// (SoT `_is_na_timeframe`, series-aware).
+fn is_na_scalar(v: &Value) -> bool {
+    match v {
+        Value::Na => true,
+        Value::Float(f) => f.is_nan(),
+        Value::Series(s) => s.current().is_nan(),
+        _ => false,
+    }
+}
+
+/// SoT `_timeframe_text`: the trimmed timeframe text, or `None` when the
+/// argument is na / absent / empty (chart-equivalent).
+fn timeframe_text(v: &Value) -> Option<String> {
+    match v {
+        Value::Na => None,
+        Value::Str(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        }
+        Value::Int(i) => Some(i.to_string()),
+        Value::Bool(b) => Some(if *b {
+            "true".to_string()
+        } else {
+            "false".to_string()
+        }),
+        Value::Float(f) => {
+            if f.is_nan() {
+                return None;
+            }
+            if f.is_finite() && f.fract() == 0.0 && f.abs() < 9.223_372_036_854_776e18 {
+                Some((*f as i64).to_string())
+            } else {
+                Some(crate::ast::py_repr_float(*f))
+            }
+        }
+        Value::Series(s) => {
+            let c = s.current();
+            if c.is_nan() {
+                return None;
+            }
+            if c.fract() == 0.0 && c.abs() < 9.223_372_036_854_776e18 {
+                Some((c as i64).to_string())
+            } else {
+                Some(crate::ast::py_repr_float(c))
+            }
+        }
+        other => {
+            let t = format!("{other}").trim().to_string();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t)
+            }
+        }
+    }
+}
+
+/// Clamped `back`-bars-ago read of a `time`-like series (epoch seconds /
+/// milliseconds as stored). `None` when the series is absent or empty, or
+/// the sampled slot is not a finite number. SoT `_series_time_sample`.
+fn series_epoch_at(s: &super::Series, back: usize) -> Option<i64> {
+    let len = s.history_len();
+    if len == 0 {
+        return None;
+    }
+    let idx = back.min(len - 1);
+    match s.value_at(idx) {
+        Value::Int(i) => Some(i),
+        Value::Float(f) if f.is_finite() => Some(f as i64),
+        Value::Bool(b) => Some(i64::from(b)),
+        _ => None,
+    }
+}
+
+const TIME_KNOWN_KWARGS: [&str; 5] = [
+    "timeframe",
+    "session",
+    "timezone",
+    "timeframe_bars_back",
+    "bars_back",
+];
+
+/// `time()` / `time_close()` — SoT `_eval_time_builtin` + `_eval_time_call`.
+///
+/// `tags` binding: positional slots are `timeframe, session, timezone,
+/// bars_back, timeframe_bars_back`; a named argument fills its slot only when
+/// the matching positional is absent. More than five positional arguments or
+/// an unknown named argument raise (`extra` detail). `session`/`timezone` are
+/// accepted and ignored (they do not change the bucket and never abort).
+///
+/// Semantics: `bars_back` shifts the chart bar first (clamped to history),
+/// then `timeframe_bars_back` shifts by that many bars of the *selected*
+/// timeframe (positive = past, negative = expected forward). The chart path
+/// returns the shifted chart open (`time`) or shifted chart close
+/// (`time_close`); a coarser timeframe returns the shifted bucket start
+/// (start + width for `time_close`). Finer/unknown timeframes are a runtime
+/// error. `na` timeframe is a runtime error; `na`/`non-finite` bars_back is
+/// ignored.
+pub(crate) fn time_call(
+    close: bool,
+    args: &[Value],
+    named: Vec<(String, Value)>,
+    span: Span,
+    env: &mut Env,
+) -> Result<Value, EvalError> {
+    let func = if close { "time_close" } else { "time" };
+
+    // Extra-argument check first (SoT raises before any other work).
+    let extra: Option<String> = if args.len() > 5 {
+        Some("extra arguments".to_string())
+    } else {
+        named
+            .iter()
+            .find(|(k, _)| !TIME_KNOWN_KWARGS.contains(&k.as_str()))
+            .map(|(k, _)| k.clone())
+    };
+    if let Some(detail) = extra {
+        return Err(time_feed_error(func, &detail, span));
+    }
+
+    let slot = |idx: usize, name: &str| -> Option<&Value> {
+        args.get(idx)
+            .or_else(|| named.iter().find(|(k, _)| k == name).map(|(_, v)| v))
+    };
+    let tf_arg = slot(0, "timeframe");
+    // `session` / `timezone`: accepted, ignored.
+    let bars_back_arg = slot(3, "bars_back");
+    let tf_bars_back_arg = slot(4, "timeframe_bars_back");
+
+    // Chart bar open/close (post-shift below).
+    let mut open_f = ctx_number(env, "time", 0.0);
+    let mut close_f = if env.get("time_close").is_some() {
+        ctx_number(env, "time_close", 0.0)
+    } else {
+        open_f
+    };
+
+    // Chart-bar shift first (SoT `_shift_chart_bar`): positive bars_back reads
+    // back through the `time` / `time_close` series history, clamped to the
+    // available history and to the current bar for negative values.
+    if let Some(n) = bars_back_arg.and_then(coerce_bars_back) {
+        let off = n.max(0) as usize;
+        if let Some(Value::Series(s)) = env.get("time") {
+            if let Some(open_at) = series_epoch_at(s, off) {
+                open_f = open_at as f64;
+                if close {
+                    if let Some(Value::Series(sc)) = env.get("time_close") {
+                        if let Some(close_at) = series_epoch_at(sc, off) {
+                            close_f = close_at as f64;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Arguments are evaluated left-to-right before the call; the timeframe
+    // argument may be any scalar.
+    let supplied = !args.is_empty() || named.iter().any(|(k, _)| k == "timeframe");
+    if let Some(tf) = tf_arg {
+        if is_na_scalar(tf) {
+            return Err(time_feed_error(func, "timeframe 'na'", span));
+        }
+    }
+    let tf: Option<String> = if supplied {
+        tf_arg.and_then(timeframe_text)
+    } else {
+        None
+    };
+    let chart_tf = {
+        let t = env.chart_timeframe();
+        let t = t.trim().to_string();
+        if t.is_empty() {
+            "D".to_string()
+        } else {
+            t
+        }
+    };
+
+    let open_i = as_epoch_int(open_f, func, span)?;
+    let back = tf_bars_back_arg.and_then(coerce_bars_back);
+
+    // Chart(-equivalent) timeframe: shift the chart open/close itself.
+    if tf.is_none() || timeframes_equivalent(tf.as_deref(), &chart_tf) {
+        let base = if close {
+            as_epoch_int(close_f, func, span)?
+        } else {
+            open_i
+        };
+        let result = match (back, timeframe_bucket_ms(&chart_tf)) {
+            (Some(b), Some(width_ms)) => {
+                let width = bucket_width_units(base, width_ms);
+                if width != 0 {
+                    base - b * width
+                } else {
+                    base
+                }
+            }
+            _ => base,
+        };
+        return Ok(Value::Int(result));
+    }
+    let tf = tf.expect("tf is Some in the non-chart path");
+
+    // Coarser-than-chart bucket arithmetic.
+    let bucket = timeframe_bucket_ms(&tf);
+    let chart_bucket = timeframe_bucket_ms(&chart_tf);
+    let chart_bucket_ok = match (bucket, chart_bucket) {
+        (Some(b), Some(cb)) => b >= cb,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    if !chart_bucket_ok {
+        return Err(time_feed_error(func, &format!("timeframe '{tf}'"), span));
+    }
+    let bucket = bucket.expect("checked Some above");
+    let width = bucket_width_units(open_i, bucket);
+    if width <= 0 {
+        return Err(time_feed_error(func, &format!("timeframe '{tf}'"), span));
+    }
+    let mut start = open_i.div_euclid(width) * width;
+    if let Some(b) = back {
+        start -= b * width;
+    }
+    if close {
+        start += width;
+    }
+    Ok(Value::Int(start))
+}

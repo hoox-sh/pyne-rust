@@ -67,6 +67,7 @@ pub(crate) const GLOBAL_SEEDS: &[(&str, Value)] = &[
     ("polyline", Value::Namespace("polyline")),
     ("linefill", Value::Namespace("linefill")),
     ("chart", Value::Namespace("chart")),
+    ("aggressor", Value::Namespace("aggressor")),
     ("position", Value::Namespace("position")),
     ("yloc", Value::Namespace("yloc")),
     ("runtime", Value::Namespace("runtime")),
@@ -86,6 +87,11 @@ pub(crate) const GLOBAL_SEEDS: &[(&str, Value)] = &[
     ("second", Value::Int(0)),
     ("last_bar_index", Value::Int(0)),
     ("last_bar_time", Value::Int(0)),
+    // Host columns (pynescript `host_columns.py`): headless placeholders;
+    // the bar drivers seed full-history series instead.
+    ("aggressor_side", Value::Na),
+    ("bid", Value::Na),
+    ("ask", Value::Na),
 ];
 
 /// Extra seed names for bar mode (slots right after `GLOBAL_SEEDS`).

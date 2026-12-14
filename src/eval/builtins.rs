@@ -1104,6 +1104,9 @@ pub(crate) const CHART_POINT_FNS: &[&str] = &["new", "now", "from_index", "from_
 
 /// `size.*` members (PYNE `_MATH_CONSTANTS`, v6 text sizes). Used by both the
 /// resolver and the membership predicate.
+/// `aggressor.*` members (PYNE Nov-2026 aggressor detection). Values:
+/// `aggressor.buy` = 1, `aggressor.sell` = 2 (Nov-2026 Pine surface).
+pub(crate) const AGGRESSOR_MEMBERS: &[&str] = &["buy", "sell"];
 pub(crate) const SIZE_MEMBERS: &[&str] = &["auto", "tiny", "small", "normal", "large", "huge"];
 /// `display.*` bitfield members (PYNE `base.py`; none=0 … all=15).
 pub(crate) const DISPLAY_MEMBERS: &[&str] = &[
@@ -1306,6 +1309,7 @@ pub(crate) fn member_known(ns: &str, member: &str) -> bool {
         "xloc" => XLOC_MEMBERS.contains(&member),
         "yloc" => YLOC_MEMBERS.contains(&member),
         "position" => POSITIONS.contains(&member),
+        "aggressor" => AGGRESSOR_MEMBERS.contains(&member),
         "extend" => EXTEND_MEMBERS.contains(&member),
         "line" => LINE_FNS.contains(&member) || LINE_STYLE.iter().any(|(n, _)| *n == member),
         "label" => LABEL_FNS.contains(&member) || LABEL_STYLE.iter().any(|(n, _)| *n == member),
@@ -1549,6 +1553,20 @@ pub fn namespace_member(ns: &str, member: &str, span: Span) -> Result<Value, Eva
             if let Some(tag) = interned_tag("ta", TA_FNS, &TAGS, member) {
                 return Ok(Value::Builtin(tag));
             }
+        }
+        // PYNE Nov 2026 aggressor constants: `aggressor.buy` = 1,
+        // `aggressor.sell` = 2 (plain ints, not builtins).
+        "aggressor" => {
+            if AGGRESSOR_MEMBERS.contains(&member) {
+                return Ok(Value::Int(if member == "buy" { 1 } else { 2 }));
+            }
+            return Err(EvalError::at(
+                span,
+                format!(
+                    "unknown member `aggressor.{member}` (supported: {})",
+                    AGGRESSOR_MEMBERS.join(", ")
+                ),
+            ));
         }
         // Pine v6 ticker constructors are pure symbol-string builders.
         "ticker" => {
@@ -2413,6 +2431,8 @@ pub fn bare_alias(name: &str) -> Option<&'static str> {
 /// Bare-name builtins callable without a namespace qualifier.
 pub fn global_builtin(name: &str) -> Option<&'static str> {
     match name {
+        "time" => Some("time"),
+        "time_close" => Some("time_close"),
         "na" => Some("na"),
         "nz" => Some("nz"),
         "int" => Some("int"),
@@ -2890,6 +2910,13 @@ pub(crate) fn call_builtin_named(
     span: Span,
     env: &mut Env,
 ) -> Result<Value, EvalError> {
+    if tag == "time" || tag == "time_close" {
+        // PYNE `_eval_time_builtin`: positional slots are
+        // (timeframe, session, timezone, bars_back, timeframe_bars_back);
+        // named args fill an unset slot, unknown names raise, and more than
+        // five positional arguments raise — handled inside (SoT error text).
+        return super::timeframe::time_call(tag == "time_close", args, named, span, env);
+    }
     if named.is_empty() {
         return call_builtin(tag, args, span, env);
     }

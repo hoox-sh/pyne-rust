@@ -1947,6 +1947,8 @@ impl<'m> Vm<'m> {
                         "timestamp" => Some(Value::Builtin("timestamp")),
                         "offset" => Some(Value::Builtin("offset")),
                         "max_bars_back" => Some(Value::Builtin("max_bars_back")),
+                        "time" => Some(Value::Builtin("time")),
+                        "time_close" => Some(Value::Builtin("time_close")),
                         "plot.plotarrow" => Some(Value::Builtin("plot.plotarrow")),
                         // Bare legacy indicators lower to `legacy.<name>`; map
                         // the tag back through the canonical table so it stays

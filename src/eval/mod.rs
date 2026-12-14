@@ -60,6 +60,7 @@ mod boxes;
 pub(crate) mod chart_points;
 mod drawing;
 pub mod host;
+pub(crate) mod host_columns;
 mod labels;
 pub(crate) mod legacy;
 mod linefills;
@@ -84,6 +85,7 @@ pub use host::{
     AlertEventRecord, DerivedFootprintProvider, Footprint, FootprintError, FootprintProvider,
     FootprintRequest, FootprintRow, LogLevel, LogRecord,
 };
+pub use host_columns::{HostColumnValue, HostColumns};
 pub use labels::LabelRecord;
 pub use linefills::LinefillRecord;
 pub use lines::LineRecord;
@@ -228,6 +230,10 @@ impl Series {
     #[cfg(feature = "jit")]
     pub(crate) fn push_slot(&self, slot: Slot) {
         self.buf.borrow_mut().push(slot);
+    }
+    /// Number of slots ever pushed (current bar included).
+    pub(crate) fn history_len(&self) -> usize {
+        self.buf.borrow().len()
     }
     /// The value `back` bars ago as a slot (`Slot::Na` when out of range).
     pub(crate) fn slot_at(&self, back: usize) -> Slot {
@@ -1034,10 +1040,14 @@ impl Env {
         global.insert("polyline".to_string(), Value::Namespace("polyline"));
         global.insert("linefill".to_string(), Value::Namespace("linefill"));
         global.insert("chart".to_string(), Value::Namespace("chart"));
+        global.insert("aggressor".to_string(), Value::Namespace("aggressor"));
         global.insert("position".to_string(), Value::Namespace("position"));
         global.insert("yloc".to_string(), Value::Namespace("yloc"));
         global.insert("time".to_string(), Value::Int(0));
         global.insert("bar_index".to_string(), Value::Int(0));
+        global.insert("aggressor_side".to_string(), Value::Na);
+        global.insert("bid".to_string(), Value::Na);
+        global.insert("ask".to_string(), Value::Na);
         for name in time_intrinsics::NAMES {
             global.insert((*name).to_string(), Value::Int(0));
         }
@@ -4349,6 +4359,9 @@ pub fn eval_script_with_options(
 // ------------------------------------------------------------------ bars
 
 /// One bar of OHLCV data plus a timestamp (epoch seconds).
+///
+/// `host` carries the optional per-bar host columns (`aggressor_side`,
+/// `bid`, `ask`); see [`HostColumns`]. Absent for plain OHLCV feeds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bar {
     pub open: f64,
@@ -4357,6 +4370,7 @@ pub struct Bar {
     pub close: f64,
     pub volume: f64,
     pub time: i64,
+    pub host: HostColumns,
 }
 
 impl Bar {
@@ -4368,7 +4382,14 @@ impl Bar {
             close,
             volume,
             time,
+            host: HostColumns::default(),
         }
+    }
+
+    /// Attach per-bar host columns (`aggressor_side` / `bid` / `ask`).
+    pub fn with_host(mut self, host: HostColumns) -> Self {
+        self.host = host;
+        self
     }
 }
 
@@ -4826,6 +4847,12 @@ pub fn eval_bars_full_with_timeframe_and_options(
         .iter()
         .map(|_| std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len()))))
         .collect();
+    // Host columns (pynescript `host_columns.py`): resolved per bar up front
+    // (aggressor gating needs the chart timeframe; bid/ask carry forward).
+    let host_slots = host_columns::resolve(bars, &timeframe);
+    let host_bufs: Vec<SeriesBuf> = (0..3)
+        .map(|_| std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len()))))
+        .collect();
     let run_now = time_intrinsics::now_secs();
     let bar_times: Vec<i64> = bars.iter().map(|b| b.time).collect();
     let import_state = std::rc::Rc::new(std::cell::RefCell::new(crate::library::ImportState::new(
@@ -4882,6 +4909,9 @@ pub fn eval_bars_full_with_timeframe_and_options(
                 buf.borrow_mut().push(Slot::Int(v));
             }
         }
+        host_bufs[0].borrow_mut().push(host_slots.aggressor_side[i]);
+        host_bufs[1].borrow_mut().push(host_slots.bid[i]);
+        host_bufs[2].borrow_mut().push(host_slots.ask[i]);
         env.define(
             "time",
             Value::Series(Series::from_buf(std::rc::Rc::clone(&time_buf))),
@@ -4891,6 +4921,12 @@ pub fn eval_bars_full_with_timeframe_and_options(
             Value::Series(Series::from_buf(std::rc::Rc::clone(&bar_index_buf))),
         );
         for (name, buf) in time_intrinsics::NAMES.iter().zip(intrinsic_bufs.iter()) {
+            env.define(
+                name,
+                Value::Series(Series::from_buf(std::rc::Rc::clone(buf))),
+            );
+        }
+        for (name, buf) in host_columns::HOST_COLUMN_NAMES.iter().zip(host_bufs.iter()) {
             env.define(
                 name,
                 Value::Series(Series::from_buf(std::rc::Rc::clone(buf))),

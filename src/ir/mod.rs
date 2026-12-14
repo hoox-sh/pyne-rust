@@ -1017,6 +1017,12 @@ fn eval_bars_module_vm(
         .iter()
         .map(|_| std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len()))))
         .collect();
+    // Host columns (pynescript `host_columns.py`): resolved per bar up
+    // front (aggressor gating needs the chart timeframe; bid/ask carry).
+    let host_slots = crate::eval::host_columns::resolve(bars, &timeframe);
+    let host_bufs: Vec<Buf> = (0..3)
+        .map(|_| std::rc::Rc::new(std::cell::RefCell::new(Vec::with_capacity(bars.len()))))
+        .collect();
     let run_now = crate::eval::time_intrinsics::now_secs();
     let bar_times: Vec<i64> = bars.iter().map(|b| b.time).collect();
 
@@ -1052,6 +1058,9 @@ fn eval_bars_module_vm(
         .chain(intrinsic_bufs.iter().map(|buf| {
             crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(buf)))
         }))
+        .chain(host_bufs.iter().map(|buf| {
+            crate::eval::Value::Series(crate::eval::Series::from_buf(std::rc::Rc::clone(buf)))
+        }))
         .collect();
     let seed_names: Vec<&str> = [
         "open",
@@ -1068,6 +1077,7 @@ fn eval_bars_module_vm(
     ]
     .into_iter()
     .chain(crate::eval::time_intrinsics::NAMES.iter().copied())
+    .chain(crate::eval::host_columns::HOST_COLUMN_NAMES.iter().copied())
     .collect();
     let seeds: Vec<(u16, crate::eval::Value)> = seed_names
         .iter()
@@ -1122,6 +1132,9 @@ fn eval_bars_module_vm(
                 buf.borrow_mut().push(crate::eval::Slot::Int(v));
             }
         }
+        host_bufs[0].borrow_mut().push(host_slots.aggressor_side[i]);
+        host_bufs[1].borrow_mut().push(host_slots.bid[i]);
+        host_bufs[2].borrow_mut().push(host_slots.ask[i]);
 
         // Strategy: fill pending market orders at this bar's open, then
         // push the per-bar strategy series before the body runs.
